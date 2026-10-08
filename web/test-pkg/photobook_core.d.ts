@@ -1,6 +1,20 @@
 /* tslint:disable */
 /* eslint-disable */
 
+export class FaceDetector {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Detect faces in an RGBA buffer (as returned by `getImageData`).
+     * Returns JSON `[{x,y,w,h,score}]`, coordinates normalised to the image.
+     */
+    detect_rgba(rgba: Uint8Array, width: number, height: number): string;
+    /**
+     * Build a detector from the raw SeetaFace model bytes.
+     */
+    constructor(model: Uint8Array);
+}
+
 export class PhotobookEditor {
     free(): void;
     [Symbol.dispose](): void;
@@ -504,8 +518,11 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_facedetector_free: (a: number, b: number) => void;
     readonly __wbg_photobookeditor_free: (a: number, b: number) => void;
     readonly compute_image_cover: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly facedetector_detect_rgba: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly facedetector_new: (a: number, b: number) => [number, number, number];
     readonly init_panic_hook: () => void;
     readonly photobookeditor_add_page: (a: number) => number;
     readonly photobookeditor_add_text_element: (a: number, b: number, c: number) => number;
@@ -664,6 +681,7 @@ export interface InitOutput {
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
+    readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

@@ -189,6 +189,7 @@ export interface AutoLayoutPrefs {
   gapMm: number;
   marginMm: number;
   skipUsed: boolean;
+  keepFaces: boolean;
 }
 
 export function readPrefs(): ViewPrefs {

@@ -3,8 +3,11 @@
 //
 // Flow: read every photo's proxy (for the aspect ratio and the preview) and
 // EXIF capture time, then plan live in Rust (plan_auto_layout) on every
-// setting change and draw the planned spreads as mini thumbnails. Create
-// hands the plan to main.ts, which inserts it as one undo step.
+// setting change and draw the planned spreads as mini thumbnails. With "Keep
+// faces in frame" on, faces are detected in a worker after loading (cached
+// per photo for the session) and the plan is redone with them; Create waits
+// for detection. Create hands the plan to main.ts, which inserts it as one
+// undo step.
 
 import type { PhotobookEditor } from './pkg/photobook_core.js';
 import type { AutoLayoutImage, AutoLayoutOptions, AutoLayoutPlan, PlanNode } from './types.js';
@@ -12,6 +15,7 @@ import type { ExifInfo } from './exif.js';
 import { planAutoLayout, getSpreadSpacing, getUsedImageIds } from './wasm-bridge.js';
 import { numInput } from './ui-fields.js';
 import { readPrefs, writePrefs, type AutoLayoutPrefs } from './persist.js';
+import { cachedFaces, detectFaces, faceDetectionAvailable } from './face-detect.js';
 
 export interface AutoLayoutDialogDeps {
   editor: PhotobookEditor;
@@ -29,6 +33,7 @@ const DEFAULTS: AutoLayoutPrefs = {
   gapMm: 3,
   marginMm: 10,
   skipUsed: true,
+  keepFaces: true,
 };
 
 /** Concurrent proxy decodes while reading the dropped photos. */
@@ -63,6 +68,8 @@ export class AutoLayoutDialog {
   private plan: AutoLayoutPlan | null = null;
   private seed = 0;
   private loading = false;
+  private detecting = false;
+  private faceStatusEl: HTMLElement;
   /** Bumped on every open/close so stale async loads drop their results. */
   private session = 0;
   private replanTimer: number | undefined;
@@ -98,6 +105,10 @@ export class AutoLayoutDialog {
           </div>
           <p class="al-hint">Margin 0 = photos bleed off the page edge.</p>
 
+          <div class="al-section-label">Faces</div>
+          <label class="al-check"><input type="checkbox" data-field="keep-faces" /> Keep faces in frame</label>
+          <p class="al-hint al-faces-status"></p>
+
           <label class="al-check al-skip"><input type="checkbox" data-field="skip-used" /> <span class="al-skip-label"></span></label>
         </div>
         <div class="al-preview-col">
@@ -121,6 +132,7 @@ export class AutoLayoutDialog {
     this.createBtn  = this.dialog.querySelector('.al-create')!;
     this.shuffleBtn = this.dialog.querySelector('.al-shuffle')!;
     this.skipRow    = this.dialog.querySelector('.al-skip')!;
+    this.faceStatusEl = this.dialog.querySelector('.al-faces-status')!;
 
     this.dialog.querySelector('.al-close')!.addEventListener('click', () => this.close());
     this.dialog.querySelector('.al-cancel')!.addEventListener('click', () => this.close());
@@ -134,6 +146,10 @@ export class AutoLayoutDialog {
       el.addEventListener('input', () => this._scheduleReplan());
       el.addEventListener('change', () => this._scheduleReplan());
     }
+    this._input('keep-faces').addEventListener('change', () => {
+      if (this._input('keep-faces').checked) void this._detectFaces(this.session);
+      else this._updateFaceStatus(null);
+    });
   }
 
   /** Open for `ids`, inserting before spread `insertAt`. Spacing is prefilled
@@ -158,9 +174,12 @@ export class AutoLayoutDialog {
 
     this.previewEl.innerHTML = '';
     this._setError(null);
+    this._updateFaceStatus(null);
     if (!this.dialog.open) this.dialog.showModal();
     await this._loadPhotos(session);
-    if (session === this.session) this._replan();
+    if (session !== this.session) return;
+    this._replan();
+    if (this._input('keep-faces').checked) await this._detectFaces(session);
   }
 
   close(): void {
@@ -217,9 +236,57 @@ export class AutoLayoutDialog {
     }
   }
 
+  /** Detect faces in every loaded photo not yet in the session cache, then
+   *  replan with them. Runs one photo at a time (the worker is serial). */
+  private async _detectFaces(session: number): Promise<void> {
+    if (this.detecting || this.loading) return;
+    const todo = [...this.meta.keys()].filter(id => cachedFaces(id) === undefined);
+    if (todo.length === 0 || !faceDetectionAvailable()) {
+      this._updateFaceStatus(null);
+      return;
+    }
+    this.detecting = true;
+    this._updateButtons();
+    let done = 0;
+    this._updateFaceStatus(`Detecting faces… 0 / ${todo.length}`);
+    for (const id of todo) {
+      if (session !== this.session || !this._input('keep-faces').checked) break;
+      try {
+        const proxy = await this.deps.ensureProxy(id);
+        if (proxy && (await detectFaces(id, proxy)) === null) break; // unavailable
+      } catch (err) {
+        console.warn('auto-layout: face detection failed for', id, err);
+      }
+      done++;
+      if (session === this.session) this._updateFaceStatus(`Detecting faces… ${done} / ${todo.length}`);
+    }
+    if (session !== this.session) return;
+    this.detecting = false;
+    this._updateFaceStatus(null);
+    this._replan();
+  }
+
+  /** Show `progress`, or (null) a summary of what detection found. */
+  private _updateFaceStatus(progress: string | null): void {
+    const el = this.faceStatusEl;
+    if (progress !== null) { el.textContent = progress; return; }
+    if (!this._input('keep-faces').checked) { el.textContent = 'Photos are centred.'; return; }
+    if (!faceDetectionAvailable()) { el.textContent = 'Face detection is unavailable; photos are centred.'; return; }
+    let faces = 0, photos = 0, known = 0;
+    for (const id of this.meta.keys()) {
+      const f = cachedFaces(id);
+      if (f === undefined) continue;
+      known++;
+      if (f.length > 0) { photos++; faces += f.length; }
+    }
+    el.textContent = known === 0 ? ''
+      : `${faces} face${faces === 1 ? '' : 's'} found in ${photos} photo${photos === 1 ? '' : 's'}.`;
+  }
+
   private _teardown(): void {
     this.session++;
     this.loading = false;
+    this.detecting = false;
     clearTimeout(this.replanTimer);
     for (const m of this.meta.values()) m.preview.close();
     this.meta.clear();
@@ -251,6 +318,7 @@ export class AutoLayoutDialog {
       gapMm: Math.max(0, this._num('gap', DEFAULTS.gapMm)),
       marginMm: Math.max(0, this._num('margin', DEFAULTS.marginMm)),
       skipUsed: this._input('skip-used').checked,
+      keepFaces: this._input('keep-faces').checked,
     };
   }
 
@@ -262,6 +330,7 @@ export class AutoLayoutDialog {
     this._input('gap').value = String(p.gapMm);
     this._input('margin').value = String(p.marginMm);
     this._input('skip-used').checked = p.skipUsed;
+    this._input('keep-faces').checked = p.keepFaces;
   }
 
   /** Spacing of the content spread just before the gap (or just after, at
@@ -295,7 +364,8 @@ export class AutoLayoutDialog {
     for (const id of this.ids) {
       const m = this.meta.get(id);
       if (!m || (s.skipUsed && this.used.has(id))) continue;
-      images.push({ id, width: m.width, height: m.height, timestamp_ms: m.timestamp, faces: [] });
+      const faces = s.keepFaces ? cachedFaces(id) ?? [] : [];
+      images.push({ id, width: m.width, height: m.height, timestamp_ms: m.timestamp, faces });
     }
     const unreadable = this.ids.length - this.meta.size;
 
@@ -334,6 +404,9 @@ export class AutoLayoutDialog {
     summary += ` → ${pages} page${pages === 1 ? '' : 's'} (${p.spread_count} spread${p.spread_count === 1 ? '' : 's'})`;
     if (blank > 0) summary += ` · ${blank} blank`;
     if (unreadable > 0) summary += ` · ${unreadable} unreadable skipped`;
+    if (s.keepFaces && !this.detecting && p.face_cut_count > 0) {
+      summary += ` · ${p.face_cut_count} photo${p.face_cut_count === 1 ? '' : 's'} crop a face`;
+    }
     this.summaryEl.textContent = summary;
 
     this._setError(p.fits_page_limit ? null
@@ -348,7 +421,8 @@ export class AutoLayoutDialog {
   }
 
   private _updateButtons(): void {
-    const ok = !this.loading && this.plan !== null && this.plan.fits_page_limit && this.plan.pages.length > 0;
+    const waitFaces = this.detecting && this._input('keep-faces').checked;
+    const ok = !this.loading && !waitFaces && this.plan !== null && this.plan.fits_page_limit && this.plan.pages.length > 0;
     this.createBtn.disabled = !ok;
     this.shuffleBtn.disabled = this.loading || this.plan === null;
   }

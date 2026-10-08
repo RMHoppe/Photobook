@@ -48,6 +48,7 @@ crates/
     editor_preflight.rs         # WASM exports: pre-export checks (DPI, page count, safe zone)
     editor_text_ops.rs          # WASM exports: add/move/resize/rotate text
     editor_auto_layout.rs       # WASM exports: plan auto-layout, insert planned spreads, spread spacing
+    face_detect.rs              # WASM export: FaceDetector (rustface/SeetaFace) → normalised face boxes
     editor_tests.rs             # Integration tests
     wasm_test_runner.rs         # WASM-side test runner
   printpdf-patched/             # Patched printpdf fork (WASM-compatible)
@@ -84,6 +85,8 @@ web/
   pod/order-dialog.ts           # Order Book dialog: quote, progress, checkout handoff, history
   export-worker.ts              # PDF generation in a separate worker thread
   decode-worker.ts              # Image decoding off the main thread
+  face-worker.ts                # Face detection worker (own WASM instance; lazily fetches web/models/)
+  face-detect.ts                # Main-thread face detection front end + per-image session cache
   project-io.ts                 # Save/load project JSON (images stored as path refs)
   persist.ts                    # IndexedDB autosave + recent folder handles; localStorage view prefs
   undo.ts                       # UndoManager — JSON snapshots via Rust serialisation
@@ -95,6 +98,7 @@ web/
   randomize-dialog.ts           # Per-field min/max randomize dialog
   auto-layout-dialog.ts         # Footer photo drop → settings, live plan preview, insert auto-laid-out spreads
   image-drop.ts                 # Reads image drags (sidebar tiles / OS files) from a DataTransfer
+  models/                       # SeetaFace face model (~1.2 MB, BSD-2; see models/README.md)
   toast.ts                      # Toast notification display
   ui-fields.ts                  # Reusable numeric field + toggle components
   mobile.ts                     # In-browser WASM test runner (loaded by index.html below 1024 px instead of main.ts)
@@ -118,7 +122,7 @@ web/
 
 **No bundler** — `tsc` emits `.js` alongside `.ts` in `web/`; the Python HTTP server serves them directly. `moduleResolution: bundler` lets `.js` imports resolve `.ts` sources at compile time.
 
-**Worker threads** — image decoding (`decode-worker.ts`) and PDF generation (`export-worker.ts`) run in separate Web Workers to keep the main thread responsive. Both fall back gracefully if workers are unavailable.
+**Worker threads** — image decoding (`decode-worker.ts`), PDF generation (`export-worker.ts`) and face detection (`face-worker.ts`) run in separate Web Workers to keep the main thread responsive. All fall back gracefully if workers are unavailable (face detection then just disables itself; photos are centred).
 
 **LRU image caches** — `lru.ts` backs two caches: 800 px proxy thumbnails (sidebar) and full-resolution buffers (export). A 192 MB canvas image cache (`CANVAS_IMAGE_BUDGET_BYTES`) with automatic eviction prevents memory exhaustion on large books.
 

@@ -26,6 +26,10 @@ moxcms        = { version = "0.8.1", default-features = false, features = ["lut"
 # pure-Rust backend that is markedly faster than the default miniz_oxide.
 flate2         = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 
+# Face detection for auto-layout (SeetaFace port, BSD-2-Clause). No rayon:
+# the detector runs single-threaded inside a Web Worker.
+rustface       = { version = "0.1.7", default-features = false }
+
 [dev-dependencies]
 png = "0.17"
 

@@ -1,4 +1,5 @@
 mod auto_layout;
+mod face_detect;
 mod interaction;
 mod layout;
 mod page;
