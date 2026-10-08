@@ -1,4 +1,5 @@
-// exif.ts — Minimal EXIF reader: capture timestamp + GPS position only.
+// exif.ts — Minimal EXIF reader: capture timestamp + GPS position, plus the
+// embedded JPEG preview used for instant sidebar thumbnails.
 //
 // Handles JPEG (APP1 "Exif" segment) and PNG (eXIf chunk). Reads just the
 // file head so opening a 30 MB photo doesn't pull it fully into memory.
@@ -25,6 +26,30 @@ export async function readExif(file: Blob): Promise<ExifInfo> {
     return tiff ? parseTiff(tiff) : empty();
   } catch {
     return empty();
+  }
+}
+
+export interface ExifThumbnail {
+  /** The embedded JPEG preview (typically ~160×120). */
+  blob: Blob;
+  /** EXIF Orientation (1–8) of the main image; the preview is stored unrotated. */
+  orientation: number;
+  /** Main image width / height before orientation, when recorded. */
+  aspect: number | null;
+}
+
+/** The preview lives in the APP1 segment, which is capped at 64 KB. */
+const THUMB_HEAD_BYTES = 128 * 1024;
+
+/** Extract a JPEG's embedded EXIF preview (IFD1), or null if it has none. */
+export async function readExifThumbnail(file: Blob): Promise<ExifThumbnail | null> {
+  try {
+    const dv = new DataView(await file.slice(0, THUMB_HEAD_BYTES).arrayBuffer());
+    if (dv.byteLength < 2 || dv.getUint16(0) !== 0xFFD8) return null;  // JPEG only
+    const tiff = findTiffBlock(dv);
+    return tiff ? parseThumbnail(tiff) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -75,15 +100,34 @@ const TAG_DATETIME          = 0x0132;
 const TAG_EXIF_IFD          = 0x8769;
 const TAG_GPS_IFD           = 0x8825;
 const TAG_DATETIME_ORIGINAL = 0x9003;
+const TAG_ORIENTATION       = 0x0112;
+const TAG_THUMB_OFFSET      = 0x0201;
+const TAG_THUMB_LENGTH      = 0x0202;
+const TAG_PIXEL_X           = 0xA002;
+const TAG_PIXEL_Y           = 0xA003;
 const GPS_LAT_REF = 0x0001, GPS_LAT = 0x0002, GPS_LON_REF = 0x0003, GPS_LON = 0x0004;
 
 interface Entry { type: number; count: number; valueOff: number }
 
-function parseTiff(dv: DataView): ExifInfo {
+interface Tiff {
+  le: boolean;
+  /** Offset of IFD0 from the TIFF start. */
+  ifd0Off: number;
+  readIfd(off: number): Map<number, Entry>;
+  /** Offset of the IFD chained after the one at `off` (0 = none). */
+  nextIfd(off: number): number;
+  /** Follow a pointer tag (Exif/GPS IFD) to its sub-IFD. */
+  subIfd(en: Entry | undefined): Map<number, Entry>;
+  /** A single SHORT or LONG value. */
+  uint(en: Entry | undefined): number | null;
+}
+
+function openTiff(dv: DataView): Tiff | null {
+  if (dv.byteLength < 8) return null;
   const bom = dv.getUint16(0);
   const le  = bom === 0x4949;
-  if (!le && bom !== 0x4D4D) return empty();
-  if (dv.getUint16(2, le) !== 42) return empty();
+  if (!le && bom !== 0x4D4D) return null;
+  if (dv.getUint16(2, le) !== 42) return null;
 
   const readIfd = (off: number): Map<number, Entry> => {
     const entries = new Map<number, Entry>();
@@ -100,6 +144,48 @@ function parseTiff(dv: DataView): ExifInfo {
     }
     return entries;
   };
+  const nextIfd = (off: number): number => {
+    if (off <= 0 || off + 2 > dv.byteLength) return 0;
+    const p = off + 2 + dv.getUint16(off, le) * 12;
+    return p + 4 <= dv.byteLength ? dv.getUint32(p, le) : 0;
+  };
+  const subIfd = (en: Entry | undefined): Map<number, Entry> =>
+    en && (en.type === 4 || en.type === 13) ? readIfd(dv.getUint32(en.valueOff, le)) : new Map();
+  const uint = (en: Entry | undefined): number | null => {
+    if (!en || en.count < 1) return null;
+    if (en.type === 3) return dv.getUint16(en.valueOff, le);
+    if (en.type === 4) return dv.getUint32(en.valueOff, le);
+    return null;
+  };
+  return { le, ifd0Off: dv.getUint32(4, le), readIfd, nextIfd, subIfd, uint };
+}
+
+function parseThumbnail(dv: DataView): ExifThumbnail | null {
+  const t = openTiff(dv);
+  if (!t) return null;
+  const ifd0 = t.readIfd(t.ifd0Off);
+  const ifd1 = t.readIfd(t.nextIfd(t.ifd0Off));
+  const off = t.uint(ifd1.get(TAG_THUMB_OFFSET));
+  const len = t.uint(ifd1.get(TAG_THUMB_LENGTH));
+  if (!off || !len || off + len > dv.byteLength) return null;
+  if (dv.getUint16(off) !== 0xFFD8) return null;
+  const start = dv.byteOffset + off;
+  const bytes = (dv.buffer as ArrayBuffer).slice(start, start + len);
+
+  const exif = t.subIfd(ifd0.get(TAG_EXIF_IFD));
+  const w = t.uint(exif.get(TAG_PIXEL_X)), h = t.uint(exif.get(TAG_PIXEL_Y));
+  const o = t.uint(ifd0.get(TAG_ORIENTATION));
+  return {
+    blob: new Blob([bytes], { type: 'image/jpeg' }),
+    orientation: o && o >= 1 && o <= 8 ? o : 1,
+    aspect: w && h ? w / h : null,
+  };
+}
+
+function parseTiff(dv: DataView): ExifInfo {
+  const t = openTiff(dv);
+  if (!t) return empty();
+  const { le, readIfd, subIfd } = t;
   // Values ≤ 4 bytes are stored inline; larger ones via offset from TIFF start.
   const dataOff = (en: Entry, size: number): number =>
     size * en.count <= 4 ? en.valueOff : dv.getUint32(en.valueOff, le);
@@ -121,10 +207,7 @@ function parseTiff(dv: DataView): ExifInfo {
     }
     return out;
   };
-  const subIfd = (en: Entry | undefined): Map<number, Entry> =>
-    en && (en.type === 4 || en.type === 13) ? readIfd(dv.getUint32(en.valueOff, le)) : new Map();
-
-  const ifd0 = readIfd(dv.getUint32(4, le));
+  const ifd0 = readIfd(t.ifd0Off);
   const exif = subIfd(ifd0.get(TAG_EXIF_IFD));
   const gps  = subIfd(ifd0.get(TAG_GPS_IFD));
 

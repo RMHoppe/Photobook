@@ -3,7 +3,9 @@
 // `createImageBitmap` already decodes off-thread in modern browsers, but routing
 // it through a worker also moves the resize/allocation work and any fallback
 // path off the UI thread, keeping large-folder browsing smooth. The decoded
-// ImageBitmap is transferred back (zero-copy).
+// ImageBitmap is transferred back (zero-copy). The source arrives either as a
+// File/Blob (structured-cloned as a handle, so the bytes are read here rather
+// than on the main thread) or as a transferred ArrayBuffer.
 
 interface WorkerCtx {
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -11,14 +13,14 @@ interface WorkerCtx {
 }
 const ctx = self as unknown as WorkerCtx;
 
-interface DecodeRequest { reqId: number; bytes: ArrayBuffer; maxWidth: number; }
+interface DecodeRequest { reqId: number; src: Blob | ArrayBuffer; maxWidth: number; }
 
 ctx.addEventListener('message', async (e: MessageEvent) => {
   const msg = e.data as DecodeRequest;
   if (!msg || typeof msg.reqId !== 'number') return;
 
   try {
-    const blob = new Blob([msg.bytes]);
+    const blob = msg.src instanceof Blob ? msg.src : new Blob([msg.src]);
     let bitmap: ImageBitmap;
     try {
       bitmap = await createImageBitmap(blob, {

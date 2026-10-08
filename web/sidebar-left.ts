@@ -4,10 +4,16 @@
 //   1. Folder scan stores FileSystemFileHandle refs only — no file bytes read upfront.
 //      On browsers without showDirectoryPicker (e.g. Firefox), falls back to
 //      <input webkitdirectory> and stores File objects in _files instead.
-//   2. IntersectionObserver triggers decode only for visible grid items.
-//   3. A semaphore caps concurrent createImageBitmap calls (DECODE_CONCURRENCY).
-//   4. createImageBitmap runs off the main thread; no jank during proxy creation.
-//   5. ArrayBuffers are read lazily: only when an image is exported or assigned.
+//   2. IntersectionObserver (rooted at the grid's scroll container) queues tiles
+//      that are on screen or within the pre-load margin; tiles that scroll back
+//      out before their turn are dropped from the queue again.
+//   3. A semaphore caps concurrent proxy decodes (DECODE_CONCURRENCY); the next
+//      slot goes to the queued tile nearest the viewport, on-screen ones top-down.
+//   4. While a tile waits, its JPEG's embedded EXIF preview (a few KB) is painted
+//      straight away; the full 800 px proxy replaces it when decoded.
+//   5. Proxies decode in a worker that reads the File itself — no file bytes
+//      touch the main thread.
+//   6. ArrayBuffers are read lazily: only when an image is exported or assigned.
 //      Images loaded via loadImageFromBuffer() (from the image-loader modal) are
 //      stored directly in _buffers and their proxies are decoded immediately.
 //
@@ -27,7 +33,7 @@
 //   - Drag: initiates a canvas drop using the dragged image; does not alter
 //     the sidebar selection.
 
-import { readExif, type ExifInfo } from './exif.js';
+import { readExif, readExifThumbnail, type ExifInfo } from './exif.js';
 import { IMAGE_DRAG_MIME } from './image-drop.js';
 import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, IMAGE_EXTS, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
 import { LruCache, rasterBytes } from './lru.js';
@@ -81,9 +87,13 @@ export class ImageSidebar {
   /** Index of the last item clicked (for shift-range). */
   private _lastClickedIdx: number | null = null;
 
-  // Semaphore
+  // Decode scheduler
   private _active = 0;
-  private _queue: Array<{ id: string; fn: () => void }> = [];
+  /** Tiles waiting for a decode slot; pruned when they leave the pre-load range. */
+  private _queued = new Map<string, HTMLElement>();
+  private _inFlight = new Set<string>();
+  /** IDs whose EXIF-preview paint has been attempted at the current nav level. */
+  private _previewed = new Set<string>();
 
   // Off-thread proxy decode. `undefined` = not yet created; `null` = permanently
   // failed after too many crashes (falls back to main thread forever).
@@ -92,10 +102,10 @@ export class ImageSidebar {
   private static readonly MAX_WORKER_CRASHES = 3;
   private _decodeReqSeq = 0;
   private _decodePending = new Map<number, { resolve: (b: ImageBitmap) => void; reject: (e: Error) => void }>();
-  private _cancelledReqIds = new Set<number>();
 
-  // IntersectionObserver — fires when a grid item enters the scroll viewport
+  // IntersectionObserver — fires when a grid item enters or leaves the pre-load range
   private _observer: IntersectionObserver;
+  private _scrollEl: HTMLElement | null;
 
   private _emptyStateEl: HTMLElement | null;
 
@@ -111,16 +121,23 @@ export class ImageSidebar {
     this.onProxyReady  = onProxyReady ?? (() => {});
     this._emptyStateEl = document.getElementById('sidebar-empty-state');
 
+    this._scrollEl = gridEl.parentElement;
     this._observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
         const el = entry.target as HTMLElement;
         const id = el.dataset.id;
-        if (!id || this._proxies.has(id)) continue;
-        this._observer.unobserve(el);
+        if (!id) continue;
+        if (!entry.isIntersecting) { this._queued.delete(id); continue; }
+        if (this._proxies.has(id)) { this._observer.unobserve(el); continue; }
         this._scheduleLoad(id, el);
       }
-    }, { rootMargin: '300px' }); // pre-load 300 px before item scrolls into view
+      this._pump();
+    }, {
+      // rootMargin only expands the root, so the grid's own scroll container
+      // must be the root for the pre-load margin to take effect.
+      root: this._scrollEl,
+      rootMargin: '300px 0px', // pre-load 300 px before item scrolls into view
+    });
   }
 
   async openFolder(): Promise<void> {
@@ -218,7 +235,7 @@ export class ImageSidebar {
   private async _loadCurrentDir(): Promise<void> {
     const { handle } = this._breadcrumb.at(-1)!;
 
-    // Cancel any queued or in-flight decodes from the previous directory.
+    // Drop queued decodes from the previous directory.
     this._cancelPendingDecodes();
 
     // Tear down current display, preserving buffer-loaded images.
@@ -416,17 +433,36 @@ export class ImageSidebar {
     return div;
   }
 
-  private _paintThumbnail(canvas: HTMLCanvasElement | null, proxy: ImageBitmap): void {
+  /**
+   * Cover-fit `src` into the square tile. `orientation` (EXIF 1–8) and `aspect`
+   * are only needed for raw EXIF previews: decoded proxies are already upright.
+   */
+  private _paintThumbnail(
+    canvas: HTMLCanvasElement | null,
+    src: ImageBitmap,
+    orientation = 1,
+    aspect: number | null = null,
+  ): void {
     if (!canvas) return;
     const ctx = canvas.getContext('2d')!;
     ctx.fillStyle = '#3a3a3a';
     ctx.fillRect(0, 0, THUMB_MAX_PX, THUMB_MAX_PX);
-    const scale = Math.max(THUMB_MAX_PX / proxy.width, THUMB_MAX_PX / proxy.height);
-    const tw = Math.round(proxy.width  * scale);
-    const th = Math.round(proxy.height * scale);
-    const ox = Math.floor((THUMB_MAX_PX - tw) / 2);
-    const oy = Math.floor((THUMB_MAX_PX - th) / 2);
-    ctx.drawImage(proxy, ox, oy, tw, th);
+    // Camera previews are often a fixed 4:3 with the picture letterboxed
+    // inside — crop to the main image's aspect (ignoring implausible values).
+    let sw = src.width, sh = src.height;
+    const srcAspect = sw / sh;
+    if (aspect && Math.max(srcAspect / aspect, aspect / srcAspect) < 1.4) {
+      if (srcAspect > aspect) sw = sh * aspect; else sh = sw / aspect;
+    }
+    // The tile is square, so the cover scale is the same whether or not the
+    // orientation swaps the axes.
+    const scale = Math.max(THUMB_MAX_PX / sw, THUMB_MAX_PX / sh);
+    const w = sw * scale, h = sh * scale;
+    ctx.save();
+    ctx.translate(THUMB_MAX_PX / 2, THUMB_MAX_PX / 2);
+    applyExifOrientation(ctx, orientation);
+    ctx.drawImage(src, (src.width - sw) / 2, (src.height - sh) / 2, sw, sh, -w / 2, -h / 2, w, h);
+    ctx.restore();
   }
 
   private _handleClick(e: MouseEvent, id: string): void {
@@ -479,31 +515,72 @@ export class ImageSidebar {
   // Decode pipeline with semaphore
   // -------------------------------------------------------------------------
 
+  /** Queue a tile for a full proxy decode (call _pump() after) and paint its EXIF preview meanwhile. */
   private _scheduleLoad(id: string, item: HTMLElement): void {
-    const run = async () => {
-      try {
-        await this._loadProxy(id, item);
-      } finally {
-        this._active--;
-        this._queue.shift()?.fn();
-      }
-    };
+    if (this._inFlight.has(id)) return;
+    this._queued.set(id, item);
+    void this._loadPreview(id, item);
+  }
 
-    if (this._active < DECODE_CONCURRENCY) {
+  /** Start queued decodes while slots are free. */
+  private _pump(): void {
+    while (this._active < DECODE_CONCURRENCY && this._queued.size > 0) {
+      const [id, item] = this._nextQueued();
+      this._queued.delete(id);
+      this._inFlight.add(id);
       this._active++;
-      run();
-    } else {
-      this._queue.push({ id, fn: () => { this._active++; run(); } });
+      this._loadProxy(id, item)
+        .catch(err => console.warn(`[sidebar] proxy decode failed for ${id}:`, err))
+        .finally(() => {
+          this._active--;
+          this._inFlight.delete(id);
+          this._observer.unobserve(item);
+          this._pump();
+        });
     }
   }
 
-  /** Cancel pending (queued + in-flight) decode requests from a prior directory scan. */
-  private _cancelPendingDecodes(): void {
-    this._queue = [];
-    for (const [reqId] of this._decodePending) {
-      this._cancelledReqIds.add(reqId);
+  /** The queued tile to decode next: on-screen tiles top-down, then pre-load ones by distance. */
+  private _nextQueued(): [string, HTMLElement] {
+    const vp = this._scrollEl?.getBoundingClientRect() ?? { top: 0, bottom: innerHeight, height: innerHeight };
+    let best: [string, HTMLElement] | null = null;
+    let bestKey = Infinity;
+    for (const entry of this._queued) {
+      const r = entry[1].getBoundingClientRect();
+      const key = r.bottom > vp.top && r.top < vp.bottom
+        ? r.top - vp.top
+        : vp.height + Math.max(vp.top - r.bottom, r.top - vp.bottom);
+      if (key < bestKey) { bestKey = key; best = entry; }
     }
-    // In-flight worker requests are not recalled — we just discard their responses.
+    return best!;
+  }
+
+  /**
+   * Drop queued decodes from a prior directory scan. In-flight ones run to
+   * completion — they settle their callers' promises and cache a usable proxy.
+   */
+  private _cancelPendingDecodes(): void {
+    this._queued.clear();
+    this._previewed.clear();
+  }
+
+  /** Paint the tile from the JPEG's embedded EXIF preview while the full decode waits. */
+  private async _loadPreview(id: string, item: HTMLElement): Promise<void> {
+    if (this._previewed.has(id)) return;
+    this._previewed.add(id);
+    const file = await this._getFile(id);
+    const thumb = file ? await readExifThumbnail(file) : null;
+    if (!thumb || this._proxies.has(id)) return;
+    let bitmap: ImageBitmap;
+    try {
+      bitmap = await createImageBitmap(thumb.blob);
+    } catch {
+      return;
+    }
+    if (!this._proxies.has(id)) {
+      this._paintThumbnail(item.querySelector('canvas'), bitmap, thumb.orientation, thumb.aspect);
+    }
+    bitmap.close();
   }
 
   private async _getFile(id: string): Promise<File | null> {
@@ -522,15 +599,17 @@ export class ImageSidebar {
     // resizeWidth produces a downsampled proxy; fall back to full size on Safari.
     let proxy: ImageBitmap;
     try {
-      // Decode + downsize off the main thread (fresh read is transferred to
-      // the worker); fall back to a direct main-thread decode on failure.
-      proxy = await this._decodeProxy(await file.arrayBuffer(), PROXY_MAX_PX);
+      // Decode + downsize in the worker, which reads the File itself; fall
+      // back to a direct main-thread decode on failure.
+      proxy = await this._decodeProxy(file, PROXY_MAX_PX);
     } catch {
       proxy = await createImageBitmap(file);
     }
 
     this._proxies.set(id, proxy);
-    this._paintThumbnail(item.querySelector('canvas'), proxy);
+    // The directory may have been re-entered mid-decode, replacing the tile.
+    const tile = item.isConnected ? item : this.gridEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
+    this._paintThumbnail(tile?.querySelector('canvas') ?? null, proxy);
     this.onProxyReady(id);
   }
 
@@ -548,12 +627,6 @@ export class ImageSidebar {
       const w = new Worker(new URL('./decode-worker.js', import.meta.url), { type: 'module' });
       w.addEventListener('message', (e: MessageEvent) => {
         const m = e.data as { reqId: number; ok: boolean; bitmap?: ImageBitmap; message?: string };
-        if (this._cancelledReqIds.has(m.reqId)) {
-          this._cancelledReqIds.delete(m.reqId);
-          this._decodePending.delete(m.reqId);
-          m.bitmap?.close();  // release GPU memory for cancelled decodes
-          return;
-        }
         const pending = this._decodePending.get(m.reqId);
         if (!pending) return;
         this._decodePending.delete(m.reqId);
@@ -582,21 +655,22 @@ export class ImageSidebar {
   }
 
   /**
-   * Decode + downsize to a proxy ImageBitmap. `bytes` is transferred to the
-   * worker, so pass a buffer the caller no longer needs (a fresh read or copy).
+   * Decode + downsize to a proxy ImageBitmap. A File/Blob is passed to the
+   * worker as a handle (read there); an ArrayBuffer is transferred, so pass a
+   * buffer the caller no longer needs (a fresh read or copy).
    */
-  private async _decodeProxy(bytes: ArrayBuffer, maxWidth: number): Promise<ImageBitmap> {
+  private async _decodeProxy(src: Blob | ArrayBuffer, maxWidth: number): Promise<ImageBitmap> {
     const worker = this._getDecodeWorker();
-    if (!worker) return this._decodeMainThread(bytes, maxWidth);
+    if (!worker) return this._decodeMainThread(src, maxWidth);
     const reqId = ++this._decodeReqSeq;
     return new Promise<ImageBitmap>((resolve, reject) => {
       this._decodePending.set(reqId, { resolve, reject });
-      worker.postMessage({ reqId, bytes, maxWidth }, [bytes]);
+      worker.postMessage({ reqId, src, maxWidth }, src instanceof ArrayBuffer ? [src] : []);
     });
   }
 
-  private async _decodeMainThread(bytes: ArrayBuffer, maxWidth: number): Promise<ImageBitmap> {
-    const blob = new Blob([bytes]);
+  private async _decodeMainThread(src: Blob | ArrayBuffer, maxWidth: number): Promise<ImageBitmap> {
+    const blob = src instanceof Blob ? src : new Blob([src]);
     try {
       return await createImageBitmap(blob, { resizeWidth: maxWidth, resizeQuality: 'medium' } as ImageBitmapOptions);
     } catch {
@@ -623,8 +697,8 @@ export class ImageSidebar {
     if (file) this._sizes.set(id, file.size);
     let proxy: ImageBitmap;
     try {
-      // The bytes are transferred to the worker, so never hand it the cached buffer.
-      proxy = await this._decodeProxy(file ? await file.arrayBuffer() : buf!.slice(0), PROXY_MAX_PX);
+      // A buffer is transferred to the worker, so never hand it the cached one.
+      proxy = await this._decodeProxy(file ?? buf!.slice(0), PROXY_MAX_PX);
     } catch {
       proxy = await createImageBitmap(file ?? new Blob([buf!]));
     }
@@ -803,5 +877,18 @@ export class ImageSidebar {
     for (const entry of results) {
       if (entry) yield entry;
     }
+  }
+}
+
+/** Map a raw (unrotated) image onto its display orientation, around the origin. */
+function applyExifOrientation(ctx: CanvasRenderingContext2D, orientation: number): void {
+  switch (orientation) {
+    case 2: ctx.scale(-1, 1); break;                          // mirror horizontal
+    case 3: ctx.rotate(Math.PI); break;                       // rotate 180°
+    case 4: ctx.scale(1, -1); break;                          // mirror vertical
+    case 5: ctx.rotate(Math.PI / 2);  ctx.scale(1, -1); break; // transpose
+    case 6: ctx.rotate(Math.PI / 2); break;                   // rotate 90° CW
+    case 7: ctx.rotate(-Math.PI / 2); ctx.scale(1, -1); break; // transverse
+    case 8: ctx.rotate(-Math.PI / 2); break;                  // rotate 90° CCW
   }
 }
