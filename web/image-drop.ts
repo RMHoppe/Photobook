@@ -1,0 +1,34 @@
+// image-drop.ts — Reading image drags (sidebar tiles or OS files) from a DataTransfer.
+//
+// Sidebar tiles tag their drag with IMAGE_DRAG_MIME so drop targets can tell
+// an image drag from other drags (e.g. a spread-thumbnail reorder) during
+// `dragover`, when only the types — not the data — are readable.
+
+/** Drag type set by sidebar image tiles; the payload is a JSON array of image ids. */
+export const IMAGE_DRAG_MIME = 'application/x-photobook-images';
+
+export type ImageDropPayload =
+  | { kind: 'ids'; ids: string[] }
+  | { kind: 'files'; files: File[] };
+
+/** True when the drag carries images (readable during dragover). */
+export function isImageDrag(dt: DataTransfer | null): boolean {
+  if (!dt) return false;
+  return dt.types.includes(IMAGE_DRAG_MIME) || dt.types.includes('Files');
+}
+
+/** Extract the dropped images. Call synchronously inside the `drop` handler —
+ *  the DataTransfer is emptied once the event returns. */
+export function readImageDrop(dt: DataTransfer | null): ImageDropPayload | null {
+  if (!dt) return null;
+  const raw = dt.getData(IMAGE_DRAG_MIME) || dt.getData('text/plain');
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) return { kind: 'ids', ids: parsed.map(String) };
+    } catch { /* not JSON — a bare id */ }
+    return { kind: 'ids', ids: [raw] };
+  }
+  const files = Array.from(dt.files).filter(f => f.type.startsWith('image/'));
+  return files.length > 0 ? { kind: 'files', files } : null;
+}

@@ -5,6 +5,7 @@ import type { SpreadSummary } from './types.js';
 import { isSinglePageKind } from './types.js';
 import { getSpreadsInfo, getThumbnailData, getDirtySpreadIndices } from './wasm-bridge.js';
 import type { CanvasRenderer } from './canvas.js';
+import { isImageDrag, readImageDrop, type ImageDropPayload } from './image-drop.js';
 
 export class Footer {
   private thumbsEl: HTMLElement;
@@ -15,6 +16,7 @@ export class Footer {
   private spreadCountLabel: HTMLElement;
   private onSwitch: (idx: number) => void;
   private onReorder: ((from: number, to: number) => void) | null;
+  private onImageDrop: ((gapIdx: number, payload: ImageDropPayload) => void) | null;
   private _thumbDivs: HTMLElement[] = [];
   /** Cached spread summaries — refreshed on rebuild and before thumbnail
    *  repaints, so steady-state redraws never serialize the spread list. */
@@ -42,6 +44,7 @@ export class Footer {
     spreadCountLabel: HTMLElement,
     onSwitch: (idx: number) => void,
     onReorder?: (from: number, to: number) => void,
+    onImageDrop?: (gapIdx: number, payload: ImageDropPayload) => void,
   ) {
     this.thumbsEl        = thumbsEl;
     this.prevBtn         = prevBtn;
@@ -51,6 +54,7 @@ export class Footer {
     this.spreadCountLabel = spreadCountLabel;
     this.onSwitch  = onSwitch;
     this.onReorder = onReorder ?? null;
+    this.onImageDrop = onImageDrop ?? null;
 
     prevBtn.addEventListener('click', () => this.onSwitch(this.currentIdx - 1));
     nextBtn.addEventListener('click', () => this.onSwitch(this.currentIdx + 1));
@@ -59,11 +63,19 @@ export class Footer {
     this._indicator.className = 'spread-drop-indicator';
     this._indicator.hidden = true;
 
+    // Two kinds of drag land here: a spread thumbnail being reordered
+    // (_dragSourceIdx ≥ 0) and images from the sidebar / OS, which insert
+    // new auto-laid-out spreads at the gap.
     thumbsEl.addEventListener('dragover', (e) => {
-      if (this._dragSourceIdx < 0) return;
-      e.preventDefault();
-      e.dataTransfer!.dropEffect = 'move';
-      this._showIndicator(this._hitTestGap(e.clientX));
+      if (this._dragSourceIdx >= 0) {
+        e.preventDefault();
+        e.dataTransfer!.dropEffect = 'move';
+        this._showIndicator(this._clampGap(this._hitTestGap(e.clientX), this._reorderRange()));
+      } else if (this.onImageDrop && isImageDrag(e.dataTransfer)) {
+        e.preventDefault();
+        e.dataTransfer!.dropEffect = 'copy';
+        this._showIndicator(this._clampGap(this._hitTestGap(e.clientX), this._insertRange()));
+      }
     });
 
     thumbsEl.addEventListener('dragleave', (e) => {
@@ -74,13 +86,18 @@ export class Footer {
 
     thumbsEl.addEventListener('drop', (e) => {
       e.preventDefault();
-      if (this._dragSourceIdx < 0) return;
-      const from = this._dragSourceIdx;
-      const gapIdx = Math.min(this._hitTestGap(e.clientX), this._maxGap());
-      const to = from < gapIdx ? gapIdx - 1 : gapIdx;
       this._indicator.hidden = true;
-      this._dragSourceIdx = -1;
-      if (from !== to && to > 0 && this.onReorder) this.onReorder(from, to);
+      if (this._dragSourceIdx >= 0) {
+        const from = this._dragSourceIdx;
+        const gapIdx = this._clampGap(this._hitTestGap(e.clientX), this._reorderRange());
+        const to = from < gapIdx ? gapIdx - 1 : gapIdx;
+        this._dragSourceIdx = -1;
+        if (from !== to && to > 0 && this.onReorder) this.onReorder(from, to);
+        return;
+      }
+      if (!this.onImageDrop) return;
+      const payload = readImageDrop(e.dataTransfer);
+      if (payload) this.onImageDrop(this._clampGap(this._hitTestGap(e.clientX), this._insertRange()), payload);
     });
   }
 
@@ -197,20 +214,35 @@ export class Footer {
     return this._thumbDivs.length;
   }
 
-  /** Highest valid gap index: after the last content spread (a dragged spread
-   *  can never land behind the back cover). */
-  private _maxGap(): number {
+  /** Gap range a reordered spread may land in: after the cover, up to just
+   *  after the last content spread (never behind the back cover). */
+  private _reorderRange(): [number, number] {
     const lastContent = this._spreads.map(s => s.kind).lastIndexOf('content');
-    return lastContent >= 0 ? lastContent + 1 : this._thumbDivs.length;
+    return [1, lastContent >= 0 ? lastContent + 1 : this._thumbDivs.length];
   }
 
-  /** Inserts the drop indicator at gap position g (clamped to the content range). */
+  /** Gap range new spreads may be inserted at — the content range, inside
+   *  the endpaper spreads when endpapers are on (mirrors the Rust clamp in
+   *  insert_auto_layout_spreads). */
+  private _insertRange(): [number, number] {
+    const kinds = this._spreads.map(s => s.kind);
+    const first = kinds.indexOf('content');
+    const last  = kinds.lastIndexOf('content');
+    if (first < 0) return [1, this._thumbDivs.length];
+    const endpapers = this._spreads[first].endpaper_side !== null;
+    return endpapers ? [first + 1, last] : [first, last + 1];
+  }
+
+  private _clampGap(gapIdx: number, [lo, hi]: [number, number]): number {
+    return Math.min(Math.max(lo, gapIdx), Math.max(lo, hi));
+  }
+
+  /** Inserts the drop indicator before thumbnail `gapIdx` (already clamped). */
   private _showIndicator(gapIdx: number): void {
-    const g = Math.min(Math.max(1, gapIdx), this._maxGap());
-    if (g >= this._thumbDivs.length) {
+    if (gapIdx >= this._thumbDivs.length) {
       this.thumbsEl.appendChild(this._indicator);
     } else {
-      this.thumbsEl.insertBefore(this._indicator, this._thumbDivs[g]);
+      this.thumbsEl.insertBefore(this._indicator, this._thumbDivs[gapIdx]);
     }
     this._indicator.hidden = false;
   }

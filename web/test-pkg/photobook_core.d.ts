@@ -201,8 +201,9 @@ export class PhotobookEditor {
     get_spread_right_bg(): string;
     /**
      * Spacing of an existing spread, for prefilling the auto-layout dialog:
-     * `{"margin_mm": …, "gap_mm": …}` (page margin from the trim, 0 = full
-     * bleed; widest interior gap excluding the fold).
+     * `{"margin_mm": …, "gap_mm": …, "has_images": …}` (page margin from the
+     * trim, 0 = full bleed; widest interior gap excluding the fold;
+     * `has_images` tells callers whether the spread was designed at all).
      */
     get_spread_spacing(spread_idx: number): string;
     get_spreads_info(): string;

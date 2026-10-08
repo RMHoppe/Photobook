@@ -28,6 +28,7 @@
 //     the sidebar selection.
 
 import { readExif, type ExifInfo } from './exif.js';
+import { IMAGE_DRAG_MIME } from './image-drop.js';
 import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, IMAGE_EXTS, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
 import { LruCache, rasterBytes } from './lru.js';
 
@@ -69,6 +70,7 @@ export class ImageSidebar {
   private _dims     = new Map<string, [number, number]>();  // natural dims, lazy
   private _exif     = new Map<string, ExifInfo>();          // timestamp + GPS, lazy
   private _sizes    = new Map<string, number>();            // file sizes in bytes
+  private _mtimes   = new Map<string, number>();            // mtime of OS-dropped files (no handle to ask)
   /** IDs loaded directly from raw buffers (no FileSystemFileHandle). */
   private _loadedIds = new Set<string>();
 
@@ -405,6 +407,7 @@ export class ImageSidebar {
         ? [...this._selectedIds]
         : [id];
       e.dataTransfer!.setData('text/plain', JSON.stringify(dragIds));
+      e.dataTransfer!.setData(IMAGE_DRAG_MIME, JSON.stringify(dragIds));
       e.dataTransfer!.effectAllowed = 'copy';
       // Refresh proxy cache for all dragged images.
       this.onPhotoSelect(this._selectedIds);
@@ -606,6 +609,31 @@ export class ImageSidebar {
     return this._proxies.get(id) ?? null;
   }
 
+  /**
+   * Returns the proxy for `id`, decoding it now if it was never scrolled into
+   * view or has been evicted. Paints the sidebar tile if it is still blank.
+   * Does not fire onProxyReady — bulk callers cache what they need.
+   */
+  async ensureProxy(id: string): Promise<ImageBitmap | null> {
+    const cached = this._proxies.get(id);
+    if (cached) return cached;
+    const file = await this._getFile(id);
+    const buf  = file ? null : this._buffers.get(id);
+    if (!file && !buf) return null;
+    if (file) this._sizes.set(id, file.size);
+    let proxy: ImageBitmap;
+    try {
+      // The bytes are transferred to the worker, so never hand it the cached buffer.
+      proxy = await this._decodeProxy(file ? await file.arrayBuffer() : buf!.slice(0), PROXY_MAX_PX);
+    } catch {
+      proxy = await createImageBitmap(file ?? new Blob([buf!]));
+    }
+    this._proxies.set(id, proxy);
+    const item = this.gridEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
+    if (item) this._paintThumbnail(item.querySelector('canvas'), proxy);
+    return proxy;
+  }
+
   /** Returns the known file size in bytes, or null if not yet loaded. */
   getFileSize(id: string): number | null {
     return this._sizes.get(id) ?? null;
@@ -675,8 +703,9 @@ export class ImageSidebar {
     const info = file ? await readExif(file)
                : buf  ? await readExif(new Blob([buf]))
                : { timestamp: null, location: null };
-    if (!info.timestamp && file && file.lastModified > 0) {
-      info.timestamp = new Date(file.lastModified);
+    const mtime = file?.lastModified ?? this._mtimes.get(id) ?? 0;
+    if (!info.timestamp && mtime > 0) {
+      info.timestamp = new Date(mtime);
       info.timestampIsFileTime = true;
     }
     this._exif.set(id, info);
@@ -723,6 +752,7 @@ export class ImageSidebar {
     const buf = await file.arrayBuffer();
     this._buffers.set(id, buf);
     this._sizes.set(id, buf.byteLength);
+    if (file.lastModified > 0) this._mtimes.set(id, file.lastModified);
     this._loadedIds.add(id);
 
     const proxy = await this._decodeProxy(buf.slice(0), PROXY_MAX_PX);
@@ -745,6 +775,7 @@ export class ImageSidebar {
       this._buffers.delete(id);
       this._dims.delete(id);
       this._sizes.delete(id);
+      this._mtimes.delete(id);
       this._selectedIds.delete(id);
       const idx = this._ids.indexOf(id);
       if (idx !== -1) this._ids.splice(idx, 1);

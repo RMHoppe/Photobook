@@ -1,0 +1,444 @@
+// auto-layout-dialog.ts — "Add photos as spreads" dialog, opened when images
+// are dropped into the footer strip.
+//
+// Flow: read every photo's proxy (for the aspect ratio and the preview) and
+// EXIF capture time, then plan live in Rust (plan_auto_layout) on every
+// setting change and draw the planned spreads as mini thumbnails. Create
+// hands the plan to main.ts, which inserts it as one undo step.
+
+import type { PhotobookEditor } from './pkg/photobook_core.js';
+import type { AutoLayoutImage, AutoLayoutOptions, AutoLayoutPlan, PlanNode } from './types.js';
+import type { ExifInfo } from './exif.js';
+import { planAutoLayout, getSpreadSpacing, getUsedImageIds } from './wasm-bridge.js';
+import { numInput } from './ui-fields.js';
+import { readPrefs, writePrefs, type AutoLayoutPrefs } from './persist.js';
+
+export interface AutoLayoutDialogDeps {
+  editor: PhotobookEditor;
+  ensureProxy: (id: string) => Promise<ImageBitmap | null>;
+  ensureExif: (id: string) => Promise<ExifInfo>;
+  /** Insert the plan before spread `insertAt` (one undo step). */
+  onApply: (plan: AutoLayoutPlan, insertAt: number) => void;
+}
+
+const DEFAULTS: AutoLayoutPrefs = {
+  minPerPage: 1,
+  maxPerPage: 4,
+  splitEvents: true,
+  eventGapHours: 3,
+  gapMm: 3,
+  marginMm: 10,
+  skipUsed: true,
+};
+
+/** Concurrent proxy decodes while reading the dropped photos. */
+const LOAD_CONCURRENCY = 4;
+/** Longest side of the preview bitmaps kept by the dialog. */
+const PREVIEW_PX = 240;
+/** CSS height of one preview spread. */
+const PREVIEW_SPREAD_H = 96;
+const REPLAN_DEBOUNCE_MS = 120;
+
+interface PhotoMeta {
+  width: number;
+  height: number;
+  timestamp: number | null;
+  preview: ImageBitmap;
+}
+
+export class AutoLayoutDialog {
+  private deps: AutoLayoutDialogDeps;
+  private dialog: HTMLDialogElement;
+  private summaryEl: HTMLElement;
+  private errorEl: HTMLElement;
+  private previewEl: HTMLElement;
+  private createBtn: HTMLButtonElement;
+  private shuffleBtn: HTMLButtonElement;
+  private skipRow: HTMLElement;
+
+  private ids: string[] = [];
+  private insertAt = 0;
+  private meta = new Map<string, PhotoMeta>();
+  private used = new Set<string>();
+  private plan: AutoLayoutPlan | null = null;
+  private seed = 0;
+  private loading = false;
+  /** Bumped on every open/close so stale async loads drop their results. */
+  private session = 0;
+  private replanTimer: number | undefined;
+
+  constructor(deps: AutoLayoutDialogDeps) {
+    this.deps = deps;
+    this.dialog = document.createElement('dialog');
+    this.dialog.className = 'auto-layout-dialog';
+    this.dialog.innerHTML = `
+      <div class="al-header">
+        <h2>Add photos as new spreads</h2>
+        <button class="al-close docs-close" title="Close">&#x2715;</button>
+      </div>
+      <div class="al-body">
+        <div class="al-settings">
+          <div class="al-section-label">Photos per page</div>
+          <div class="bm-grid">
+            <div class="bm-field"><label>Min</label>${numInput('min="1" max="9" step="1" data-field="min"')}</div>
+            <div class="bm-field"><label>Max</label>${numInput('min="1" max="9" step="1" data-field="max"')}</div>
+          </div>
+
+          <div class="al-section-label">Events</div>
+          <label class="al-check"><input type="checkbox" data-field="split-events" /> New page per event</label>
+          <div class="bm-field al-indent">
+            <label>Split after a gap of (hours)</label>
+            ${numInput('min="0.25" max="168" step="0.25" data-field="event-gap"')}
+          </div>
+
+          <div class="al-section-label">Spacing (mm)</div>
+          <div class="bm-grid">
+            <div class="bm-field"><label>Gap</label>${numInput('min="0" max="50" step="0.5" data-field="gap"')}</div>
+            <div class="bm-field"><label>Page margin</label>${numInput('min="0" max="60" step="0.5" data-field="margin"')}</div>
+          </div>
+          <p class="al-hint">Margin 0 = photos bleed off the page edge.</p>
+
+          <label class="al-check al-skip"><input type="checkbox" data-field="skip-used" /> <span class="al-skip-label"></span></label>
+        </div>
+        <div class="al-preview-col">
+          <div class="al-summary"></div>
+          <div class="al-preview"></div>
+          <div class="al-error" hidden></div>
+        </div>
+      </div>
+      <div class="al-actions">
+        <button class="al-shuffle" title="Try a different arrangement"><i class="ti ti-arrows-shuffle"></i> Shuffle</button>
+        <span class="al-spacer"></span>
+        <button class="al-cancel">Cancel</button>
+        <button class="al-create btn-confirm">Create spreads</button>
+      </div>
+    `;
+    document.body.appendChild(this.dialog);
+
+    this.summaryEl  = this.dialog.querySelector('.al-summary')!;
+    this.errorEl    = this.dialog.querySelector('.al-error')!;
+    this.previewEl  = this.dialog.querySelector('.al-preview')!;
+    this.createBtn  = this.dialog.querySelector('.al-create')!;
+    this.shuffleBtn = this.dialog.querySelector('.al-shuffle')!;
+    this.skipRow    = this.dialog.querySelector('.al-skip')!;
+
+    this.dialog.querySelector('.al-close')!.addEventListener('click', () => this.close());
+    this.dialog.querySelector('.al-cancel')!.addEventListener('click', () => this.close());
+    this.dialog.addEventListener('close', () => this._teardown());
+    this.shuffleBtn.addEventListener('click', () => {
+      this.seed = 1 + Math.floor(Math.random() * 0x7fffffff);
+      this._replan();
+    });
+    this.createBtn.addEventListener('click', () => this._create());
+    for (const el of this.dialog.querySelectorAll<HTMLInputElement>('.al-settings input')) {
+      el.addEventListener('input', () => this._scheduleReplan());
+      el.addEventListener('change', () => this._scheduleReplan());
+    }
+  }
+
+  /** Open for `ids`, inserting before spread `insertAt`. Spacing is prefilled
+   *  from the neighbouring spread when it holds photos, else last-used. */
+  async open(ids: string[], insertAt: number): Promise<void> {
+    const session = ++this.session;
+    this.ids = [...new Set(ids)];
+    this.insertAt = insertAt;
+    this.plan = null;
+    this.seed = 0;
+    this.used = getUsedImageIds(this.deps.editor);
+
+    const prefs = { ...DEFAULTS, ...readPrefs().autoLayout };
+    const neighbour = this._neighbourSpacing(insertAt);
+    if (neighbour) { prefs.gapMm = neighbour.gap_mm; prefs.marginMm = neighbour.margin_mm; }
+    this._writeSettings(prefs);
+
+    const usedCount = this.ids.filter(id => this.used.has(id)).length;
+    this.skipRow.hidden = usedCount === 0;
+    this.skipRow.querySelector('.al-skip-label')!.textContent =
+      `Skip ${usedCount} photo${usedCount === 1 ? '' : 's'} already in the book`;
+
+    this.previewEl.innerHTML = '';
+    this._setError(null);
+    if (!this.dialog.open) this.dialog.showModal();
+    await this._loadPhotos(session);
+    if (session === this.session) this._replan();
+  }
+
+  close(): void {
+    if (this.dialog.open) this.dialog.close();
+  }
+
+  // -------------------------------------------------------------------------
+  // Loading
+  // -------------------------------------------------------------------------
+
+  /** Decode proxies + read capture times for every photo not yet known. */
+  private async _loadPhotos(session: number): Promise<void> {
+    const todo = this.ids.filter(id => !this.meta.has(id));
+    if (todo.length === 0) return;
+    this.loading = true;
+    this._updateButtons();
+    let done = this.ids.length - todo.length;
+    const total = this.ids.length;
+    this.summaryEl.textContent = `Reading photos… ${done} / ${total}`;
+
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < todo.length && session === this.session) {
+        const id = todo[next++];
+        try {
+          const proxy = await this.deps.ensureProxy(id);
+          if (proxy && session === this.session) {
+            const exif = await this.deps.ensureExif(id);
+            const scale = Math.min(1, PREVIEW_PX / Math.max(proxy.width, proxy.height));
+            const preview = await createImageBitmap(proxy, {
+              resizeWidth: Math.max(1, Math.round(proxy.width * scale)),
+              resizeHeight: Math.max(1, Math.round(proxy.height * scale)),
+              resizeQuality: 'medium',
+            });
+            if (session !== this.session) { preview.close(); return; }
+            this.meta.set(id, {
+              width: proxy.width,
+              height: proxy.height,
+              timestamp: exif.timestamp?.getTime() ?? null,
+              preview,
+            });
+          }
+        } catch (err) {
+          console.warn('auto-layout: could not read', id, err);
+        }
+        done++;
+        if (session === this.session) this.summaryEl.textContent = `Reading photos… ${done} / ${total}`;
+      }
+    };
+    await Promise.all(Array.from({ length: LOAD_CONCURRENCY }, worker));
+    if (session === this.session) {
+      this.loading = false;
+      this._updateButtons();
+    }
+  }
+
+  private _teardown(): void {
+    this.session++;
+    this.loading = false;
+    clearTimeout(this.replanTimer);
+    for (const m of this.meta.values()) m.preview.close();
+    this.meta.clear();
+    this.previewEl.innerHTML = '';
+    this.plan = null;
+  }
+
+  // -------------------------------------------------------------------------
+  // Settings
+  // -------------------------------------------------------------------------
+
+  private _input(field: string): HTMLInputElement {
+    return this.dialog.querySelector<HTMLInputElement>(`[data-field="${field}"]`)!;
+  }
+
+  private _num(field: string, fallback: number): number {
+    const v = parseFloat(this._input(field).value);
+    return Number.isFinite(v) ? v : fallback;
+  }
+
+  private _readSettings(): AutoLayoutPrefs {
+    const min = Math.round(Math.min(9, Math.max(1, this._num('min', DEFAULTS.minPerPage))));
+    const max = Math.round(Math.min(9, Math.max(1, this._num('max', DEFAULTS.maxPerPage))));
+    return {
+      minPerPage: Math.min(min, max),
+      maxPerPage: Math.max(min, max),
+      splitEvents: this._input('split-events').checked,
+      eventGapHours: Math.max(0.25, this._num('event-gap', DEFAULTS.eventGapHours)),
+      gapMm: Math.max(0, this._num('gap', DEFAULTS.gapMm)),
+      marginMm: Math.max(0, this._num('margin', DEFAULTS.marginMm)),
+      skipUsed: this._input('skip-used').checked,
+    };
+  }
+
+  private _writeSettings(p: AutoLayoutPrefs): void {
+    this._input('min').value = String(p.minPerPage);
+    this._input('max').value = String(p.maxPerPage);
+    this._input('split-events').checked = p.splitEvents;
+    this._input('event-gap').value = String(p.eventGapHours);
+    this._input('gap').value = String(p.gapMm);
+    this._input('margin').value = String(p.marginMm);
+    this._input('skip-used').checked = p.skipUsed;
+  }
+
+  /** Spacing of the content spread just before the gap (or just after, at
+   *  the start of the book) — only if that spread was actually designed. */
+  private _neighbourSpacing(insertAt: number): { gap_mm: number; margin_mm: number } | null {
+    const count = this.deps.editor.get_spread_count();
+    for (const idx of [insertAt - 1, insertAt]) {
+      if (idx < 0 || idx >= count) continue;
+      const s = getSpreadSpacing(this.deps.editor, idx);
+      if (s.has_images) return s;
+    }
+    return null;
+  }
+
+  // -------------------------------------------------------------------------
+  // Planning
+  // -------------------------------------------------------------------------
+
+  private _scheduleReplan(): void {
+    this._input('event-gap').disabled = !this._input('split-events').checked;
+    clearTimeout(this.replanTimer);
+    this.replanTimer = window.setTimeout(() => this._replan(), REPLAN_DEBOUNCE_MS);
+  }
+
+  private _replan(): void {
+    if (this.loading || !this.dialog.open) return;
+    const s = this._readSettings();
+    this._input('event-gap').disabled = !s.splitEvents;
+
+    const images: AutoLayoutImage[] = [];
+    for (const id of this.ids) {
+      const m = this.meta.get(id);
+      if (!m || (s.skipUsed && this.used.has(id))) continue;
+      images.push({ id, width: m.width, height: m.height, timestamp_ms: m.timestamp, faces: [] });
+    }
+    const unreadable = this.ids.length - this.meta.size;
+
+    if (images.length === 0) {
+      this.plan = null;
+      this.previewEl.innerHTML = '';
+      this.summaryEl.textContent = unreadable === this.ids.length
+        ? 'None of the dropped photos could be read.'
+        : 'All dropped photos are already in the book.';
+      this._setError(null);
+      this._updateButtons();
+      return;
+    }
+
+    const options: AutoLayoutOptions = {
+      min_per_page: s.minPerPage,
+      max_per_page: s.maxPerPage,
+      event_gap_minutes: s.splitEvents ? s.eventGapHours * 60 : 0,
+      gap_mm: s.gapMm,
+      margin_mm: s.marginMm,
+      seed: this.seed,
+    };
+    this.plan = planAutoLayout(this.deps.editor, { images, options });
+    if (!this.plan) {
+      this.summaryEl.textContent = '';
+      this._setError('Could not plan a layout for these photos.');
+      this._updateButtons();
+      return;
+    }
+
+    const p = this.plan;
+    const pages = p.pages.length;
+    const blank = p.pages.filter(pg => !pg.root).length;
+    let summary = `${p.image_count} photo${p.image_count === 1 ? '' : 's'}`;
+    if (s.splitEvents) summary += ` · ${p.event_count} event${p.event_count === 1 ? '' : 's'}`;
+    summary += ` → ${pages} page${pages === 1 ? '' : 's'} (${p.spread_count} spread${p.spread_count === 1 ? '' : 's'})`;
+    if (blank > 0) summary += ` · ${blank} blank`;
+    if (unreadable > 0) summary += ` · ${unreadable} unreadable skipped`;
+    this.summaryEl.textContent = summary;
+
+    this._setError(p.fits_page_limit ? null
+      : 'This exceeds the print shop’s maximum page count. Allow more photos per page, or drop fewer photos.');
+    this._renderPreview(p);
+    this._updateButtons();
+  }
+
+  private _setError(msg: string | null): void {
+    this.errorEl.hidden = msg === null;
+    this.errorEl.textContent = msg ?? '';
+  }
+
+  private _updateButtons(): void {
+    const ok = !this.loading && this.plan !== null && this.plan.fits_page_limit && this.plan.pages.length > 0;
+    this.createBtn.disabled = !ok;
+    this.shuffleBtn.disabled = this.loading || this.plan === null;
+  }
+
+  private _create(): void {
+    if (!this.plan || !this.plan.fits_page_limit) return;
+    writePrefs({ autoLayout: this._readSettings() });
+    const plan = this.plan;
+    const insertAt = this.insertAt;
+    this.close();
+    this.deps.onApply(plan, insertAt);
+  }
+
+  // -------------------------------------------------------------------------
+  // Preview
+  // -------------------------------------------------------------------------
+
+  private _renderPreview(plan: AutoLayoutPlan): void {
+    const dpr = window.devicePixelRatio || 1;
+    const pageW = plan.page_w_mm, pageH = plan.page_h_mm;
+    const cssH = PREVIEW_SPREAD_H;
+    const cssW = Math.round(cssH * (2 * pageW) / pageH);
+    const k = (cssH * dpr) / pageH; // px per mm
+
+    this.previewEl.innerHTML = '';
+    for (let s = 0; s * 2 < plan.pages.length; s++) {
+      const fig = document.createElement('figure');
+      fig.className = 'al-spread';
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+      canvas.style.width = `${cssW}px`;
+      canvas.style.height = `${cssH}px`;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      for (let side = 0; side < 2; side++) {
+        const page = plan.pages[s * 2 + side];
+        const ox = side * pageW * k;
+        if (!page?.root) {
+          ctx.fillStyle = '#e6e6e6';
+          ctx.fillRect(ox, 0, pageW * k, pageH * k);
+          continue;
+        }
+        ctx.save();
+        // Clip to the page trim: full-bleed cells extend into the bleed.
+        ctx.beginPath();
+        ctx.rect(ox, 0, pageW * k, pageH * k);
+        ctx.clip();
+        this._drawNode(ctx, page.root, ox, k);
+        ctx.restore();
+      }
+
+      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+      ctx.setLineDash([3 * dpr, 3 * dpr]);
+      ctx.beginPath();
+      ctx.moveTo(canvas.width / 2, 0);
+      ctx.lineTo(canvas.width / 2, canvas.height);
+      ctx.stroke();
+
+      const cap = document.createElement('figcaption');
+      const events = [...new Set(plan.pages.slice(s * 2, s * 2 + 2).filter(p => p.root).map(p => p.event + 1))];
+      cap.textContent = `Spread ${s + 1}` + (plan.event_count > 1 && events.length ? ` · event ${events.join('/')}` : '');
+      fig.append(canvas, cap);
+      this.previewEl.appendChild(fig);
+    }
+  }
+
+  private _drawNode(ctx: CanvasRenderingContext2D, node: PlanNode, ox: number, k: number): void {
+    if (node.type === 'split') {
+      for (const c of node.children) this._drawNode(ctx, c, ox, k);
+      return;
+    }
+    const x = ox + node.rect.x * k, y = node.rect.y * k;
+    const w = node.rect.w * k, h = node.rect.h * k;
+    const img = this.meta.get(node.image_id)?.preview;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    if (img) {
+      // Same cover/pan maths as the canvas renderer (rotation 0, scale 1).
+      const s = Math.max(w / img.width, h / img.height);
+      const sw = img.width * s, sh = img.height * s;
+      ctx.drawImage(img, x - (sw - w) * node.pan_x, y - (sh - h) * node.pan_y, sw, sh);
+    } else {
+      ctx.fillStyle = '#999';
+      ctx.fillRect(x, y, w, h);
+    }
+    ctx.restore();
+  }
+}

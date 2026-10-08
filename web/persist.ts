@@ -177,6 +177,18 @@ const PREFS_KEY = 'photobook-prefs';
 export interface ViewPrefs {
   showBleed?: boolean;
   showSafeZone?: boolean;
+  /** Last-used auto-layout dialog settings (auto-layout-dialog.ts). */
+  autoLayout?: AutoLayoutPrefs;
+}
+
+export interface AutoLayoutPrefs {
+  minPerPage: number;
+  maxPerPage: number;
+  splitEvents: boolean;
+  eventGapHours: number;
+  gapMm: number;
+  marginMm: number;
+  skipUsed: boolean;
 }
 
 export function readPrefs(): ViewPrefs {

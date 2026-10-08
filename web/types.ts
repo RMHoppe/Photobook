@@ -402,3 +402,77 @@ export interface ChainHalfGaps {
 export interface AxisGaps { a: number | null; b: number | null; }
 /** Returned by get_selected_segment_half_gaps for multi-segment selection. */
 export interface MultiDividerGaps { h: AxisGaps | null; v: AxisGaps | null; }
+
+// ---------------------------------------------------------------------------
+// Auto layout (plan_auto_layout / insert_auto_layout_spreads, auto_layout.rs)
+// ---------------------------------------------------------------------------
+
+/** A face bounding box normalised to the (EXIF-oriented) image, 0..1. */
+export interface AutoLayoutFaceBox { x: number; y: number; w: number; h: number; }
+
+export interface AutoLayoutImage {
+  id: string;
+  /** Displayed pixel dimensions (only the aspect ratio matters). */
+  width: number;
+  height: number;
+  /** Capture time in ms since the epoch (EXIF, else file mtime). */
+  timestamp_ms: number | null;
+  faces: AutoLayoutFaceBox[];
+}
+
+export interface AutoLayoutOptions {
+  min_per_page: number;
+  max_per_page: number;
+  /** 0 disables event splitting. */
+  event_gap_minutes: number;
+  gap_mm: number;
+  /** Page margin from the trim; 0 = full bleed. */
+  margin_mm: number;
+  /** Variation seed ("Shuffle"); 0 = deterministic best layout. */
+  seed: number;
+}
+
+export interface AutoLayoutRequest {
+  images: AutoLayoutImage[];
+  options: AutoLayoutOptions;
+}
+
+/** Rect in page trim coordinates (mm from the page's top-left trim corner). */
+export interface PlanRect { x: number; y: number; w: number; h: number; }
+
+export type PlanNode =
+  | { type: 'leaf'; image_id: string; rect: PlanRect; pan_x: number; pan_y: number; face_cut: number }
+  /** `axis` is the divider orientation: 'v' = children side by side. */
+  | { type: 'split'; axis: 'h' | 'v'; rect: PlanRect; children: PlanNode[] };
+
+export interface PlannedPage {
+  event: number;
+  /** null = blank pad page. */
+  root: PlanNode | null;
+}
+
+/** plan_auto_layout() result. Pages alternate left/right, starting left. */
+export interface AutoLayoutPlan {
+  page_w_mm: number;
+  page_h_mm: number;
+  bleed_mm: number;
+  gap_mm: number;
+  margin_mm: number;
+  pages: PlannedPage[];
+  image_count: number;
+  event_count: number;
+  face_cut_count: number;
+  spread_count: number;
+  fits_page_limit: boolean;
+}
+
+export type AutoLayoutInsertResult =
+  | { ok: true; first: number; count: number }
+  | { ok: false; error: 'invalid' | 'empty' | 'page_limit' };
+
+/** get_spread_spacing() — prefill for the auto-layout dialog. */
+export interface SpreadSpacing {
+  margin_mm: number;
+  gap_mm: number;
+  has_images: boolean;
+}

@@ -10,7 +10,7 @@ import { Footer } from './footer.js';
 import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
 import { idleMode, splitPreviewMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
-import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo} from './wasm-bridge.js';
+import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, planImageIds} from './wasm-bridge.js';
 import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets } from './types.js';
 import { isSinglePageKind } from './types.js';
 import { getPrintShopSpec, PRINT_SHOP_SPECS, DEFAULT_PREFLIGHT_RULES } from './print-shop-specs.js';
@@ -32,6 +32,9 @@ import { ImageLoaderModal } from './image-loader-modal.js';
 import { RandomizeDialog } from './randomize-dialog.js';
 import { RandomizeLayoutDialog } from './randomize-layout-dialog.js';
 import { showToast } from './toast.js';
+import { AutoLayoutDialog } from './auto-layout-dialog.js';
+import { readImageDrop, type ImageDropPayload } from './image-drop.js';
+import type { AutoLayoutPlan } from './types.js';
 
 // ---------------------------------------------------------------------------
 // Init
@@ -671,7 +674,70 @@ const footer = new Footer(
     editor.move_spread(from, to);
     redraw();
   },
+  (gapIdx, payload) => {
+    void imageIdsFromDrop(payload).then(ids => {
+      if (ids.length > 0) void autoLayoutDialog.open(ids, gapIdx);
+    });
+  },
 );
+
+// ---------------------------------------------------------------------------
+// Image drops (shared by canvas + footer) and auto-layout spreads
+// ---------------------------------------------------------------------------
+
+/** Resolve a drop to image ids. OS files are registered into the sidebar
+ *  caches (no sidebar tile) and the canvas cache under `external/<name>`. */
+async function imageIdsFromDrop(payload: ImageDropPayload): Promise<string[]> {
+  if (payload.kind === 'ids') return payload.ids;
+  const ids: string[] = [];
+  for (const file of payload.files) {
+    const id = `external/${file.name}`;
+    await sidebar.registerExternalFile(id, file);
+    const proxy = sidebar.getProxy(id);
+    if (proxy) renderer.cacheImage(id, proxy);
+    ids.push(id);
+  }
+  return ids;
+}
+
+/** Register full-resolution pixel sizes (for DPI checks) one image at a time,
+ *  so a large drop doesn't decode dozens of full-size photos at once. */
+async function registerImageSizes(ids: string[]): Promise<void> {
+  for (const id of ids) {
+    const dims = await sidebar.ensureDimensions(id).catch(() => null);
+    if (dims) editor.register_image_size(id, dims[0], dims[1]);
+  }
+  redraw();
+}
+
+const autoLayoutDialog = new AutoLayoutDialog({
+  editor,
+  ensureProxy: (id) => sidebar.ensureProxy(id),
+  ensureExif: (id) => sidebar.ensureExif(id),
+  onApply: (plan: AutoLayoutPlan, insertAt: number) => {
+    // The dialog only offers plans that fit the page limit, so the insert
+    // can only fail on malformed input — check before snapshotting anyway.
+    if (!plan.fits_page_limit) {
+      showToast('Page limit reached for the selected print shop preset.', 'error');
+      return;
+    }
+    inlineEditor.stop();
+    undoManager.snapshot();
+    const res = insertAutoLayoutSpreads(editor, plan, insertAt);
+    if (!res.ok) {
+      showToast('Could not add the planned spreads.', 'error');
+      return;
+    }
+    const ids = planImageIds(plan);
+    for (const id of ids) {
+      const proxy = sidebar.getProxy(id);
+      if (proxy) renderer.cacheImage(id, proxy);
+    }
+    commit();
+    showToast(`Added ${res.count} spread${res.count === 1 ? '' : 's'} with ${ids.length} photo${ids.length === 1 ? '' : 's'}.`);
+    void registerImageSizes(ids);
+  },
+});
 
 // ---------------------------------------------------------------------------
 // Delete-spread confirmation dialog
@@ -994,30 +1060,11 @@ canvasEl.addEventListener('drop', async (e) => {
   const hitId = editor.hit_test(relX, relY, layoutRect.w, layoutRect.h);
   if (hitId === NULL_ID) return;
 
-  // Determine the image IDs from either a sidebar drag or an OS file drop.
-  let imageIds: string[];
-  const raw = e.dataTransfer!.getData('text/plain');
-  if (raw) {
-    // Sidebar drag: payload is a JSON array of image IDs.
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      imageIds = Array.isArray(parsed) ? (parsed as string[]) : [raw];
-    } catch {
-      imageIds = [raw];
-    }
-  } else {
-    // External OS drag: register each dropped image file into the sidebar caches.
-    const files = Array.from(e.dataTransfer!.files).filter(f => f.type.startsWith('image/'));
-    if (files.length === 0) return;
-    imageIds = [];
-    for (const file of files) {
-      const id = `external/${file.name}`;
-      await sidebar.registerExternalFile(id, file);
-      const proxy = sidebar.getProxy(id);
-      if (proxy) renderer.cacheImage(id, proxy);
-      imageIds.push(id);
-    }
-  }
+  // Image IDs from either a sidebar drag or an OS file drop.
+  const payload = readImageDrop(e.dataTransfer);
+  if (!payload) return;
+  const imageIds = await imageIdsFromDrop(payload);
+  if (imageIds.length === 0) return;
 
   undoManager.snapshot();
 

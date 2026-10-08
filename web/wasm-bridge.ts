@@ -17,6 +17,7 @@ import type {
   InnerGaps,
   BoundaryGap,
   LayoutCopyResult,
+  AutoLayoutRequest, AutoLayoutPlan, AutoLayoutInsertResult, SpreadSpacing, PlanNode,
 } from './types.js';
 
 // ---------------------------------------------------------------------------
@@ -242,6 +243,35 @@ export function splitFaceForMultiDrop(
 /** Returns the set of image IDs that are placed on at least one spread. */
 export function getUsedImageIds(editor: PhotobookEditor): Set<string> {
   return new Set(JSON.parse(editor.get_used_image_ids()) as string[]);
+}
+
+// ---------------------------------------------------------------------------
+// Auto layout
+// ---------------------------------------------------------------------------
+
+/** Plan pages for a group of photos. Returns null (and logs) on malformed input. */
+export function planAutoLayout(editor: PhotobookEditor, req: AutoLayoutRequest): AutoLayoutPlan | null {
+  const res = JSON.parse(editor.plan_auto_layout(JSON.stringify(req))) as AutoLayoutPlan | { error: string };
+  if ('error' in res) { console.error('plan_auto_layout:', res.error); return null; }
+  return res;
+}
+
+export function insertAutoLayoutSpreads(editor: PhotobookEditor, plan: AutoLayoutPlan, insertAt: number): AutoLayoutInsertResult {
+  return JSON.parse(editor.insert_auto_layout_spreads(JSON.stringify(plan), insertAt)) as AutoLayoutInsertResult;
+}
+
+export function getSpreadSpacing(editor: PhotobookEditor, spreadIdx: number): SpreadSpacing {
+  return JSON.parse(editor.get_spread_spacing(spreadIdx)) as SpreadSpacing;
+}
+
+/** Image ids placed by a plan, in page order. */
+export function planImageIds(plan: AutoLayoutPlan): string[] {
+  const ids: string[] = [];
+  const walk = (n: PlanNode): void => {
+    if (n.type === 'leaf') ids.push(n.image_id); else n.children.forEach(walk);
+  };
+  for (const p of plan.pages) if (p.root) walk(p.root);
+  return ids;
 }
 
 // ---------------------------------------------------------------------------

@@ -93,6 +93,8 @@ web/
   lru.ts                        # Generic LRU cache used for image proxies and buffers
   margin-mode-controller.ts     # Linked/per-side margin mode toggle UI
   randomize-dialog.ts           # Per-field min/max randomize dialog
+  auto-layout-dialog.ts         # Footer photo drop → settings, live plan preview, insert auto-laid-out spreads
+  image-drop.ts                 # Reads image drags (sidebar tiles / OS files) from a DataTransfer
   toast.ts                      # Toast notification display
   ui-fields.ts                  # Reusable numeric field + toggle components
   mobile.ts                     # In-browser WASM test runner (loaded by index.html below 1024 px instead of main.ts)

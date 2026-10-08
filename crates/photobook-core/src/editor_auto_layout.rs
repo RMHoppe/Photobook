@@ -187,11 +187,12 @@ impl PhotobookEditor {
     }
 
     /// Spacing of an existing spread, for prefilling the auto-layout dialog:
-    /// `{"margin_mm": …, "gap_mm": …}` (page margin from the trim, 0 = full
-    /// bleed; widest interior gap excluding the fold).
+    /// `{"margin_mm": …, "gap_mm": …, "has_images": …}` (page margin from the
+    /// trim, 0 = full bleed; widest interior gap excluding the fold;
+    /// `has_images` tells callers whether the spread was designed at all).
     pub fn get_spread_spacing(&self, spread_idx: u32) -> String {
         let Some(spread) = self.doc.spreads.get(spread_idx as usize) else {
-            return serde_json::json!({ "margin_mm": 0.0, "gap_mm": 0.0 }).to_string();
+            return serde_json::json!({ "margin_mm": 0.0, "gap_mm": 0.0, "has_images": false }).to_string();
         };
         let bleed = self.doc.bleed_mm;
         let mut margin: f32 = 0.0;
@@ -205,7 +206,8 @@ impl PhotobookEditor {
                 if !is_fold { gap = gap.max(2.0 * e.half_gap); }
             }
         }
-        serde_json::json!({ "margin_mm": margin.max(0.0), "gap_mm": gap }).to_string()
+        let has_images = spread.layout.faces.values().any(|f| f.image.image_id.is_some());
+        serde_json::json!({ "margin_mm": margin.max(0.0), "gap_mm": gap, "has_images": has_images }).to_string()
     }
 }
 
@@ -319,10 +321,12 @@ pub(crate) mod test_impls {
         let v: serde_json::Value = serde_json::from_str(&ed.get_spread_spacing(1)).unwrap();
         assert!((v["margin_mm"].as_f64().unwrap() - 12.0).abs() < 1e-4, "{v}");
         assert!((v["gap_mm"].as_f64().unwrap() - 5.0).abs() < 1e-4, "{v}");
+        assert_eq!(v["has_images"], true);
         // A fresh spread reports full bleed and no gap.
         let v: serde_json::Value = serde_json::from_str(&ed.get_spread_spacing(ed.doc.last_content_idx() as u32)).unwrap();
         assert_eq!(v["margin_mm"], 0.0);
         assert_eq!(v["gap_mm"], 0.0);
+        assert_eq!(v["has_images"], false);
     }
 }
 
