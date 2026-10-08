@@ -185,7 +185,8 @@ export interface AutoLayoutPrefs {
   minPerPage: number;
   maxPerPage: number;
   splitEvents: boolean;
-  eventGapHours: number;
+  /** Event clustering sensitivity, 0 (fewer) … 1 (more events). */
+  eventSensitivity: number;
   gapMm: number;
   marginMm: number;
   skipUsed: boolean;

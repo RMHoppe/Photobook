@@ -423,8 +423,8 @@ export interface AutoLayoutImage {
 export interface AutoLayoutOptions {
   min_per_page: number;
   max_per_page: number;
-  /** 0 disables event splitting. */
-  event_gap_minutes: number;
+  /** Event clustering sensitivity 0..1 (higher = more events); null = no splitting. */
+  event_sensitivity: number | null;
   gap_mm: number;
   /** Page margin from the trim; 0 = full bleed. */
   margin_mm: number;

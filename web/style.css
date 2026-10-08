@@ -1085,6 +1085,9 @@ num-input:has(> input:disabled) .num-spin button { cursor: not-allowed; }
 .al-section-label:first-child { margin-top: 0; }
 .al-check { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
 .al-indent { padding-left: 20px; }
+.al-range { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); }
+.al-range input { flex: 1; min-width: 0; accent-color: var(--accent); }
+.al-range input:disabled { opacity: 0.45; }
 .al-hint { font-size: 11px; color: var(--text-muted); }
 .al-skip { margin-top: 10px; }
 .al-preview-col {

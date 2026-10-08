@@ -3,8 +3,9 @@
 //!
 //! Pipeline (pure — no editor state):
 //! 1. Sort by capture time (missing timestamps last, then by id).
-//! 2. Split into **events** wherever consecutive captures are further apart
-//!    than the threshold. Events never share a page.
+//! 2. Cluster into **events** by adaptive gap detection (`detect_events`): a
+//!    break is a boundary when it is much longer than the gaps around it.
+//!    Events never share a page.
 //! 3. Partition each event into pages of `min..=max` photos with a DP over
 //!    (images placed, pages used); page cost = best layout cost + density.
 //! 4. Per page, enumerate slicing trees over the photos in reading order and
@@ -53,10 +54,10 @@ pub struct PlanOptions {
     pub min_per_page: u32,
     #[serde(default = "default_max_per_page")]
     pub max_per_page: u32,
-    /// Start a new page when consecutive captures are further apart than this.
-    /// 0 disables event splitting.
+    /// Event clustering sensitivity, 0..=1 (higher = more, smaller events).
+    /// `None` disables event splitting.
     #[serde(default)]
-    pub event_gap_minutes: f32,
+    pub event_sensitivity: Option<f32>,
     /// Gap between frames in mm.
     #[serde(default)]
     pub gap_mm: f32,
@@ -669,18 +670,12 @@ pub fn plan(req: &PlanRequest, geom: PageGeom, page_multiple: u32) -> Plan {
         (None, None) => a.id.cmp(b.id),
     });
 
-    // Events: break where consecutive known timestamps exceed the threshold.
-    let mut events: Vec<(usize, usize)> = Vec::new();
-    if !photos.is_empty() {
-        let gap_ms = opts.event_gap_minutes as f64 * 60_000.0;
-        let mut start = 0;
-        for i in 1..photos.len() {
-            if let (true, Some(a), Some(b)) = (gap_ms > 0.0, photos[i - 1].ts, photos[i].ts) {
-                if b - a > gap_ms { events.push((start, i)); start = i; }
-            }
-        }
-        events.push((start, photos.len()));
-    }
+    let ts: Vec<Option<f64>> = photos.iter().map(|p| p.ts).collect();
+    let events = match opts.event_sensitivity {
+        Some(s) => detect_events(&ts, s),
+        None if photos.is_empty() => Vec::new(),
+        None => vec![(0, photos.len())],
+    };
 
     let image_count = photos.len() as u32;
     let mut planner = Planner { photos, opts: opts.clone(), geom, shapes: HashMap::new() };
@@ -762,6 +757,59 @@ pub fn plan(req: &PlanRequest, geom: PageGeom, page_multiple: u32) -> Plan {
     }
 }
 
+/// Neighbouring gaps on each side that set a gap's local reference.
+const EVENT_WINDOW: usize = 10;
+/// Breaks shorter than this never start an event, however bursty the shooting.
+const EVENT_MIN_GAP_S: f64 = 15.0 * 60.0;
+/// A boundary gap must exceed the local (geometric-mean) gap by this factor —
+/// at sensitivity 0 and 1; 0.5 gives ~16×, close to PhotoTOC's 17.
+const EVENT_FACTOR_FEW: f64 = 64.0;
+const EVENT_FACTOR_MANY: f64 = 4.0;
+/// Local reference when a gap has no neighbours (a lone pair of photos).
+const EVENT_LONE_REF_S: f64 = 60.0;
+
+/// Split time-sorted photos into events (`(start, end)` index ranges) by
+/// adaptive gap clustering, after PhotoTOC (Platt et al., 2003): in log time,
+/// gap *i* is a boundary when it exceeds the mean log gap of up to
+/// `EVENT_WINDOW` neighbours on each side by `log(factor)`. Relative to its
+/// surroundings, a 40-minute pause in a burst of shots splits while hours
+/// between sparse snapshots do not. Pairs with an unknown timestamp (sorted
+/// last) are never boundaries.
+fn detect_events(ts: &[Option<f64>], sensitivity: f32) -> Vec<(usize, usize)> {
+    let n = ts.len();
+    if n == 0 { return Vec::new(); }
+    let s = sensitivity.clamp(0.0, 1.0) as f64;
+    let log_factor = (1.0 - s) * EVENT_FACTOR_FEW.ln() + s * EVENT_FACTOR_MANY.ln();
+
+    // log(1 + seconds) of every consecutive pair; None across unknown times.
+    let gaps: Vec<Option<f64>> = (1..n)
+        .map(|i| match (ts[i - 1], ts[i]) {
+            (Some(a), Some(b)) => Some(((b - a).max(0.0) / 1000.0 + 1.0).ln()),
+            _ => None,
+        })
+        .collect();
+
+    let mut events = Vec::new();
+    let mut start = 0;
+    for (g, gap) in gaps.iter().enumerate() {
+        let Some(lg) = *gap else { continue };
+        if lg < (EVENT_MIN_GAP_S + 1.0).ln() { continue; }
+        let lo = g.saturating_sub(EVENT_WINDOW);
+        let hi = (g + EVENT_WINDOW + 1).min(gaps.len());
+        let (sum, cnt) = (lo..hi)
+            .filter(|&j| j != g)
+            .filter_map(|j| gaps[j])
+            .fold((0.0, 0usize), |(s, c), v| (s + v, c + 1));
+        let reference = if cnt > 0 { sum / cnt as f64 } else { (EVENT_LONE_REF_S + 1.0).ln() };
+        if lg >= reference + log_factor {
+            events.push((start, g + 1));
+            start = g + 1;
+        }
+    }
+    events.push((start, n));
+    events
+}
+
 /// Choose per-event page counts summing to `target` with minimal total cost
 /// (knapsack over events). None if unreachable.
 fn rebalance(tables: &[Vec<Option<(f32, Vec<usize>)>>], natural: &[usize], target: usize) -> Option<(f32, Vec<usize>)> {
@@ -802,7 +850,7 @@ pub(crate) mod test_impls {
     }
 
     fn opts(min: u32, max: u32) -> PlanOptions {
-        PlanOptions { min_per_page: min, max_per_page: max, event_gap_minutes: 0.0, gap_mm: 4.0, margin_mm: 10.0, seed: 0 }
+        PlanOptions { min_per_page: min, max_per_page: max, event_sensitivity: None, gap_mm: 4.0, margin_mm: 10.0, seed: 0 }
     }
 
     fn leaves(node: &PlanNode, out: &mut Vec<(String, PlanRect, f32, f32, f32)>) {
@@ -882,7 +930,7 @@ pub(crate) mod test_impls {
         let mut images: Vec<PlanImage> = (0..3).map(|i| img(&format!("a{i}"), 4000, 3000, Some(i as f64))).collect();
         images.extend((0..3).map(|i| img(&format!("b{i}"), 4000, 3000, Some(180.0 + i as f64))));
         let mut o = opts(1, 6);
-        o.event_gap_minutes = 60.0;
+        o.event_sensitivity = Some(0.5);
         let plan = plan(&PlanRequest { images, options: o }, A4, 1);
         assert_eq!(plan.event_count, 2);
         for p in &plan.pages {
@@ -890,6 +938,52 @@ pub(crate) mod test_impls {
             let first = ids.first().map(|l| l.0.as_bytes()[0]);
             assert!(ids.iter().all(|l| Some(l.0.as_bytes()[0]) == first), "page mixes events");
         }
+    }
+
+    /// Minutes → event ranges, for the clustering tests.
+    fn events_of(minutes: &[f64], s: f32) -> Vec<(usize, usize)> {
+        let ts: Vec<Option<f64>> = minutes.iter().map(|m| Some(m * 60_000.0)).collect();
+        detect_events(&ts, s)
+    }
+
+    pub fn clustering_is_relative_to_local_pace() {
+        // A burst every 20 s with one 40-minute pause: the pause is ~120× the
+        // local gap → two events.
+        let mut burst: Vec<f64> = (0..20).map(|i| i as f64 / 3.0).collect();
+        burst.extend((0..20).map(|i| 47.0 + i as f64 / 3.0));
+        assert_eq!(events_of(&burst, 0.5), vec![(0, 20), (20, 40)]);
+
+        // Sparse snapshots every 1–3 hours: no gap stands out → one event,
+        // although every gap is longer than the burst's pause.
+        let sparse: Vec<f64> = (0..12).scan(0.0, |t, i| { *t += 60.0 * (1 + i % 3) as f64; Some(*t) }).collect();
+        assert_eq!(events_of(&sparse, 0.5).len(), 1);
+
+        // …but a day off between them is still a boundary.
+        let mut days = sparse.clone();
+        days.extend(sparse.iter().map(|m| m + 3.0 * 24.0 * 60.0));
+        assert_eq!(events_of(&days, 0.5), vec![(0, 12), (12, 24)]);
+    }
+
+    pub fn clustering_sensitivity_and_floor() {
+        // Pauses of 10 min amid 30 s shots: under the 15-min floor → one event
+        // even at maximum sensitivity.
+        let short: Vec<f64> = (0..30).map(|i| i as f64 * 0.5 + (i / 10) as f64 * 10.0).collect();
+        assert_eq!(events_of(&short, 1.0).len(), 1);
+
+        // 30-min pauses amid 2-min shots (15×): split at high sensitivity only.
+        let mid: Vec<f64> = (0..30).map(|i| i as f64 * 2.0 + (i / 10) as f64 * 30.0).collect();
+        assert_eq!(events_of(&mid, 1.0).len(), 3);
+        assert_eq!(events_of(&mid, 0.0).len(), 1);
+
+        // Monotone: more sensitivity never yields fewer events.
+        let mixed: Vec<f64> = (0..60).map(|i| (i as f64).powf(1.7) + (i / 7) as f64 * 25.0).collect();
+        let counts: Vec<usize> = (0..=10).map(|k| events_of(&mixed, k as f32 / 10.0).len()).collect();
+        assert!(counts.windows(2).all(|w| w[0] <= w[1]), "{counts:?}");
+
+        // Edge cases: a lone pair hours apart splits; unknown times never do.
+        assert_eq!(events_of(&[0.0, 300.0], 0.5).len(), 2);
+        assert_eq!(detect_events(&[Some(0.0), None, Some(1e9)], 1.0).len(), 1);
+        assert!(detect_events(&[], 0.5).is_empty());
     }
 
     pub fn missing_timestamps_sort_last_by_id() {
@@ -968,6 +1062,8 @@ mod tests {
     #[test] fn cells_tile_content_area_without_overlap() { t::cells_tile_content_area_without_overlap(); }
     #[test] fn cells_follow_photo_aspect() { t::cells_follow_photo_aspect(); }
     #[test] fn event_gap_starts_new_page() { t::event_gap_starts_new_page(); }
+    #[test] fn clustering_is_relative_to_local_pace() { t::clustering_is_relative_to_local_pace(); }
+    #[test] fn clustering_sensitivity_and_floor() { t::clustering_sensitivity_and_floor(); }
     #[test] fn missing_timestamps_sort_last_by_id() { t::missing_timestamps_sort_last_by_id(); }
     #[test] fn odd_count_rebalances_to_whole_spreads() { t::odd_count_rebalances_to_whole_spreads(); }
     #[test] fn face_kept_inside_trim_when_panning() { t::face_kept_inside_trim_when_panning(); }
@@ -989,7 +1085,7 @@ mod bench {
                 timestamp_ms: Some(i as f64 * 60_000.0 * if i % 40 == 0 { 300.0 } else { 1.0 }),
                 faces: if i % 2 == 0 { vec![FaceBox { x: 0.4, y: 0.3, w: 0.1, h: 0.15 }] } else { vec![] },
             }).collect();
-            let opts = PlanOptions { min_per_page: 1, max_per_page: max, event_gap_minutes: 180.0, gap_mm: 4.0, margin_mm: 10.0, seed: 3 };
+            let opts = PlanOptions { min_per_page: 1, max_per_page: max, event_sensitivity: Some(0.5), gap_mm: 4.0, margin_mm: 10.0, seed: 3 };
             let t = std::time::Instant::now();
             let p = plan(&PlanRequest { images, options: opts }, geom, 2);
             println!("n={n} max={max}: {:?}, {} pages, {} events", t.elapsed(), p.pages.len(), p.event_count);

@@ -29,7 +29,7 @@ const DEFAULTS: AutoLayoutPrefs = {
   minPerPage: 1,
   maxPerPage: 4,
   splitEvents: true,
-  eventGapHours: 3,
+  eventSensitivity: 0.5,
   gapMm: 3,
   marginMm: 10,
   skipUsed: true,
@@ -93,10 +93,13 @@ export class AutoLayoutDialog {
 
           <div class="al-section-label">Events</div>
           <label class="al-check"><input type="checkbox" data-field="split-events" /> New page per event</label>
-          <div class="bm-field al-indent">
-            <label>Split after a gap of (hours)</label>
-            ${numInput('min="0.25" max="168" step="0.25" data-field="event-gap"')}
+          <div class="al-indent al-range">
+            <span>Fewer</span>
+            <input type="range" min="0" max="1" step="0.05" data-field="event-sensitivity"
+                   title="How readily a pause in shooting starts a new event" />
+            <span>More</span>
           </div>
+          <p class="al-hint al-indent">Events are found from pauses that stand out from the shooting pace around them.</p>
 
           <div class="al-section-label">Spacing (mm)</div>
           <div class="bm-grid">
@@ -314,7 +317,7 @@ export class AutoLayoutDialog {
       minPerPage: Math.min(min, max),
       maxPerPage: Math.max(min, max),
       splitEvents: this._input('split-events').checked,
-      eventGapHours: Math.max(0.25, this._num('event-gap', DEFAULTS.eventGapHours)),
+      eventSensitivity: Math.min(1, Math.max(0, this._num('event-sensitivity', DEFAULTS.eventSensitivity))),
       gapMm: Math.max(0, this._num('gap', DEFAULTS.gapMm)),
       marginMm: Math.max(0, this._num('margin', DEFAULTS.marginMm)),
       skipUsed: this._input('skip-used').checked,
@@ -326,7 +329,7 @@ export class AutoLayoutDialog {
     this._input('min').value = String(p.minPerPage);
     this._input('max').value = String(p.maxPerPage);
     this._input('split-events').checked = p.splitEvents;
-    this._input('event-gap').value = String(p.eventGapHours);
+    this._input('event-sensitivity').value = String(p.eventSensitivity);
     this._input('gap').value = String(p.gapMm);
     this._input('margin').value = String(p.marginMm);
     this._input('skip-used').checked = p.skipUsed;
@@ -350,7 +353,7 @@ export class AutoLayoutDialog {
   // -------------------------------------------------------------------------
 
   private _scheduleReplan(): void {
-    this._input('event-gap').disabled = !this._input('split-events').checked;
+    this._input('event-sensitivity').disabled = !this._input('split-events').checked;
     clearTimeout(this.replanTimer);
     this.replanTimer = window.setTimeout(() => this._replan(), REPLAN_DEBOUNCE_MS);
   }
@@ -358,7 +361,7 @@ export class AutoLayoutDialog {
   private _replan(): void {
     if (this.loading || !this.dialog.open) return;
     const s = this._readSettings();
-    this._input('event-gap').disabled = !s.splitEvents;
+    this._input('event-sensitivity').disabled = !s.splitEvents;
 
     const images: AutoLayoutImage[] = [];
     for (const id of this.ids) {
@@ -383,7 +386,7 @@ export class AutoLayoutDialog {
     const options: AutoLayoutOptions = {
       min_per_page: s.minPerPage,
       max_per_page: s.maxPerPage,
-      event_gap_minutes: s.splitEvents ? s.eventGapHours * 60 : 0,
+      event_sensitivity: s.splitEvents ? s.eventSensitivity : null,
       gap_mm: s.gapMm,
       margin_mm: s.marginMm,
       seed: this.seed,
