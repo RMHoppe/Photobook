@@ -13,7 +13,8 @@ export interface ExifInfo {
   location: { lat: number; lon: number } | null;
 }
 
-const EMPTY: ExifInfo = { timestamp: null, location: null };
+/** A fresh empty result — callers (ensureExif) fill in fallbacks, so never share one. */
+const empty = (): ExifInfo => ({ timestamp: null, location: null });
 /** EXIF must sit near the file start; 512 KB covers even large maker notes. */
 const HEAD_BYTES = 512 * 1024;
 
@@ -21,9 +22,9 @@ export async function readExif(file: Blob): Promise<ExifInfo> {
   try {
     const buf  = await file.slice(0, HEAD_BYTES).arrayBuffer();
     const tiff = findTiffBlock(new DataView(buf));
-    return tiff ? parseTiff(tiff) : EMPTY;
+    return tiff ? parseTiff(tiff) : empty();
   } catch {
-    return EMPTY;
+    return empty();
   }
 }
 
@@ -81,8 +82,8 @@ interface Entry { type: number; count: number; valueOff: number }
 function parseTiff(dv: DataView): ExifInfo {
   const bom = dv.getUint16(0);
   const le  = bom === 0x4949;
-  if (!le && bom !== 0x4D4D) return EMPTY;
-  if (dv.getUint16(2, le) !== 42) return EMPTY;
+  if (!le && bom !== 0x4D4D) return empty();
+  if (dv.getUint16(2, le) !== 42) return empty();
 
   const readIfd = (off: number): Map<number, Entry> => {
     const entries = new Map<number, Entry>();
