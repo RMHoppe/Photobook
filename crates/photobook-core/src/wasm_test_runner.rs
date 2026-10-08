@@ -75,6 +75,8 @@ const TEST_NAMES: &[&str] = &[
     "auto_layout_respects_page_limit",
     "auto_layout_insert_index_clamped_to_content_range",
     "spread_spacing_roundtrips_through_insert",
+    "reflow_keeps_spread_style_and_overflows",
+    "reflow_page_limit_credits_replaced_spread",
 ];
 
 #[wasm_bindgen]
@@ -159,6 +161,8 @@ pub fn wasm_test_run(name: &str) {
         "auto_layout_respects_page_limit"                    => ealt::auto_layout_respects_page_limit(),
         "auto_layout_insert_index_clamped_to_content_range"  => ealt::auto_layout_insert_index_clamped_to_content_range(),
         "spread_spacing_roundtrips_through_insert"           => ealt::spread_spacing_roundtrips_through_insert(),
+        "reflow_keeps_spread_style_and_overflows"            => ealt::reflow_keeps_spread_style_and_overflows(),
+        "reflow_page_limit_credits_replaced_spread"          => ealt::reflow_page_limit_credits_replaced_spread(),
         _ => panic!("unknown test: {name}"),
     }
 }

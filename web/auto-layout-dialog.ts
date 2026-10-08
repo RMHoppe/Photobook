@@ -1,5 +1,8 @@
 // auto-layout-dialog.ts — "Add photos as spreads" dialog, opened when images
-// are dropped into the footer strip.
+// are dropped into the footer strip: between spreads (insert new spreads) or
+// onto a spread thumbnail (re-flow: that spread's photos plus the dropped
+// ones are laid out afresh; the spread keeps its backgrounds and text, and
+// overflow becomes new spreads after it).
 //
 // Flow: read every photo's proxy (for the aspect ratio and the preview) and
 // EXIF capture time, then plan live in Rust (plan_auto_layout) on every
@@ -10,9 +13,10 @@
 // undo step.
 
 import type { PhotobookEditor } from './pkg/photobook_core.js';
-import type { AutoLayoutImage, AutoLayoutOptions, AutoLayoutPlan, PlanNode } from './types.js';
+import type { AutoLayoutImage, AutoLayoutOptions, AutoLayoutPlan, PlanNode, SpreadImage } from './types.js';
+import type { ImageDropTarget } from './image-drop.js';
 import type { ExifInfo } from './exif.js';
-import { planAutoLayout, getSpreadSpacing, getUsedImageIds } from './wasm-bridge.js';
+import { planAutoLayout, getSpreadSpacing, getUsedImageIds, getSpreadImages } from './wasm-bridge.js';
 import { numInput } from './ui-fields.js';
 import { readPrefs, writePrefs, type AutoLayoutPrefs } from './persist.js';
 import { cachedFaces, detectFaces, faceDetectionAvailable } from './face-detect.js';
@@ -21,8 +25,8 @@ export interface AutoLayoutDialogDeps {
   editor: PhotobookEditor;
   ensureProxy: (id: string) => Promise<ImageBitmap | null>;
   ensureExif: (id: string) => Promise<ExifInfo>;
-  /** Insert the plan before spread `insertAt` (one undo step). */
-  onApply: (plan: AutoLayoutPlan, insertAt: number) => void;
+  /** Insert the plan / re-flow the target spread (one undo step). */
+  onApply: (plan: AutoLayoutPlan, target: ImageDropTarget) => void;
 }
 
 const DEFAULTS: AutoLayoutPrefs = {
@@ -48,7 +52,8 @@ interface PhotoMeta {
   width: number;
   height: number;
   timestamp: number | null;
-  preview: ImageBitmap;
+  /** Null for a spread photo that could not be read (sized from the editor). */
+  preview: ImageBitmap | null;
 }
 
 export class AutoLayoutDialog {
@@ -62,7 +67,10 @@ export class AutoLayoutDialog {
   private skipRow: HTMLElement;
 
   private ids: string[] = [];
-  private insertAt = 0;
+  private target: ImageDropTarget = { kind: 'insert', at: 0 };
+  /** Photos already on the re-flow target: always laid out, never skipped. */
+  private fixed = new Map<string, SpreadImage>();
+  private titleEl: HTMLElement;
   private meta = new Map<string, PhotoMeta>();
   private used = new Set<string>();
   private plan: AutoLayoutPlan | null = null;
@@ -80,7 +88,7 @@ export class AutoLayoutDialog {
     this.dialog.className = 'auto-layout-dialog';
     this.dialog.innerHTML = `
       <div class="al-header">
-        <h2>Add photos as new spreads</h2>
+        <h2 class="al-title"></h2>
         <button class="al-close docs-close" title="Close">&#x2715;</button>
       </div>
       <div class="al-body">
@@ -133,6 +141,7 @@ export class AutoLayoutDialog {
     this.errorEl    = this.dialog.querySelector('.al-error')!;
     this.previewEl  = this.dialog.querySelector('.al-preview')!;
     this.createBtn  = this.dialog.querySelector('.al-create')!;
+    this.titleEl    = this.dialog.querySelector('.al-title')!;
     this.shuffleBtn = this.dialog.querySelector('.al-shuffle')!;
     this.skipRow    = this.dialog.querySelector('.al-skip')!;
     this.faceStatusEl = this.dialog.querySelector('.al-faces-status')!;
@@ -155,22 +164,28 @@ export class AutoLayoutDialog {
     });
   }
 
-  /** Open for `ids`, inserting before spread `insertAt`. Spacing is prefilled
-   *  from the neighbouring spread when it holds photos, else last-used. */
-  async open(ids: string[], insertAt: number): Promise<void> {
+  /** Open for dropped `ids` and `target`. Spacing is prefilled from the
+   *  re-flowed spread, else the neighbouring spread when it holds photos,
+   *  else last-used. */
+  async open(ids: string[], target: ImageDropTarget): Promise<void> {
     const session = ++this.session;
-    this.ids = [...new Set(ids)];
-    this.insertAt = insertAt;
+    this.target = target;
+    const editor = this.deps.editor;
+    const reflow = target.kind === 'reflow';
+    this.fixed = new Map(reflow ? getSpreadImages(editor, target.spread).map(im => [im.id, im]) : []);
+    this.ids = [...new Set([...this.fixed.keys(), ...ids])];
     this.plan = null;
     this.seed = 0;
-    this.used = getUsedImageIds(this.deps.editor);
+    this.used = getUsedImageIds(editor);
+    this.titleEl.textContent = reflow ? `Re-lay out Spread ${target.spread}` : 'Add photos as new spreads';
+    this.createBtn.textContent = reflow ? 'Re-lay out spread' : 'Create spreads';
 
     const prefs = { ...DEFAULTS, ...readPrefs().autoLayout };
-    const neighbour = this._neighbourSpacing(insertAt);
-    if (neighbour) { prefs.gapMm = neighbour.gap_mm; prefs.marginMm = neighbour.margin_mm; }
+    const spacing = this._prefillSpacing(target);
+    if (spacing) { prefs.gapMm = spacing.gap_mm; prefs.marginMm = spacing.margin_mm; }
     this._writeSettings(prefs);
 
-    const usedCount = this.ids.filter(id => this.used.has(id)).length;
+    const usedCount = this.ids.filter(id => !this.fixed.has(id) && this.used.has(id)).length;
     this.skipRow.hidden = usedCount === 0;
     this.skipRow.querySelector('.al-skip-label')!.textContent =
       `Skip ${usedCount} photo${usedCount === 1 ? '' : 's'} already in the book`;
@@ -227,6 +242,13 @@ export class AutoLayoutDialog {
           }
         } catch (err) {
           console.warn('auto-layout: could not read', id, err);
+        }
+        // A spread photo must survive the re-flow even when its file is gone:
+        // lay it out from the editor's registered size (else 3:2).
+        const f = this.fixed.get(id);
+        if (f && !this.meta.has(id) && session === this.session) {
+          const known = f.width > 0 && f.height > 0;
+          this.meta.set(id, { width: known ? f.width : 3, height: known ? f.height : 2, timestamp: null, preview: null });
         }
         done++;
         if (session === this.session) this.summaryEl.textContent = `Reading photos… ${done} / ${total}`;
@@ -291,7 +313,7 @@ export class AutoLayoutDialog {
     this.loading = false;
     this.detecting = false;
     clearTimeout(this.replanTimer);
-    for (const m of this.meta.values()) m.preview.close();
+    for (const m of this.meta.values()) m.preview?.close();
     this.meta.clear();
     this.previewEl.innerHTML = '';
     this.plan = null;
@@ -336,11 +358,15 @@ export class AutoLayoutDialog {
     this._input('keep-faces').checked = p.keepFaces;
   }
 
-  /** Spacing of the content spread just before the gap (or just after, at
-   *  the start of the book) — only if that spread was actually designed. */
-  private _neighbourSpacing(insertAt: number): { gap_mm: number; margin_mm: number } | null {
+  /** Spacing to prefill: the re-flowed spread's own (else a neighbour's), or
+   *  for an insert the spread just before the gap (or just after, at the
+   *  start of the book) — only from spreads that were actually designed. */
+  private _prefillSpacing(target: ImageDropTarget): { gap_mm: number; margin_mm: number } | null {
     const count = this.deps.editor.get_spread_count();
-    for (const idx of [insertAt - 1, insertAt]) {
+    const candidates = target.kind === 'reflow'
+      ? [target.spread, target.spread - 1, target.spread + 1]
+      : [target.at - 1, target.at];
+    for (const idx of candidates) {
       if (idx < 0 || idx >= count) continue;
       const s = getSpreadSpacing(this.deps.editor, idx);
       if (s.has_images) return s;
@@ -366,7 +392,7 @@ export class AutoLayoutDialog {
     const images: AutoLayoutImage[] = [];
     for (const id of this.ids) {
       const m = this.meta.get(id);
-      if (!m || (s.skipUsed && this.used.has(id))) continue;
+      if (!m || (s.skipUsed && !this.fixed.has(id) && this.used.has(id))) continue;
       const faces = s.keepFaces ? cachedFaces(id) ?? [] : [];
       images.push({ id, width: m.width, height: m.height, timestamp_ms: m.timestamp, faces });
     }
@@ -391,7 +417,8 @@ export class AutoLayoutDialog {
       margin_mm: s.marginMm,
       seed: this.seed,
     };
-    this.plan = planAutoLayout(this.deps.editor, { images, options });
+    const reflow = this.target.kind === 'reflow';
+    this.plan = planAutoLayout(this.deps.editor, { images, options, replace_spreads: reflow ? 1 : 0 });
     if (!this.plan) {
       this.summaryEl.textContent = '';
       this._setError('Could not plan a layout for these photos.');
@@ -404,7 +431,13 @@ export class AutoLayoutDialog {
     const blank = p.pages.filter(pg => !pg.root).length;
     let summary = `${p.image_count} photo${p.image_count === 1 ? '' : 's'}`;
     if (s.splitEvents) summary += ` · ${p.event_count} event${p.event_count === 1 ? '' : 's'}`;
-    summary += ` → ${pages} page${pages === 1 ? '' : 's'} (${p.spread_count} spread${p.spread_count === 1 ? '' : 's'})`;
+    summary += ` → ${pages} page${pages === 1 ? '' : 's'}`;
+    if (reflow) {
+      const extra = p.spread_count - 1;
+      if (extra > 0) summary += ` (this spread + ${extra} new)`;
+    } else {
+      summary += ` (${p.spread_count} spread${p.spread_count === 1 ? '' : 's'})`;
+    }
     if (blank > 0) summary += ` · ${blank} blank`;
     if (unreadable > 0) summary += ` · ${unreadable} unreadable skipped`;
     if (s.keepFaces && !this.detecting && p.face_cut_count > 0) {
@@ -434,9 +467,9 @@ export class AutoLayoutDialog {
     if (!this.plan || !this.plan.fits_page_limit) return;
     writePrefs({ autoLayout: this._readSettings() });
     const plan = this.plan;
-    const insertAt = this.insertAt;
+    const target = this.target;
     this.close();
-    this.deps.onApply(plan, insertAt);
+    this.deps.onApply(plan, target);
   }
 
   // -------------------------------------------------------------------------
@@ -489,7 +522,10 @@ export class AutoLayoutDialog {
 
       const cap = document.createElement('figcaption');
       const events = [...new Set(plan.pages.slice(s * 2, s * 2 + 2).filter(p => p.root).map(p => p.event + 1))];
-      cap.textContent = `Spread ${s + 1}` + (plan.event_count > 1 && events.length ? ` · event ${events.join('/')}` : '');
+      const name = this.target.kind === 'reflow'
+        ? (s === 0 ? `Spread ${this.target.spread}` : `New spread ${s}`)
+        : `Spread ${s + 1}`;
+      cap.textContent = name + (plan.event_count > 1 && events.length ? ` · event ${events.join('/')}` : '');
       fig.append(canvas, cap);
       this.previewEl.appendChild(fig);
     }

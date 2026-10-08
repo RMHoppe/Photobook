@@ -3,6 +3,7 @@
   { "title": "Spreads & Pages",           "file": "spreads.md" },
   { "title": "Frames & Layout",           "file": "layout.md" },
   { "title": "Working with Images",       "file": "images.md" },
+  { "title": "Auto-Layout",               "file": "auto-layout.md" },
   { "title": "Adjusting Images",          "file": "image-adjustments.md" },
   { "title": "Frame Styling",             "file": "frame-properties.md" },
   { "title": "Text Elements",             "file": "text-elements.md" },

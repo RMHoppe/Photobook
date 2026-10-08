@@ -435,6 +435,8 @@ export interface AutoLayoutOptions {
 export interface AutoLayoutRequest {
   images: AutoLayoutImage[];
   options: AutoLayoutOptions;
+  /** Existing spreads the plan replaces (1 for a re-flow) — credited by the page-limit check. */
+  replace_spreads?: number;
 }
 
 /** Rect in page trim coordinates (mm from the page's top-left trim corner). */
@@ -468,7 +470,10 @@ export interface AutoLayoutPlan {
 
 export type AutoLayoutInsertResult =
   | { ok: true; first: number; count: number }
-  | { ok: false; error: 'invalid' | 'empty' | 'page_limit' };
+  | { ok: false; error: 'invalid' | 'empty' | 'page_limit' | 'not_reflowable' };
+
+/** get_spread_images() — photos on a spread; width/height 0 when unregistered. */
+export interface SpreadImage { id: string; width: number; height: number; }
 
 /** get_spread_spacing() — prefill for the auto-layout dialog. */
 export interface SpreadSpacing {

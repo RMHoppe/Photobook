@@ -765,6 +765,21 @@ num-input:has(> input:disabled) .num-spin button { cursor: not-allowed; }
 }
 .spread-thumb.active { border-color: var(--accent); }
 .spread-thumb.dragging { opacity: 0.35; }
+/* Image drag over the middle of a thumbnail: re-lay out that spread. */
+.spread-thumb.drop-reflow { border-color: var(--accent); }
+.spread-thumb.drop-reflow::after {
+  content: 'Re-lay out';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
 .spread-thumb canvas { width: 100%; height: 100%; display: block; }
 .spread-thumb .spread-label {
   position: absolute;

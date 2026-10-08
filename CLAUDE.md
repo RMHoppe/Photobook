@@ -47,7 +47,7 @@ crates/
     editor_spread_settings.rs   # WASM exports: spread margin, background colour
     editor_preflight.rs         # WASM exports: pre-export checks (DPI, page count, safe zone)
     editor_text_ops.rs          # WASM exports: add/move/resize/rotate text
-    editor_auto_layout.rs       # WASM exports: plan auto-layout, insert planned spreads, spread spacing
+    editor_auto_layout.rs       # WASM exports: plan auto-layout, insert planned spreads, re-flow a spread, spread spacing
     face_detect.rs              # WASM export: FaceDetector (rustface/SeetaFace) → normalised face boxes
     editor_tests.rs             # Integration tests
     wasm_test_runner.rs         # WASM-side test runner
@@ -96,7 +96,7 @@ web/
   lru.ts                        # Generic LRU cache used for image proxies and buffers
   margin-mode-controller.ts     # Linked/per-side margin mode toggle UI
   randomize-dialog.ts           # Per-field min/max randomize dialog
-  auto-layout-dialog.ts         # Footer photo drop → settings, live plan preview, insert auto-laid-out spreads
+  auto-layout-dialog.ts         # Footer photo drop → settings, live plan preview, insert spreads / re-flow a spread
   image-drop.ts                 # Reads image drags (sidebar tiles / OS files) from a DataTransfer
   models/                       # SeetaFace face model (~1.2 MB, BSD-2; see models/README.md)
   toast.ts                      # Toast notification display
@@ -131,6 +131,8 @@ web/
 **Cover as front & back pages** — `export_cover_pages` is a *structural* mode (Peecho-style: the shop generates the spine). Toggling it converts the document via `PhotobookDocument::set_cover_pages_mode`: the wraparound `Cover` spread becomes standalone single-page `CoverFront` (first spread) and `CoverBack` (always last spread) — edited like normal pages, no spine — and back again. Conversion carries background colours and text elements but resets the cover frame layout (undoable). `load_state` normalizes old projects saved with the flag; `build_jobs` keeps a legacy split path for unconverted documents. Single-page spreads maintain `left_bg == right_bg` so both renderers fill the whole page without special-casing.
 
 **Project persistence** — layout, text, and styling are serialised to JSON; images are stored as file-path references only (no base64). Missing images are flagged on load and can be re-linked via the folder picker in `image-loader-modal.ts`. Undo/redo uses JSON snapshots managed inside the Rust `PhotobookEditor`.
+
+**Auto-layout** (`auto_layout.rs`, pure; `editor_auto_layout.rs` applies it) — photos dropped in the footer are sorted by capture time, clustered into events by adaptive gap detection (PhotoTOC-style: a pause splits when it stands out from the neighbouring gaps' log-mean; sensitivity slider), partitioned into pages by a banded DP, and laid out per page as the best-scoring slicing tree (cells sized from photo aspect ratios; face boxes penalise cut-off faces and steer the pan). Plans are in page-trim mm; `build_spread_layout` turns them into grid splits + `half_gap`s. Insert adds spreads at a gap; re-flow replaces one spread's frames (keeps id/backgrounds/text) and overflows into new spreads after it — both one undo step, page-limit checked (`replace_spreads` credits the re-flowed spread). Faces come from `face-worker.ts` (rustface, model fetched lazily, session cache in `face-detect.ts`).
 
 **Session persistence** (`persist.ts`) — best-effort, never blocking: the document JSON is autosaved to IndexedDB (debounced 2 s off `redraw()`, skipped while unchanged; baselined at boot so an untouched session never clobbers the stored one) and offered for restore on next visit. Recently opened image-folder `FileSystemDirectoryHandle`s are stored in IndexedDB (handles only survive in structured-clone storage) for one-click re-linking — restore re-attaches the last folder and feeds it to the image-loader modal's recursive scan. View toggles (bleed/safe zone) persist in localStorage. POD order records (`PodOrderRecord`) are device-local IndexedDB too — orders belong to a person/device, never to the project file.
 

@@ -11,6 +11,12 @@ export type ImageDropPayload =
   | { kind: 'ids'; ids: string[] }
   | { kind: 'files'; files: File[] };
 
+/** Where images dropped on the footer go: new spreads before spread `at`, or
+ *  a re-flow of spread `spread` (its photos + the dropped ones). */
+export type ImageDropTarget =
+  | { kind: 'insert'; at: number }
+  | { kind: 'reflow'; spread: number };
+
 /** True when the drag carries images (readable during dragover). */
 export function isImageDrag(dt: DataTransfer | null): boolean {
   if (!dt) return false;

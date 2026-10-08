@@ -59,6 +59,8 @@ Edge drop zones are highlighted as you drag over them.
 
 Select multiple images in the sidebar and drag them all onto a frame at once. The frame is automatically split into a grid — one cell per image — and each image is placed in its own cell.
 
+To lay out a larger batch across new pages instead, drop the photos into the footer — see [Auto-Layout](auto-layout.md).
+
 ## Used image badges
 
 Images that have already been placed somewhere in the book show a green checkmark badge in the sidebar. This helps you track which photos are still unused.

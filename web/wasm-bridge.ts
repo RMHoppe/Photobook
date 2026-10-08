@@ -17,7 +17,7 @@ import type {
   InnerGaps,
   BoundaryGap,
   LayoutCopyResult,
-  AutoLayoutRequest, AutoLayoutPlan, AutoLayoutInsertResult, SpreadSpacing, PlanNode,
+  AutoLayoutRequest, AutoLayoutPlan, AutoLayoutInsertResult, SpreadSpacing, SpreadImage, PlanNode,
 } from './types.js';
 
 // ---------------------------------------------------------------------------
@@ -258,6 +258,15 @@ export function planAutoLayout(editor: PhotobookEditor, req: AutoLayoutRequest):
 
 export function insertAutoLayoutSpreads(editor: PhotobookEditor, plan: AutoLayoutPlan, insertAt: number): AutoLayoutInsertResult {
   return JSON.parse(editor.insert_auto_layout_spreads(JSON.stringify(plan), insertAt)) as AutoLayoutInsertResult;
+}
+
+/** Re-lay out spread `spreadIdx` from `plan`, overflowing into new spreads after it. */
+export function reflowAutoLayoutSpread(editor: PhotobookEditor, plan: AutoLayoutPlan, spreadIdx: number): AutoLayoutInsertResult {
+  return JSON.parse(editor.reflow_auto_layout_spread(JSON.stringify(plan), spreadIdx)) as AutoLayoutInsertResult;
+}
+
+export function getSpreadImages(editor: PhotobookEditor, spreadIdx: number): SpreadImage[] {
+  return JSON.parse(editor.get_spread_images(spreadIdx)) as SpreadImage[];
 }
 
 export function getSpreadSpacing(editor: PhotobookEditor, spreadIdx: number): SpreadSpacing {

@@ -5,7 +5,7 @@ import type { SpreadSummary } from './types.js';
 import { isSinglePageKind } from './types.js';
 import { getSpreadsInfo, getThumbnailData, getDirtySpreadIndices } from './wasm-bridge.js';
 import type { CanvasRenderer } from './canvas.js';
-import { isImageDrag, readImageDrop, type ImageDropPayload } from './image-drop.js';
+import { isImageDrag, readImageDrop, type ImageDropPayload, type ImageDropTarget } from './image-drop.js';
 
 export class Footer {
   private thumbsEl: HTMLElement;
@@ -16,7 +16,7 @@ export class Footer {
   private spreadCountLabel: HTMLElement;
   private onSwitch: (idx: number) => void;
   private onReorder: ((from: number, to: number) => void) | null;
-  private onImageDrop: ((gapIdx: number, payload: ImageDropPayload) => void) | null;
+  private onImageDrop: ((target: ImageDropTarget, payload: ImageDropPayload) => void) | null;
   private _thumbDivs: HTMLElement[] = [];
   /** Cached spread summaries — refreshed on rebuild and before thumbnail
    *  repaints, so steady-state redraws never serialize the spread list. */
@@ -24,6 +24,8 @@ export class Footer {
   private _renderedCount = -1;
   private _indicator: HTMLElement;
   private _dragSourceIdx = -1;
+  /** Thumbnail highlighted as an image-drop re-flow target. */
+  private _reflowThumb: HTMLElement | null = null;
   /** Thumbnail repaint throttle: dirty spreads accumulate here and are
    *  painted at most once per interval (live drags repaint ~7×/s instead of
    *  resolving the full spread to JSON on every animation frame). */
@@ -34,6 +36,9 @@ export class Footer {
   currentIdx = 0;
 
   private static readonly THUMB_REPAINT_MS = 150;
+  /** Fraction of a thumbnail's width on each side that still targets the
+   *  neighbouring gap; the middle re-flows the spread itself. */
+  private static readonly REFLOW_EDGE = 0.25;
 
   constructor(
     thumbsEl: HTMLElement,
@@ -44,7 +49,7 @@ export class Footer {
     spreadCountLabel: HTMLElement,
     onSwitch: (idx: number) => void,
     onReorder?: (from: number, to: number) => void,
-    onImageDrop?: (gapIdx: number, payload: ImageDropPayload) => void,
+    onImageDrop?: (target: ImageDropTarget, payload: ImageDropPayload) => void,
   ) {
     this.thumbsEl        = thumbsEl;
     this.prevBtn         = prevBtn;
@@ -65,7 +70,8 @@ export class Footer {
 
     // Two kinds of drag land here: a spread thumbnail being reordered
     // (_dragSourceIdx ≥ 0) and images from the sidebar / OS, which insert
-    // new auto-laid-out spreads at the gap.
+    // new auto-laid-out spreads at a gap or re-flow the spread under the
+    // pointer (middle of a content thumbnail).
     thumbsEl.addEventListener('dragover', (e) => {
       if (this._dragSourceIdx >= 0) {
         e.preventDefault();
@@ -74,19 +80,19 @@ export class Footer {
       } else if (this.onImageDrop && isImageDrag(e.dataTransfer)) {
         e.preventDefault();
         e.dataTransfer!.dropEffect = 'copy';
-        this._showIndicator(this._clampGap(this._hitTestGap(e.clientX), this._insertRange()));
+        const target = this._imageDropTarget(e.clientX);
+        if (target.kind === 'reflow') this._showReflow(target.spread);
+        else this._showIndicator(target.at);
       }
     });
 
     thumbsEl.addEventListener('dragleave', (e) => {
-      if (!thumbsEl.contains(e.relatedTarget as Node | null)) {
-        this._indicator.hidden = true;
-      }
+      if (!thumbsEl.contains(e.relatedTarget as Node | null)) this._hideDropFeedback();
     });
 
     thumbsEl.addEventListener('drop', (e) => {
       e.preventDefault();
-      this._indicator.hidden = true;
+      this._hideDropFeedback();
       if (this._dragSourceIdx >= 0) {
         const from = this._dragSourceIdx;
         const gapIdx = this._clampGap(this._hitTestGap(e.clientX), this._reorderRange());
@@ -97,7 +103,7 @@ export class Footer {
       }
       if (!this.onImageDrop) return;
       const payload = readImageDrop(e.dataTransfer);
-      if (payload) this.onImageDrop(this._clampGap(this._hitTestGap(e.clientX), this._insertRange()), payload);
+      if (payload) this.onImageDrop(this._imageDropTarget(e.clientX), payload);
     });
   }
 
@@ -237,8 +243,44 @@ export class Footer {
     return Math.min(Math.max(lo, gapIdx), Math.max(lo, hi));
   }
 
+  /** Image drop target under `clientX`: the middle of a re-flowable
+   *  thumbnail re-flows that spread; anywhere else inserts at a gap. */
+  private _imageDropTarget(clientX: number): ImageDropTarget {
+    for (let i = 0; i < this._thumbDivs.length; i++) {
+      const r = this._thumbDivs[i].getBoundingClientRect();
+      const edge = r.width * Footer.REFLOW_EDGE;
+      if (clientX >= r.left + edge && clientX <= r.right - edge && this._canReflow(i)) {
+        return { kind: 'reflow', spread: i };
+      }
+    }
+    return { kind: 'insert', at: this._clampGap(this._hitTestGap(clientX), this._insertRange()) };
+  }
+
+  /** Mirrors the Rust `can_reflow_spread`: two-page content, not an endpaper spread. */
+  private _canReflow(idx: number): boolean {
+    const s = this._spreads[idx];
+    return s !== undefined && s.kind === 'content' && s.endpaper_side === null;
+  }
+
+  private _showReflow(idx: number): void {
+    this._indicator.hidden = true;
+    const thumb = this._thumbDivs[idx];
+    if (this._reflowThumb === thumb) return;
+    this._reflowThumb?.classList.remove('drop-reflow');
+    thumb.classList.add('drop-reflow');
+    this._reflowThumb = thumb;
+  }
+
+  private _hideDropFeedback(): void {
+    this._indicator.hidden = true;
+    this._reflowThumb?.classList.remove('drop-reflow');
+    this._reflowThumb = null;
+  }
+
   /** Inserts the drop indicator before thumbnail `gapIdx` (already clamped). */
   private _showIndicator(gapIdx: number): void {
+    this._reflowThumb?.classList.remove('drop-reflow');
+    this._reflowThumb = null;
     if (gapIdx >= this._thumbDivs.length) {
       this.thumbsEl.appendChild(this._indicator);
     } else {

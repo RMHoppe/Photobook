@@ -47,6 +47,11 @@ export class PhotobookEditor {
     can_delete_segment(segment_id: number): boolean;
     can_redo(): boolean;
     /**
+     * True when `spread_idx` can be re-laid out by `reflow_auto_layout_spread`:
+     * a two-page content spread that is not an endpaper spread.
+     */
+    can_reflow_spread(spread_idx: number): boolean;
+    /**
      * Whether the spread at `spread_idx` can be removed without violating any
      * structural or spec-defined minimum. Mirrors the check inside `remove_page`.
      */
@@ -211,6 +216,11 @@ export class PhotobookEditor {
     get_spine_min_mm(): number;
     get_spine_mm_per_page(): number;
     get_spread_count(): number;
+    /**
+     * Photos placed on a spread, for re-flow: JSON `[{id, width, height}]`
+     * with registered pixel sizes (0 when unknown), each id once.
+     */
+    get_spread_images(spread_idx: number): string;
     get_spread_left_bg(): string;
     get_spread_right_bg(): string;
     /**
@@ -312,9 +322,10 @@ export class PhotobookEditor {
      */
     pdf_stage_image(id: string, bytes: Uint8Array): void;
     /**
-     * Plan auto-layout pages for a `PlanRequest` JSON. Returns the `Plan`
-     * JSON extended with `spread_count` and `fits_page_limit`, or
-     * `{"error": …}` on malformed input.
+     * Plan auto-layout pages for a `PlanRequest` JSON (optionally with
+     * `replace_spreads`). Returns the `Plan` JSON extended with
+     * `spread_count` and `fits_page_limit`, or `{"error": …}` on malformed
+     * input.
      */
     plan_auto_layout(request_json: string): string;
     /**
@@ -324,6 +335,15 @@ export class PhotobookEditor {
      */
     randomize_inner_gaps(min: number, max: number): void;
     redo(): boolean;
+    /**
+     * Re-lay out spread `spread_idx` from a `Plan`: its first two pages
+     * replace the spread's frames — keeping the spread's id, label,
+     * backgrounds and text — and any further pages become new spreads right
+     * after it (same backgrounds). Returns `{"ok":true,"first","count"}`
+     * (count = spreads now holding the plan) or `{"ok":false,"error":…}`.
+     * Callers snapshot undo first, so the re-flow is one undo step.
+     */
+    reflow_auto_layout_spread(plan_json: string, spread_idx: number): string;
     register_image_size(image_id: string, width_px: number, height_px: number): void;
     /**
      * Remove the given spread (plus trailing spreads when the print spec
@@ -531,6 +551,7 @@ export interface InitOutput {
     readonly photobookeditor_begin_pinwheel_spawn: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly photobookeditor_can_delete_segment: (a: number, b: number) => number;
     readonly photobookeditor_can_redo: (a: number) => number;
+    readonly photobookeditor_can_reflow_spread: (a: number, b: number) => number;
     readonly photobookeditor_can_remove_page: (a: number, b: number) => number;
     readonly photobookeditor_can_undo: (a: number) => number;
     readonly photobookeditor_cancel_pinwheel_spawn: (a: number) => void;
@@ -586,6 +607,7 @@ export interface InitOutput {
     readonly photobookeditor_get_spine_min_mm: (a: number) => number;
     readonly photobookeditor_get_spine_mm_per_page: (a: number) => number;
     readonly photobookeditor_get_spread_count: (a: number) => number;
+    readonly photobookeditor_get_spread_images: (a: number, b: number) => [number, number];
     readonly photobookeditor_get_spread_left_bg: (a: number) => [number, number];
     readonly photobookeditor_get_spread_right_bg: (a: number) => [number, number];
     readonly photobookeditor_get_spread_spacing: (a: number, b: number) => [number, number];
@@ -618,6 +640,7 @@ export interface InitOutput {
     readonly photobookeditor_plan_auto_layout: (a: number, b: number, c: number) => [number, number];
     readonly photobookeditor_randomize_inner_gaps: (a: number, b: number, c: number) => void;
     readonly photobookeditor_redo: (a: number) => number;
+    readonly photobookeditor_reflow_auto_layout_spread: (a: number, b: number, c: number, d: number) => [number, number];
     readonly photobookeditor_register_image_size: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly photobookeditor_remove_page: (a: number, b: number) => number;
     readonly photobookeditor_reset_undo: (a: number) => void;

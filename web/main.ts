@@ -10,7 +10,7 @@ import { Footer } from './footer.js';
 import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
 import { idleMode, splitPreviewMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
-import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, planImageIds} from './wasm-bridge.js';
+import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds} from './wasm-bridge.js';
 import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets } from './types.js';
 import { isSinglePageKind } from './types.js';
 import { getPrintShopSpec, PRINT_SHOP_SPECS, DEFAULT_PREFLIGHT_RULES } from './print-shop-specs.js';
@@ -33,7 +33,7 @@ import { RandomizeDialog } from './randomize-dialog.js';
 import { RandomizeLayoutDialog } from './randomize-layout-dialog.js';
 import { showToast } from './toast.js';
 import { AutoLayoutDialog } from './auto-layout-dialog.js';
-import { readImageDrop, type ImageDropPayload } from './image-drop.js';
+import { readImageDrop, type ImageDropPayload, type ImageDropTarget } from './image-drop.js';
 import type { AutoLayoutPlan } from './types.js';
 
 // ---------------------------------------------------------------------------
@@ -674,9 +674,9 @@ const footer = new Footer(
     editor.move_spread(from, to);
     redraw();
   },
-  (gapIdx, payload) => {
+  (target, payload) => {
     void imageIdsFromDrop(payload).then(ids => {
-      if (ids.length > 0) void autoLayoutDialog.open(ids, gapIdx);
+      if (ids.length > 0) void autoLayoutDialog.open(ids, target);
     });
   },
 );
@@ -714,8 +714,8 @@ const autoLayoutDialog = new AutoLayoutDialog({
   editor,
   ensureProxy: (id) => sidebar.ensureProxy(id),
   ensureExif: (id) => sidebar.ensureExif(id),
-  onApply: (plan: AutoLayoutPlan, insertAt: number) => {
-    // The dialog only offers plans that fit the page limit, so the insert
+  onApply: (plan: AutoLayoutPlan, target: ImageDropTarget) => {
+    // The dialog only offers plans that fit the page limit, so the edit
     // can only fail on malformed input — check before snapshotting anyway.
     if (!plan.fits_page_limit) {
       showToast('Page limit reached for the selected print shop preset.', 'error');
@@ -723,9 +723,11 @@ const autoLayoutDialog = new AutoLayoutDialog({
     }
     inlineEditor.stop();
     undoManager.snapshot();
-    const res = insertAutoLayoutSpreads(editor, plan, insertAt);
+    const res = target.kind === 'reflow'
+      ? reflowAutoLayoutSpread(editor, plan, target.spread)
+      : insertAutoLayoutSpreads(editor, plan, target.at);
     if (!res.ok) {
-      showToast('Could not add the planned spreads.', 'error');
+      showToast('Could not apply the planned layout.', 'error');
       return;
     }
     const ids = planImageIds(plan);
@@ -734,7 +736,14 @@ const autoLayoutDialog = new AutoLayoutDialog({
       if (proxy) renderer.cacheImage(id, proxy);
     }
     commit();
-    showToast(`Added ${res.count} spread${res.count === 1 ? '' : 's'} with ${ids.length} photo${ids.length === 1 ? '' : 's'}.`);
+    const photos = `${ids.length} photo${ids.length === 1 ? '' : 's'}`;
+    if (target.kind === 'reflow') {
+      const extra = res.count - 1;
+      showToast(`Re-laid out Spread ${target.spread} with ${photos}` +
+        (extra > 0 ? ` and added ${extra} spread${extra === 1 ? '' : 's'}.` : '.'));
+    } else {
+      showToast(`Added ${res.count} spread${res.count === 1 ? '' : 's'} with ${photos}.`);
+    }
     void registerImageSizes(ids);
   },
 });

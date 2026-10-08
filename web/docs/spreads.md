@@ -4,6 +4,7 @@
 
 - [What is a spread?](#what-is-a-spread)
 - [Adding spreads](#adding-spreads)
+- [Adding spreads from photos](#adding-spreads-from-photos)
 - [Navigating spreads](#navigating-spreads)
 - [Reordering spreads](#reordering-spreads)
 - [Deleting spreads](#deleting-spreads)
@@ -17,6 +18,10 @@ A **spread** is a pair of facing pages (left + right) shown together on the canv
 ## Adding spreads
 
 Click **+ Spread** in the footer, or press **N**. A new blank spread is inserted after the current one and becomes the active spread.
+
+## Adding spreads from photos
+
+Drag photos from the sidebar (or your file manager) into the footer, between two thumbnails, to create new spreads with the photos laid out automatically. Drop onto the middle of a thumbnail to re-lay out that spread with the extra photos. See [Auto-Layout](auto-layout.md).
 
 ## Navigating spreads
 
