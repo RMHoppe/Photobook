@@ -235,9 +235,15 @@ impl PhotobookDocument {
         }
     }
 
-    pub fn add_spread(&mut self) {
+    /// Reserve a fresh spread id.
+    pub fn alloc_spread_id(&mut self) -> u32 {
         let id = self.next_spread_id;
         self.next_spread_id += 1;
+        id
+    }
+
+    pub fn add_spread(&mut self) {
+        let id = self.alloc_spread_id();
         // The back cover (cover-as-pages mode) stays the last spread.
         let pos = if self.spreads.last().is_some_and(|s| s.kind == SpreadKind::CoverBack) {
             self.spreads.len() - 1

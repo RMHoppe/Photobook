@@ -54,6 +54,25 @@ const TEST_NAMES: &[&str] = &[
     // grid_layout tests
     "drag_bounds_lo_lt_hi_after_h_split",
     "drag_bounds_lo_lt_hi_after_v_split",
+    // auto_layout tests
+    "shape_counts_match_schroeder_numbers",
+    "every_image_placed_once_in_capture_order",
+    "cells_tile_content_area_without_overlap",
+    "cells_follow_photo_aspect",
+    "event_gap_starts_new_page",
+    "missing_timestamps_sort_last_by_id",
+    "odd_count_rebalances_to_whole_spreads",
+    "face_kept_inside_trim_when_panning",
+    "face_in_bleed_counts_as_cut",
+    "layout_adapts_to_keep_group_shot_faces",
+    "seed_varies_but_is_deterministic",
+    "full_bleed_content_extends_into_bleed",
+    // editor_auto_layout tests
+    "insert_auto_layout_places_all_images",
+    "inserted_frames_match_plan_geometry",
+    "auto_layout_respects_page_limit",
+    "auto_layout_insert_index_clamped_to_content_range",
+    "spread_spacing_roundtrips_through_insert",
 ];
 
 #[wasm_bindgen]
@@ -70,6 +89,8 @@ pub fn wasm_test_run(name: &str) {
     use crate::editor_tests::test_impls as et;
     use crate::grid_resolver::test_impls as grt;
     use crate::grid_layout::test_impls as glt;
+    use crate::auto_layout::test_impls as alt;
+    use crate::editor_auto_layout::test_impls as ealt;
 
     match name {
         "split_h_produces_two_frames"                       => et::split_h_produces_two_frames(),
@@ -117,6 +138,23 @@ pub fn wasm_test_run(name: &str) {
         "gap_shrinks_frame_rect"                            => grt::gap_shrinks_frame_rect(),
         "drag_bounds_lo_lt_hi_after_h_split"                => glt::drag_bounds_lo_lt_hi_after_h_split(),
         "drag_bounds_lo_lt_hi_after_v_split"                => glt::drag_bounds_lo_lt_hi_after_v_split(),
+        "shape_counts_match_schroeder_numbers"               => alt::shape_counts_match_schroeder_numbers(),
+        "every_image_placed_once_in_capture_order"           => alt::every_image_placed_once_in_capture_order(),
+        "cells_tile_content_area_without_overlap"            => alt::cells_tile_content_area_without_overlap(),
+        "cells_follow_photo_aspect"                          => alt::cells_follow_photo_aspect(),
+        "event_gap_starts_new_page"                          => alt::event_gap_starts_new_page(),
+        "missing_timestamps_sort_last_by_id"                 => alt::missing_timestamps_sort_last_by_id(),
+        "odd_count_rebalances_to_whole_spreads"              => alt::odd_count_rebalances_to_whole_spreads(),
+        "face_kept_inside_trim_when_panning"                 => alt::face_kept_inside_trim_when_panning(),
+        "face_in_bleed_counts_as_cut"                        => alt::face_in_bleed_counts_as_cut(),
+        "layout_adapts_to_keep_group_shot_faces"             => alt::layout_adapts_to_keep_group_shot_faces(),
+        "seed_varies_but_is_deterministic"                   => alt::seed_varies_but_is_deterministic(),
+        "full_bleed_content_extends_into_bleed"              => alt::full_bleed_content_extends_into_bleed(),
+        "insert_auto_layout_places_all_images"               => ealt::insert_auto_layout_places_all_images(),
+        "inserted_frames_match_plan_geometry"                => ealt::inserted_frames_match_plan_geometry(),
+        "auto_layout_respects_page_limit"                    => ealt::auto_layout_respects_page_limit(),
+        "auto_layout_insert_index_clamped_to_content_range"  => ealt::auto_layout_insert_index_clamped_to_content_range(),
+        "spread_spacing_roundtrips_through_insert"           => ealt::spread_spacing_roundtrips_through_insert(),
         _ => panic!("unknown test: {name}"),
     }
 }

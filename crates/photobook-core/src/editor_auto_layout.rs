@@ -1,0 +1,337 @@
+//! WASM exports: auto-layout planning and insertion of planned spreads.
+//!
+//! The planner (`auto_layout.rs`) is pure; this module maps a `Plan` onto the
+//! document — page trim coordinates → spread-normalised grid splits, gaps and
+//! margins → edge `half_gap`s — and inserts the resulting content spreads.
+
+use wasm_bindgen::prelude::*;
+use crate::auto_layout::{self, PageGeom, Plan, PlanNode, PlanRequest};
+use crate::grid_layout::{FaceId, GridLayout, ImageContent, Orientation, EPS};
+use crate::layout::SplitAxis;
+use crate::page::{Spread, SpreadKind};
+use crate::PhotobookEditor;
+
+/// Maps page trim coordinates (mm) to spread-normalised layout coordinates.
+/// The layout's unit square spans the two-page spread including bleed.
+struct SpreadMap {
+    page_w: f32,
+    bleed: f32,
+    norm_w: f32,
+    norm_h: f32,
+}
+
+impl SpreadMap {
+    fn new(geom: PageGeom) -> Self {
+        SpreadMap {
+            page_w: geom.page_w_mm,
+            bleed: geom.bleed_mm,
+            norm_w: 2.0 * geom.page_w_mm + 2.0 * geom.bleed_mm,
+            norm_h: geom.page_h_mm + 2.0 * geom.bleed_mm,
+        }
+    }
+    fn x(&self, x_mm: f32, is_left: bool) -> f32 {
+        let page_off = if is_left { 0.0 } else { self.page_w };
+        (x_mm + page_off + self.bleed) / self.norm_w
+    }
+    fn y(&self, y_mm: f32) -> f32 {
+        (y_mm + self.bleed) / self.norm_h
+    }
+}
+
+/// Recursively realise a planned page node inside `face_id`.
+fn build_page(layout: &mut GridLayout, face_id: FaceId, node: &PlanNode, map: &SpreadMap, is_left: bool) {
+    match node {
+        PlanNode::Leaf { image_id, pan_x, pan_y, .. } => {
+            if let Some(f) = layout.faces.get_mut(&face_id) {
+                f.image = ImageContent {
+                    image_id: Some(image_id.clone()),
+                    pan_x: *pan_x,
+                    pan_y: *pan_y,
+                    ..ImageContent::default()
+                };
+            }
+        }
+        PlanNode::Split { axis, children, .. } => {
+            // Cut at the centre of each inter-child gap; `split_face` keeps
+            // the leading part in the original face.
+            let mut current = face_id;
+            let mut ids = vec![];
+            for pair in children.windows(2) {
+                let (a, b) = (node_rect(&pair[0]), node_rect(&pair[1]));
+                let pos = match axis {
+                    SplitAxis::Vertical   => map.x((a.x + a.w + b.x) * 0.5, is_left),
+                    SplitAxis::Horizontal => map.y((a.y + a.h + b.y) * 0.5),
+                };
+                let Some(next) = layout.split_face(current, pos, *axis) else { break };
+                ids.push(current);
+                current = next;
+            }
+            ids.push(current);
+            for (id, child) in ids.into_iter().zip(children) {
+                build_page(layout, id, child, map, is_left);
+            }
+        }
+    }
+}
+
+fn node_rect(node: &PlanNode) -> auto_layout::PlanRect {
+    match node { PlanNode::Leaf { rect, .. } | PlanNode::Split { rect, .. } => *rect }
+}
+
+/// Build a two-page spread layout from a left and right planned page.
+fn build_spread_layout(plan: &Plan, left: Option<&PlanNode>, right: Option<&PlanNode>) -> GridLayout {
+    let geom = PageGeom { page_w_mm: plan.page_w_mm, page_h_mm: plan.page_h_mm, bleed_mm: plan.bleed_mm };
+    let map = SpreadMap::new(geom);
+    let mut layout = GridLayout::new();
+    let left_face = *layout.faces.keys().next().unwrap();
+    let right_face = layout.split_face(left_face, 0.5, SplitAxis::Vertical).unwrap();
+    if let Some(n) = left  { build_page(&mut layout, left_face,  n, &map, true); }
+    if let Some(n) = right { build_page(&mut layout, right_face, n, &map, false); }
+
+    // Margins: measured from the trim, so boundary edges (at the bleed edge)
+    // add the bleed; 0 = full bleed. The fold takes the margin as-is.
+    let (outer, fold) = if plan.margin_mm > 0.0 {
+        (plan.margin_mm + plan.bleed_mm, plan.margin_mm)
+    } else {
+        (0.0, 0.0)
+    };
+    let half_gap = plan.gap_mm * 0.5;
+    for e in layout.edges.values_mut() {
+        e.half_gap = if e.is_boundary {
+            outer
+        } else if e.orientation == Orientation::Vertical && (e.offset - 0.5).abs() < EPS {
+            fold
+        } else {
+            half_gap
+        };
+    }
+    layout
+}
+
+#[wasm_bindgen]
+impl PhotobookEditor {
+    /// Plan auto-layout pages for a `PlanRequest` JSON. Returns the `Plan`
+    /// JSON extended with `spread_count` and `fits_page_limit`, or
+    /// `{"error": …}` on malformed input.
+    pub fn plan_auto_layout(&self, request_json: &str) -> String {
+        let req: PlanRequest = match serde_json::from_str(request_json) {
+            Ok(r) => r,
+            Err(e) => return serde_json::json!({ "error": e.to_string() }).to_string(),
+        };
+        let geom = PageGeom {
+            page_w_mm: self.doc.page_size.width_mm,
+            page_h_mm: self.doc.page_size.height_mm,
+            bleed_mm: self.doc.bleed_mm,
+        };
+        // Whole spreads, and whole spec steps so the page multiple holds.
+        let multiple = 2 * self.doc.spread_step() as u32;
+        let plan = auto_layout::plan(&req, geom, multiple);
+        let spread_count = plan.pages.len().div_ceil(2);
+        let mut v = serde_json::to_value(&plan).unwrap_or_default();
+        v["spread_count"] = spread_count.into();
+        v["fits_page_limit"] = self.doc.can_add_spreads(spread_count).into();
+        v.to_string()
+    }
+
+    /// Insert the spreads of a `Plan` (as returned by `plan_auto_layout`)
+    /// before spread index `insert_at`. The index is clamped to the content
+    /// range (after the cover, before the back cover, and inside the endpaper
+    /// spreads when endpapers are on). Returns
+    /// `{"ok":true,"first":idx,"count":n}` or `{"ok":false,"error":…}`.
+    /// Callers snapshot undo first, so the whole insert is one undo step.
+    pub fn insert_auto_layout_spreads(&mut self, plan_json: &str, insert_at: u32) -> String {
+        let fail = |e: &str| serde_json::json!({ "ok": false, "error": e }).to_string();
+        let plan: Plan = match serde_json::from_str(plan_json) {
+            Ok(p) => p,
+            Err(_) => return fail("invalid"),
+        };
+        let count = plan.pages.len().div_ceil(2);
+        if count == 0 { return fail("empty"); }
+        if !self.doc.can_add_spreads(count) { return fail("page_limit"); }
+
+        let first_content = self.doc.spreads.iter().position(|s| s.kind == SpreadKind::Content)
+            .unwrap_or(self.doc.spreads.len());
+        let last_content = self.doc.last_content_idx();
+        let (lo, hi) = if self.doc.endpapers {
+            (first_content + 1, last_content)
+        } else {
+            (first_content, last_content + 1)
+        };
+        let at = (insert_at as usize).clamp(lo, hi.max(lo));
+
+        // New spreads take their background colours from the spread before
+        // the insertion point (or after it, at the start of the book).
+        let neighbour = self.doc.spreads[..at].iter().rev()
+            .chain(self.doc.spreads[at..].iter())
+            .find(|s| s.kind == SpreadKind::Content)
+            .map(|s| (s.left_bg.clone(), s.right_bg.clone()));
+
+        for (i, pair) in plan.pages.chunks(2).enumerate() {
+            let left = pair.first().and_then(|p| p.root.as_ref());
+            let right = pair.get(1).and_then(|p| p.root.as_ref());
+            let mut spread = Spread::new(self.doc.alloc_spread_id(), SpreadKind::Content);
+            spread.layout = build_spread_layout(&plan, left, right);
+            if let Some((l, r)) = &neighbour {
+                spread.left_bg = l.clone();
+                spread.right_bg = r.clone();
+            }
+            self.doc.spreads.insert(at + i, spread);
+        }
+
+        self.doc.current_spread = at;
+        self.selection.clear();
+        self.adjust_endpaper_layouts();
+        self.mark_all_thumbs_dirty();
+        self.mark_structure_dirty();
+        serde_json::json!({ "ok": true, "first": at, "count": count }).to_string()
+    }
+
+    /// Spacing of an existing spread, for prefilling the auto-layout dialog:
+    /// `{"margin_mm": …, "gap_mm": …}` (page margin from the trim, 0 = full
+    /// bleed; widest interior gap excluding the fold).
+    pub fn get_spread_spacing(&self, spread_idx: u32) -> String {
+        let Some(spread) = self.doc.spreads.get(spread_idx as usize) else {
+            return serde_json::json!({ "margin_mm": 0.0, "gap_mm": 0.0 }).to_string();
+        };
+        let bleed = self.doc.bleed_mm;
+        let mut margin: f32 = 0.0;
+        let mut gap: f32 = 0.0;
+        for e in spread.layout.edges.values() {
+            if e.is_boundary {
+                if e.half_gap > 0.0 { margin = margin.max(e.half_gap - bleed); }
+            } else {
+                let is_fold = !spread.kind.is_single_page()
+                    && e.orientation == Orientation::Vertical && (e.offset - 0.5).abs() < EPS;
+                if !is_fold { gap = gap.max(2.0 * e.half_gap); }
+            }
+        }
+        serde_json::json!({ "margin_mm": margin.max(0.0), "gap_mm": gap }).to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "wasm-test")))]
+pub(crate) mod test_impls {
+    use crate::PhotobookEditor;
+    use crate::page::SpreadKind;
+    use crate::grid_resolver::resolve_frames_mm;
+
+    fn request(n: usize, min: u32, max: u32, margin: f32, gap: f32) -> String {
+        let images: Vec<serde_json::Value> = (0..n).map(|i| serde_json::json!({
+            "id": format!("img{i:02}"),
+            "width": if i % 3 == 0 { 3000 } else { 4500 },
+            "height": if i % 3 == 0 { 4500 } else { 3000 },
+            "timestamp_ms": i as f64 * 60_000.0,
+        })).collect();
+        serde_json::json!({
+            "images": images,
+            "options": { "min_per_page": min, "max_per_page": max, "gap_mm": gap, "margin_mm": margin },
+        }).to_string()
+    }
+
+    fn placed_ids(ed: &PhotobookEditor) -> Vec<String> {
+        let mut ids: Vec<String> = ed.doc.spreads.iter()
+            .flat_map(|s| s.layout.faces.values().filter_map(|f| f.image.image_id.clone()))
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn insert_auto_layout_places_all_images() {
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 3.0);
+        let plan = ed.plan_auto_layout(&request(9, 1, 3, 10.0, 4.0));
+        let v: serde_json::Value = serde_json::from_str(&plan).unwrap();
+        assert!(v.get("error").is_none(), "{plan}");
+        let spreads = v["spread_count"].as_u64().unwrap() as usize;
+        let before = ed.doc.spreads.len();
+        let res: serde_json::Value = serde_json::from_str(&ed.insert_auto_layout_spreads(&plan, 1)).unwrap();
+        assert_eq!(res["ok"], true, "{res}");
+        assert_eq!(ed.doc.spreads.len(), before + spreads);
+        assert_eq!(ed.doc.current_spread, 1);
+        let expected: Vec<String> = (0..9).map(|i| format!("img{i:02}")).collect();
+        assert_eq!(placed_ids(&ed), expected);
+    }
+
+    pub fn inserted_frames_match_plan_geometry() {
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 3.0);
+        let plan_json = ed.plan_auto_layout(&request(4, 2, 2, 10.0, 4.0));
+        let plan: crate::auto_layout::Plan = serde_json::from_str(&plan_json).unwrap();
+        ed.insert_auto_layout_spreads(&plan_json, 1);
+        let spread = &ed.doc.spreads[1];
+        let frames = resolve_frames_mm(&spread.layout, 420.0, 297.0, 3.0);
+        // Every planned leaf (page trim coords) appears as a resolved frame
+        // (spread mm) with the same rect.
+        let mut planned = Vec::new();
+        for (pi, p) in plan.pages.iter().take(2).enumerate() {
+            let mut stack: Vec<&crate::auto_layout::PlanNode> = p.root.iter().collect();
+            while let Some(n) = stack.pop() {
+                match n {
+                    crate::auto_layout::PlanNode::Leaf { image_id, rect, .. } =>
+                        planned.push((image_id.clone(), rect.x + pi as f32 * 210.0, rect.y, rect.w, rect.h)),
+                    crate::auto_layout::PlanNode::Split { children, .. } => stack.extend(children.iter()),
+                }
+            }
+        }
+        assert_eq!(planned.len(), 4);
+        for (id, x, y, w, h) in planned {
+            let face_id = spread.layout.faces.values()
+                .find(|f| f.image.image_id.as_deref() == Some(id.as_str())).unwrap().id;
+            let r = frames.iter().find(|(fid, _)| *fid == face_id).unwrap().1;
+            for (a, b) in [(r.x, x), (r.y, y), (r.w, w), (r.h, h)] {
+                assert!((a - b).abs() < 0.05, "{id}: frame {r:?} vs plan ({x},{y},{w},{h})");
+            }
+        }
+    }
+
+    pub fn auto_layout_respects_page_limit() {
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 3.0);
+        ed.set_page_count_rules(0, 6, 0); // 1 content spread exists → room for 2 more
+        let plan = ed.plan_auto_layout(&request(12, 1, 1, 10.0, 4.0));
+        let v: serde_json::Value = serde_json::from_str(&plan).unwrap();
+        assert_eq!(v["fits_page_limit"], false);
+        let res: serde_json::Value = serde_json::from_str(&ed.insert_auto_layout_spreads(&plan, 1)).unwrap();
+        assert_eq!(res["error"], "page_limit");
+        assert_eq!(ed.doc.content_spread_count(), 1);
+    }
+
+    pub fn auto_layout_insert_index_clamped_to_content_range() {
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 3.0);
+        ed.add_page(); // 2 content spreads (needed for endpapers)
+        ed.set_endpapers(true);
+        let plan = ed.plan_auto_layout(&request(2, 1, 1, 10.0, 4.0));
+        // Index 0 (before the cover) and the end (after the closing endpaper)
+        // both clamp inside the endpaper spreads.
+        let res: serde_json::Value = serde_json::from_str(&ed.insert_auto_layout_spreads(&plan, 0)).unwrap();
+        assert_eq!(res["first"], 2);
+        let end = ed.doc.spreads.len() as u32;
+        let res: serde_json::Value = serde_json::from_str(&ed.insert_auto_layout_spreads(&plan, end)).unwrap();
+        assert_eq!(res["first"].as_u64().unwrap() as usize, ed.doc.last_content_idx() - 1);
+        assert_eq!(ed.doc.spreads[0].kind, SpreadKind::Cover);
+    }
+
+    pub fn spread_spacing_roundtrips_through_insert() {
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 3.0);
+        let plan = ed.plan_auto_layout(&request(6, 3, 3, 12.0, 5.0));
+        ed.insert_auto_layout_spreads(&plan, 1);
+        let v: serde_json::Value = serde_json::from_str(&ed.get_spread_spacing(1)).unwrap();
+        assert!((v["margin_mm"].as_f64().unwrap() - 12.0).abs() < 1e-4, "{v}");
+        assert!((v["gap_mm"].as_f64().unwrap() - 5.0).abs() < 1e-4, "{v}");
+        // A fresh spread reports full bleed and no gap.
+        let v: serde_json::Value = serde_json::from_str(&ed.get_spread_spacing(ed.doc.last_content_idx() as u32)).unwrap();
+        assert_eq!(v["margin_mm"], 0.0);
+        assert_eq!(v["gap_mm"], 0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_impls as t;
+    #[test] fn insert_auto_layout_places_all_images() { t::insert_auto_layout_places_all_images(); }
+    #[test] fn inserted_frames_match_plan_geometry() { t::inserted_frames_match_plan_geometry(); }
+    #[test] fn auto_layout_respects_page_limit() { t::auto_layout_respects_page_limit(); }
+    #[test] fn auto_layout_insert_index_clamped_to_content_range() { t::auto_layout_insert_index_clamped_to_content_range(); }
+    #[test] fn spread_spacing_roundtrips_through_insert() { t::spread_spacing_roundtrips_through_insert(); }
+}

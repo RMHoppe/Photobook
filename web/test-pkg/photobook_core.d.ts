@@ -199,6 +199,12 @@ export class PhotobookEditor {
     get_spread_count(): number;
     get_spread_left_bg(): string;
     get_spread_right_bg(): string;
+    /**
+     * Spacing of an existing spread, for prefilling the auto-layout dialog:
+     * `{"margin_mm": …, "gap_mm": …}` (page margin from the trim, 0 = full
+     * bleed; widest interior gap excluding the fold).
+     */
+    get_spread_spacing(spread_idx: number): string;
     get_spreads_info(): string;
     /**
      * Return JSON array of all text elements on the current spread.
@@ -218,6 +224,15 @@ export class PhotobookEditor {
     get_xjunctions(): string;
     hit_test(x: number, y: number, canvas_w: number, canvas_h: number): number;
     hovered_divider(canvas_w: number, canvas_h: number): number;
+    /**
+     * Insert the spreads of a `Plan` (as returned by `plan_auto_layout`)
+     * before spread index `insert_at`. The index is clamped to the content
+     * range (after the cover, before the back cover, and inside the endpaper
+     * spreads when endpapers are on). Returns
+     * `{"ok":true,"first":idx,"count":n}` or `{"ok":false,"error":…}`.
+     * Callers snapshot undo first, so the whole insert is one undo step.
+     */
+    insert_auto_layout_spreads(plan_json: string, insert_at: number): string;
     is_segment_selected(segment_id: number): boolean;
     is_selected(id: number): boolean;
     /**
@@ -281,6 +296,12 @@ export class PhotobookEditor {
      * The bytes are the original encoded file (JPEG, PNG, …); no base64 needed.
      */
     pdf_stage_image(id: string, bytes: Uint8Array): void;
+    /**
+     * Plan auto-layout pages for a `PlanRequest` JSON. Returns the `Plan`
+     * JSON extended with `spread_count` and `fits_page_limit`, or
+     * `{"error": …}` on malformed input.
+     */
+    plan_auto_layout(request_json: string): string;
     /**
      * Assign a random symmetric half-gap to every inner chain in the current spread.
      * `min`/`max` are half-gap values; each chain gets one random value so both
@@ -549,6 +570,7 @@ export interface InitOutput {
     readonly photobookeditor_get_spread_count: (a: number) => number;
     readonly photobookeditor_get_spread_left_bg: (a: number) => [number, number];
     readonly photobookeditor_get_spread_right_bg: (a: number) => [number, number];
+    readonly photobookeditor_get_spread_spacing: (a: number, b: number) => [number, number];
     readonly photobookeditor_get_spreads_info: (a: number) => [number, number];
     readonly photobookeditor_get_text_elements: (a: number) => [number, number];
     readonly photobookeditor_get_thumbnail_data: (a: number, b: number, c: number, d: number) => [number, number];
@@ -557,6 +579,7 @@ export interface InitOutput {
     readonly photobookeditor_get_xjunctions: (a: number) => [number, number];
     readonly photobookeditor_hit_test: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly photobookeditor_hovered_divider: (a: number, b: number, c: number) => number;
+    readonly photobookeditor_insert_auto_layout_spreads: (a: number, b: number, c: number, d: number) => [number, number];
     readonly photobookeditor_is_segment_selected: (a: number, b: number) => number;
     readonly photobookeditor_is_selected: (a: number, b: number) => number;
     readonly photobookeditor_is_selected_segment_boundary: (a: number) => number;
@@ -574,6 +597,7 @@ export interface InitOutput {
     readonly photobookeditor_pdf_export_spread: (a: number) => [number, number];
     readonly photobookeditor_pdf_stage_font: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly photobookeditor_pdf_stage_image: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly photobookeditor_plan_auto_layout: (a: number, b: number, c: number) => [number, number];
     readonly photobookeditor_randomize_inner_gaps: (a: number, b: number, c: number) => void;
     readonly photobookeditor_redo: (a: number) => number;
     readonly photobookeditor_register_image_size: (a: number, b: number, c: number, d: number, e: number) => void;

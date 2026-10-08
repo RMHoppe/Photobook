@@ -1,3 +1,4 @@
+mod auto_layout;
 mod interaction;
 mod layout;
 mod page;
@@ -17,6 +18,7 @@ mod editor_spread_settings;
 mod editor_pinwheel;
 mod editor_preflight;
 mod editor_clipboard;
+mod editor_auto_layout;
 pub(crate) mod editor_tests;
 
 #[cfg(feature = "wasm-test")]

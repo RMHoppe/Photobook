@@ -35,6 +35,7 @@ crates/
     grid_layout.rs              # Coincident-Edge Grid: faces own four edges; dividers are twin pairs
     grid_resolver.rs            # GridLayout → canvas-space RenderFrame
     pdf.rs                      # PDF export pipeline
+    auto_layout.rs              # Auto-layout planner: events → pages → aspect/face-aware slicing layouts (pure)
     interaction.rs              # Hit-testing helpers shared with Rust tests
     utils.rs                    # Shared utilities
     editor_box_model.rs         # WASM exports: margins, border, radius, z-order
@@ -46,6 +47,7 @@ crates/
     editor_spread_settings.rs   # WASM exports: spread margin, background colour
     editor_preflight.rs         # WASM exports: pre-export checks (DPI, page count, safe zone)
     editor_text_ops.rs          # WASM exports: add/move/resize/rotate text
+    editor_auto_layout.rs       # WASM exports: plan auto-layout, insert planned spreads, spread spacing
     editor_tests.rs             # Integration tests
     wasm_test_runner.rs         # WASM-side test runner
   printpdf-patched/             # Patched printpdf fork (WASM-compatible)
