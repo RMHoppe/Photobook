@@ -624,6 +624,30 @@ pub(crate) mod test_impls {
         assert_eq!(ed.doc.spreads.last().unwrap().kind, SpreadKind::CoverBack);
     }
 
+    pub fn add_page_inserts_after_current_spread() {
+        let mut ed = ed();
+        ed.add_page();
+        ed.add_page(); // cover + content spreads at 1, 2, 3
+        let ids: Vec<u32> = ed.doc.spreads.iter().map(|s| s.id).collect();
+        ed.doc.spreads[1].left_bg = "#112233".into();
+        ed.doc.current_spread = 1;
+        assert!(ed.add_page());
+        assert_eq!(ed.doc.current_spread, 2);
+        let new = &ed.doc.spreads[2];
+        assert!(!ids.contains(&new.id));
+        assert_eq!(new.left_bg, "#112233"); // backgrounds from the spread before
+        assert_eq!(ed.doc.spreads[3].id, ids[2]);
+
+        // With endpapers on, adding on the back endpaper inserts before it.
+        ed.set_endpapers(true);
+        let back = ed.doc.last_content_idx();
+        let back_id = ed.doc.spreads[back].id;
+        ed.doc.current_spread = back;
+        assert!(ed.add_page());
+        assert_eq!(ed.doc.current_spread, back);
+        assert_eq!(ed.doc.spreads[ed.doc.last_content_idx()].id, back_id);
+    }
+
     pub fn cover_pages_endpapers_use_content_spreads() {
         let mut ed = ed();
         enable_cover_pages(&mut ed);
@@ -700,6 +724,7 @@ mod tests {
     #[test] fn cover_pages_mode_splits_cover_into_front_and_back() { t::cover_pages_mode_splits_cover_into_front_and_back(); }
     #[test] fn cover_pages_mode_merges_back_into_wraparound() { t::cover_pages_mode_merges_back_into_wraparound(); }
     #[test] fn cover_pages_mode_moves_cover_text_to_pages() { t::cover_pages_mode_moves_cover_text_to_pages(); }
+    #[test] fn add_page_inserts_after_current_spread() { t::add_page_inserts_after_current_spread(); }
     #[test] fn cover_pages_back_cover_stays_last_when_adding_spreads() { t::cover_pages_back_cover_stays_last_when_adding_spreads(); }
     #[test] fn cover_pages_endpapers_use_content_spreads() { t::cover_pages_endpapers_use_content_spreads(); }
     #[test] fn cover_pages_export_jobs_front_first_back_last() { t::cover_pages_export_jobs_front_first_back_last(); }

@@ -6,11 +6,13 @@
 //
 // Flow: read every photo's proxy (for the aspect ratio and the preview) and
 // EXIF capture time, then plan live in Rust (plan_auto_layout) on every
-// setting change and draw the planned spreads as mini thumbnails. With "Keep
-// faces in frame" on, faces are detected in a worker after loading (cached
-// per photo for the session) and the plan is redone with them; Create waits
-// for detection. Create hands the plan to main.ts, which inserts it as one
-// undo step.
+// setting change and draw the planned spreads as mini thumbnails. Event
+// splitting, smart framing and library layouts are always on (fixed
+// settings below): each photo is analysed in a worker after loading —
+// detected faces plus the salient main subject, cached per photo for the
+// session — and the plan is redone with them; Create waits for the analysis.
+// Library page layouts (layout-library.ts) compete with generated ones.
+// Create hands the plan to main.ts, which inserts it as one undo step.
 
 import type { PhotobookEditor } from './pkg/photobook_core.js';
 import type { AutoLayoutImage, AutoLayoutOptions, AutoLayoutPlan, PlanNode, SpreadImage } from './types.js';
@@ -19,7 +21,8 @@ import type { ExifInfo } from './exif.js';
 import { planAutoLayout, getSpreadSpacing, getUsedImageIds, getSpreadImages } from './wasm-bridge.js';
 import { numInput } from './ui-fields.js';
 import { readPrefs, writePrefs, type AutoLayoutPrefs } from './persist.js';
-import { cachedFaces, detectFaces, faceDetectionAvailable } from './face-detect.js';
+import { cachedAnalysis, analyzePhoto, analysisAvailable } from './face-detect.js';
+import { allLayouts, isPlainLayout, onLayoutsChanged } from './layout-library.js';
 
 export interface AutoLayoutDialogDeps {
   editor: PhotobookEditor;
@@ -32,13 +35,18 @@ export interface AutoLayoutDialogDeps {
 const DEFAULTS: AutoLayoutPrefs = {
   minPerPage: 1,
   maxPerPage: 4,
-  splitEvents: true,
-  eventSensitivity: 0.5,
   gapMm: 3,
   marginMm: 10,
   skipUsed: true,
-  keepFaces: true,
 };
+
+/** Event clustering sensitivity (0 fewer … 1 more events). 0.25 is the best
+ *  trade-off on synthetic photo years (`eval_event_clustering` in
+ *  auto_layout.rs): it keeps same-day occasions apart (~95%) while rarely
+ *  splitting one party at a lull; 0.5 split most parties. */
+const EVENT_SENSITIVITY = 0.25;
+/** How strongly library layouts win over generated ones (0..1). */
+const LIBRARY_PREFERENCE = 0.5;
 
 /** Concurrent proxy decodes while reading the dropped photos. */
 const LOAD_CONCURRENCY = 4;
@@ -99,16 +107,6 @@ export class AutoLayoutDialog {
             <div class="bm-field"><label>Max</label>${numInput('min="1" max="9" step="1" data-field="max"')}</div>
           </div>
 
-          <div class="al-section-label">Events</div>
-          <label class="al-check"><input type="checkbox" data-field="split-events" /> New page per event</label>
-          <div class="al-indent al-range">
-            <span>Fewer</span>
-            <input type="range" min="0" max="1" step="0.05" data-field="event-sensitivity"
-                   title="How readily a pause in shooting starts a new event" />
-            <span>More</span>
-          </div>
-          <p class="al-hint al-indent">Events are found from pauses that stand out from the shooting pace around them.</p>
-
           <div class="al-section-label">Spacing (mm)</div>
           <div class="bm-grid">
             <div class="bm-field"><label>Gap</label>${numInput('min="0" max="50" step="0.5" data-field="gap"')}</div>
@@ -116,14 +114,11 @@ export class AutoLayoutDialog {
           </div>
           <p class="al-hint">Margin 0 = photos bleed off the page edge.</p>
 
-          <div class="al-section-label">Faces</div>
-          <label class="al-check"><input type="checkbox" data-field="keep-faces" /> Keep faces in frame</label>
-          <p class="al-hint al-faces-status"></p>
-
           <label class="al-check al-skip"><input type="checkbox" data-field="skip-used" /> <span class="al-skip-label"></span></label>
         </div>
         <div class="al-preview-col">
           <div class="al-summary"></div>
+          <div class="al-hint al-faces-status"></div>
           <div class="al-preview"></div>
           <div class="al-error" hidden></div>
         </div>
@@ -158,9 +153,8 @@ export class AutoLayoutDialog {
       el.addEventListener('input', () => this._scheduleReplan());
       el.addEventListener('change', () => this._scheduleReplan());
     }
-    this._input('keep-faces').addEventListener('change', () => {
-      if (this._input('keep-faces').checked) void this._detectFaces(this.session);
-      else this._updateFaceStatus(null);
+    onLayoutsChanged(() => {
+      if (this.dialog.open) this._scheduleReplan();
     });
   }
 
@@ -197,7 +191,7 @@ export class AutoLayoutDialog {
     await this._loadPhotos(session);
     if (session !== this.session) return;
     this._replan();
-    if (this._input('keep-faces').checked) await this._detectFaces(session);
+    await this._detectFaces(session);
   }
 
   close(): void {
@@ -261,29 +255,30 @@ export class AutoLayoutDialog {
     }
   }
 
-  /** Detect faces in every loaded photo not yet in the session cache, then
-   *  replan with them. Runs one photo at a time (the worker is serial). */
+  /** Analyse (faces + main subject) every loaded photo not yet in the
+   *  session cache, then replan with the results. Runs one photo at a time
+   *  (the worker is serial). */
   private async _detectFaces(session: number): Promise<void> {
     if (this.detecting || this.loading) return;
-    const todo = [...this.meta.keys()].filter(id => cachedFaces(id) === undefined);
-    if (todo.length === 0 || !faceDetectionAvailable()) {
+    const todo = [...this.meta.keys()].filter(id => cachedAnalysis(id) === undefined);
+    if (todo.length === 0 || !analysisAvailable()) {
       this._updateFaceStatus(null);
       return;
     }
     this.detecting = true;
     this._updateButtons();
     let done = 0;
-    this._updateFaceStatus(`Detecting faces… 0 / ${todo.length}`);
+    this._updateFaceStatus(`Analysing photos… 0 / ${todo.length}`);
     for (const id of todo) {
-      if (session !== this.session || !this._input('keep-faces').checked) break;
+      if (session !== this.session) break;
       try {
         const proxy = await this.deps.ensureProxy(id);
-        if (proxy && (await detectFaces(id, proxy)) === null) break; // unavailable
+        if (proxy && (await analyzePhoto(id, proxy)) === null) break; // unavailable
       } catch (err) {
-        console.warn('auto-layout: face detection failed for', id, err);
+        console.warn('auto-layout: photo analysis failed for', id, err);
       }
       done++;
-      if (session === this.session) this._updateFaceStatus(`Detecting faces… ${done} / ${todo.length}`);
+      if (session === this.session) this._updateFaceStatus(`Analysing photos… ${done} / ${todo.length}`);
     }
     if (session !== this.session) return;
     this.detecting = false;
@@ -291,21 +286,9 @@ export class AutoLayoutDialog {
     this._replan();
   }
 
-  /** Show `progress`, or (null) a summary of what detection found. */
+  /** Show analysis `progress`; null clears the line once analysis is done. */
   private _updateFaceStatus(progress: string | null): void {
-    const el = this.faceStatusEl;
-    if (progress !== null) { el.textContent = progress; return; }
-    if (!this._input('keep-faces').checked) { el.textContent = 'Photos are centred.'; return; }
-    if (!faceDetectionAvailable()) { el.textContent = 'Face detection is unavailable; photos are centred.'; return; }
-    let faces = 0, photos = 0, known = 0;
-    for (const id of this.meta.keys()) {
-      const f = cachedFaces(id);
-      if (f === undefined) continue;
-      known++;
-      if (f.length > 0) { photos++; faces += f.length; }
-    }
-    el.textContent = known === 0 ? ''
-      : `${faces} face${faces === 1 ? '' : 's'} found in ${photos} photo${photos === 1 ? '' : 's'}.`;
+    this.faceStatusEl.textContent = progress ?? '';
   }
 
   private _teardown(): void {
@@ -338,24 +321,18 @@ export class AutoLayoutDialog {
     return {
       minPerPage: Math.min(min, max),
       maxPerPage: Math.max(min, max),
-      splitEvents: this._input('split-events').checked,
-      eventSensitivity: Math.min(1, Math.max(0, this._num('event-sensitivity', DEFAULTS.eventSensitivity))),
       gapMm: Math.max(0, this._num('gap', DEFAULTS.gapMm)),
       marginMm: Math.max(0, this._num('margin', DEFAULTS.marginMm)),
       skipUsed: this._input('skip-used').checked,
-      keepFaces: this._input('keep-faces').checked,
     };
   }
 
   private _writeSettings(p: AutoLayoutPrefs): void {
     this._input('min').value = String(p.minPerPage);
     this._input('max').value = String(p.maxPerPage);
-    this._input('split-events').checked = p.splitEvents;
-    this._input('event-sensitivity').value = String(p.eventSensitivity);
     this._input('gap').value = String(p.gapMm);
     this._input('margin').value = String(p.marginMm);
     this._input('skip-used').checked = p.skipUsed;
-    this._input('keep-faces').checked = p.keepFaces;
   }
 
   /** Spacing to prefill: the re-flowed spread's own (else a neighbour's), or
@@ -379,7 +356,6 @@ export class AutoLayoutDialog {
   // -------------------------------------------------------------------------
 
   private _scheduleReplan(): void {
-    this._input('event-sensitivity').disabled = !this._input('split-events').checked;
     clearTimeout(this.replanTimer);
     this.replanTimer = window.setTimeout(() => this._replan(), REPLAN_DEBOUNCE_MS);
   }
@@ -387,14 +363,13 @@ export class AutoLayoutDialog {
   private _replan(): void {
     if (this.loading || !this.dialog.open) return;
     const s = this._readSettings();
-    this._input('event-sensitivity').disabled = !s.splitEvents;
 
     const images: AutoLayoutImage[] = [];
     for (const id of this.ids) {
       const m = this.meta.get(id);
       if (!m || (s.skipUsed && !this.fixed.has(id) && this.used.has(id))) continue;
-      const faces = s.keepFaces ? cachedFaces(id) ?? [] : [];
-      images.push({ id, width: m.width, height: m.height, timestamp_ms: m.timestamp, faces });
+      const a = cachedAnalysis(id);
+      images.push({ id, width: m.width, height: m.height, timestamp_ms: m.timestamp, faces: a?.faces ?? [], subject: a?.subject ?? null });
     }
     const unreadable = this.ids.length - this.meta.size;
 
@@ -412,10 +387,16 @@ export class AutoLayoutDialog {
     const options: AutoLayoutOptions = {
       min_per_page: s.minPerPage,
       max_per_page: s.maxPerPage,
-      event_sensitivity: s.splitEvents ? s.eventSensitivity : null,
+      event_sensitivity: EVENT_SENSITIVITY,
       gap_mm: s.gapMm,
       margin_mm: s.marginMm,
       seed: this.seed,
+      // Plain tilings only: the planner knows nothing of white space or tilt.
+      templates: allLayouts()
+        .filter(l => isPlainLayout(l) && l.cells.length >= s.minPerPage && l.cells.length <= s.maxPerPage)
+        .map(({ id, cells }) => ({ id, cells: cells.map(({ x, y, w, h }) => ({ x, y, w, h })) })),
+      generated: true,
+      library_preference: LIBRARY_PREFERENCE,
     };
     const reflow = this.target.kind === 'reflow';
     this.plan = planAutoLayout(this.deps.editor, { images, options, replace_spreads: reflow ? 1 : 0 });
@@ -430,7 +411,7 @@ export class AutoLayoutDialog {
     const pages = p.pages.length;
     const blank = p.pages.filter(pg => !pg.root).length;
     let summary = `${p.image_count} photo${p.image_count === 1 ? '' : 's'}`;
-    if (s.splitEvents) summary += ` · ${p.event_count} event${p.event_count === 1 ? '' : 's'}`;
+    summary += ` · ${p.event_count} event${p.event_count === 1 ? '' : 's'}`;
     summary += ` → ${pages} page${pages === 1 ? '' : 's'}`;
     if (reflow) {
       const extra = p.spread_count - 1;
@@ -440,7 +421,7 @@ export class AutoLayoutDialog {
     }
     if (blank > 0) summary += ` · ${blank} blank`;
     if (unreadable > 0) summary += ` · ${unreadable} unreadable skipped`;
-    if (s.keepFaces && !this.detecting && p.face_cut_count > 0) {
+    if (!this.detecting && p.face_cut_count > 0) {
       summary += ` · ${p.face_cut_count} photo${p.face_cut_count === 1 ? '' : 's'} crop a face`;
     }
     this.summaryEl.textContent = summary;
@@ -457,8 +438,7 @@ export class AutoLayoutDialog {
   }
 
   private _updateButtons(): void {
-    const waitFaces = this.detecting && this._input('keep-faces').checked;
-    const ok = !this.loading && !waitFaces && this.plan !== null && this.plan.fits_page_limit && this.plan.pages.length > 0;
+    const ok = !this.loading && !this.detecting && this.plan !== null && this.plan.fits_page_limit && this.plan.pages.length > 0;
     this.createBtn.disabled = !ok;
     this.shuffleBtn.disabled = this.loading || this.plan === null;
   }
@@ -532,7 +512,7 @@ export class AutoLayoutDialog {
   }
 
   private _drawNode(ctx: CanvasRenderingContext2D, node: PlanNode, ox: number, k: number): void {
-    if (node.type === 'split') {
+    if (node.type !== 'leaf') {
       for (const c of node.children) this._drawNode(ctx, c, ox, k);
       return;
     }

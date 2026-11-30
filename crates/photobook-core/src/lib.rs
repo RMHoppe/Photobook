@@ -1,5 +1,6 @@
 mod auto_layout;
 mod face_detect;
+mod saliency;
 mod interaction;
 mod layout;
 mod page;
@@ -20,6 +21,9 @@ mod editor_pinwheel;
 mod editor_preflight;
 mod editor_clipboard;
 mod editor_auto_layout;
+mod editor_page_layouts;
+mod layout_ops;
+mod tiling;
 pub(crate) mod editor_tests;
 
 #[cfg(feature = "wasm-test")]

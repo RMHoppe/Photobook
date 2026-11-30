@@ -97,9 +97,11 @@
     <div id="workspace">
       <!-- Left sidebar: image browser -->
       <aside id="sidebar-left">
-        <div class="sidebar-header">
+        <div class="sidebar-header sidebar-left-header">
           <button id="btn-open-folder">Open Folder</button>
+          <button id="btn-layouts" aria-pressed="false" title="Browse page layouts — drag one onto a page"><i class="ti ti-layout-grid" aria-hidden="true"></i> Layouts</button>
         </div>
+        <div id="layout-browser" hidden></div>
         <div id="folder-breadcrumb" hidden></div>
         <div id="sidebar-empty-state">
           <i class="ti ti-folder-open"></i>

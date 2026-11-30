@@ -10,7 +10,7 @@ import { Footer } from './footer.js';
 import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
 import { idleMode, splitPreviewMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
-import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds} from './wasm-bridge.js';
+import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, type PageLayoutRequest} from './wasm-bridge.js';
 import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets } from './types.js';
 import { isSinglePageKind } from './types.js';
 import { getPrintShopSpec, PRINT_SHOP_SPECS, DEFAULT_PREFLIGHT_RULES } from './print-shop-specs.js';
@@ -34,7 +34,9 @@ import { RandomizeLayoutDialog } from './randomize-layout-dialog.js';
 import { showToast } from './toast.js';
 import { AutoLayoutDialog } from './auto-layout-dialog.js';
 import { readImageDrop, type ImageDropPayload, type ImageDropTarget } from './image-drop.js';
-import type { AutoLayoutPlan } from './types.js';
+import type { AutoLayoutPlan, FrameField, LayoutPageSide } from './types.js';
+import { LayoutBrowser, type LayoutDrag } from './sidebar-layouts.js';
+import { LAYOUT_DRAG_MIME } from './layout-library.js';
 
 // ---------------------------------------------------------------------------
 // Init
@@ -318,10 +320,72 @@ document.getElementById('btn-dismiss-banner')!.addEventListener('click', () => {
 });
 
 document.getElementById('btn-open-folder')!.addEventListener('click', async () => {
+  showLayoutBrowser(false);
   await sidebar.openFolder();
   checkMissingImages();
   redraw();
 });
+
+// ---------------------------------------------------------------------------
+// Layout browser — the left sidebar's "Layouts" view. Layouts are dragged
+// onto a page of the canvas (see the canvas drag handlers below).
+// ---------------------------------------------------------------------------
+
+const layoutBrowserEl = document.getElementById('layout-browser')!;
+const layoutsBtn = document.getElementById('btn-layouts')!;
+const layoutBrowser = new LayoutBrowser(layoutBrowserEl, {
+  thumbPage: () => {
+    const { width_mm, height_mm } = getPageSizeMm(editor);
+    const ok = width_mm > 0 && height_mm > 0;
+    return { page_w_mm: ok ? width_mm : 210, page_h_mm: ok ? height_mm : 297, ...layoutSpacing() };
+  },
+  layoutPages: () => getLayoutPages(editor),
+  readPage: (side) => getPageLayout(editor, side),
+});
+
+function showLayoutBrowser(open: boolean): void {
+  document.getElementById('sidebar-left')!.classList.toggle('layouts-open', open);
+  layoutsBtn.classList.toggle('active', open);
+  layoutsBtn.setAttribute('aria-pressed', String(open));
+  layoutBrowserEl.hidden = !open;
+  if (open) layoutBrowser.render();
+}
+layoutsBtn.addEventListener('click', () => {
+  showLayoutBrowser(layoutBrowserEl.hidden);
+});
+
+/** Spacing for a dropped layout: the spread's own once it holds photos,
+ *  else the last-used auto-layout spacing. */
+function layoutSpacing(): { gap_mm: number; margin_mm: number } {
+  const s = getSpreadSpacing(editor, editor.get_current_spread_index());
+  const prefs = readPrefs().autoLayout;
+  const gap = s.gap_mm > 0 ? s.gap_mm : prefs?.gapMm ?? 3;
+  const margin = s.has_images || s.margin_mm > 0 ? s.margin_mm : prefs?.marginMm ?? 10;
+  return { gap_mm: gap, margin_mm: margin };
+}
+
+/** The request placing a dragged layout: its tiling and recipe, with the
+ *  drag's seed (so randomized recipes land as previewed). */
+function layoutDropRequest({ layout, seed }: LayoutDrag): PageLayoutRequest {
+  return { cells: layout.cells, ops: layout.ops, seed, ...layoutSpacing() };
+}
+
+function applyDroppedLayout(drag: LayoutDrag, side: LayoutPageSide): void {
+  const { layout } = drag;
+  inlineEditor.stop();
+  undoManager.snapshot();
+  const res = applyPageLayout(editor, side, layoutDropRequest(drag));
+  if (!res.ok) {
+    showToast(res.error, 'error');
+    redraw();
+    return;
+  }
+  commit();
+  if (res.dropped > 0) {
+    showToast(`${res.dropped} photo${res.dropped === 1 ? '' : 's'} didn’t fit “${layout.name}” and ` +
+      `${res.dropped === 1 ? 'was' : 'were'} removed from the page (Undo to restore).`, 'info', 5000);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Missing-font toast
@@ -365,15 +429,9 @@ const randomizeDialog = new RandomizeDialog(
   document.getElementById('canvas-center')!,
   editor,
   (nodeIds, min, max, field) => {
+    if (nodeIds.length === 0) return;
     undoManager.snapshot();
-    for (const nodeId of nodeIds) {
-      const value = min + Math.random() * (max - min);
-      if (field === 'rotation') {
-        editor.set_face_frame_rotation(nodeId, value);
-      } else {
-        editor.set_face_box_model_field(nodeId, field, value);
-      }
-    }
+    applyFrameOps(editor, [{ op: 'randomize', field: field as FrameField, min, max }]);
     commit();
   },
 );
@@ -428,14 +486,9 @@ function wireRightSidebar() {
     () => {
       // Randomize layering: shuffle the selection, then bring each to front in
       // turn so their relative stacking ends up random.
-      const ids = getAllSelected(editor);
-      if (ids.length < 2) return;
+      if (getAllSelected(editor).length < 2) return;
       undoManager.snapshot();
-      for (let i = ids.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [ids[i], ids[j]] = [ids[j], ids[i]];
-      }
-      for (const id of ids) editor.move_face_z_order(id, 'front');
+      applyFrameOps(editor, [{ op: 'shuffle-layers' }]);
       commit();
     },
   );
@@ -603,7 +656,7 @@ function refreshBoxModel(): void {
       const frame = getRenderList(editor, renderer.lastLayoutRect.w || 1, renderer.lastLayoutRect.h || 1).find(f => f.id === sel);
       singleFrameWithImage = !!(frame?.image_id);
     }
-    boxEditor.update(bmJson, zIndex, selectionCount);
+    boxEditor.update(bmJson, zIndex, selectionCount, `${editor.get_current_spread_index()}:${getAllSelected(editor).join(',')}`);
   }
   // Image metadata lives in its own panel pinned to the sidebar bottom; only
   // meaningful for exactly one selected frame that holds an image.
@@ -1032,6 +1085,21 @@ canvasEl.addEventListener('dragover', (e) => {
   const canvasRect = canvasEl.getBoundingClientRect();
   const relX = (e.clientX - canvasRect.left) - layoutRect.x;
   const relY = (e.clientY - canvasRect.top)  - layoutRect.y;
+
+  if (e.dataTransfer!.types.includes(LAYOUT_DRAG_MIME)) {
+    const drag = layoutBrowser.dragging;
+    const inside = relX >= 0 && relX <= layoutRect.w && relY >= 0 && relY <= layoutRect.h;
+    const preview = drag && inside
+      ? pageLayoutDropPreview(editor, relX, layoutRect.w, layoutRect.h, layoutDropRequest(drag))
+      : null;
+    const next = preview?.ok ? preview : null;
+    e.dataTransfer!.dropEffect = next ? 'copy' : 'none';
+    if (next?.side !== overlays.layoutDropPreview?.side) {
+      overlays.layoutDropPreview = next;
+      redraw();
+    }
+    return;
+  }
   const hitId = editor.hit_test(relX, relY, layoutRect.w, layoutRect.h);
 
   if (hitId === NULL_ID) {
@@ -1053,11 +1121,25 @@ canvasEl.addEventListener('dragover', (e) => {
 });
 
 canvasEl.addEventListener('dragleave', () => {
-  if (overlays.imageDropPreview !== null) { overlays.imageDropPreview = null; redraw(); }
+  if (overlays.imageDropPreview !== null || overlays.layoutDropPreview) {
+    overlays.imageDropPreview = null;
+    overlays.layoutDropPreview = null;
+    redraw();
+  }
 });
 
 canvasEl.addEventListener('drop', async (e) => {
   e.preventDefault();
+
+  if (e.dataTransfer?.types.includes(LAYOUT_DRAG_MIME)) {
+    const target = overlays.layoutDropPreview;
+    const drag = layoutBrowser.dragging;
+    overlays.layoutDropPreview = null;
+    layoutBrowser.dragging = null;
+    if (drag && target) applyDroppedLayout(drag, target.side);
+    else redraw();
+    return;
+  }
 
   const dropPreview = overlays.imageDropPreview;
   overlays.imageDropPreview = null;
@@ -1353,26 +1435,11 @@ let _randomizeLayoutActive = false;
 
 function _applyRandomizeLayout(values: { gapMin: number; gapMax: number; rotMin: number; rotMax: number }): void {
   undoManager.snapshot();
-
-  // 1. Random symmetric half-gaps on all inner chains of the spread.
-  //    Dialog shows total gap, so half each side.
-  editor.randomize_inner_gaps(values.gapMin / 2, values.gapMax / 2);
-
-  // 2. Random rotation on every selected frame.
-  const selectedIds = getAllSelected(editor);
-  for (const id of selectedIds) {
-    const rot = values.rotMin + Math.random() * (values.rotMax - values.rotMin);
-    editor.set_face_frame_rotation(id, rot);
-  }
-
-  // 3. Shuffle z-order within the selection.
-  const ids = [...selectedIds];
-  for (let i = ids.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [ids[i], ids[j]] = [ids[j], ids[i]];
-  }
-  for (const id of ids) editor.move_face_z_order(id, 'front');
-
+  // Random inner gaps, rotations and stacking on the selection — the same
+  // operation collage layouts run (layout_ops.rs).
+  applyFrameOps(editor, [{
+    op: 'randomize-layout', gap_min: values.gapMin, gap_max: values.gapMax, rot_min: values.rotMin, rot_max: values.rotMax,
+  }]);
   commit();
 }
 

@@ -272,26 +272,7 @@ impl PhotobookEditor {
 
     pub fn move_face_z_order(&mut self, id: u32, direction: &str) {
         self.save_debug_snapshot();
-        let layout = &self.doc.current_spread().layout;
-        let mut entries: Vec<(i32, u32)> = layout.faces.values()
-            .map(|f| (f.z_index, f.id))
-            .collect();
-        entries.sort_by_key(|(z, fid)| (*z, *fid));
-
-        let Some(cur_pos) = entries.iter().position(|(_, fid)| *fid == id) else { return };
-        match direction {
-            "up"    if cur_pos + 1 < entries.len() => entries.swap(cur_pos, cur_pos + 1),
-            "down"  if cur_pos > 0                 => entries.swap(cur_pos, cur_pos - 1),
-            "front" if cur_pos + 1 < entries.len() => { let e = entries.remove(cur_pos); entries.push(e); }
-            "back"  if cur_pos > 0                 => { let e = entries.remove(cur_pos); entries.insert(0, e); }
-            _ => return,
-        }
-        let spread = &mut self.doc.current_spread_mut();
-        for (new_z, (_, fid)) in entries.iter().enumerate() {
-            if let Some(face) = spread.layout.faces.get_mut(fid) {
-                face.z_index = new_z as i32;
-            }
-        }
+        if !crate::layout_ops::move_face_z(&mut self.doc.current_spread_mut().layout, id, direction) { return; }
         self.mark_structure_dirty();
     }
 

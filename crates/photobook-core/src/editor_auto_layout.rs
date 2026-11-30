@@ -8,6 +8,7 @@
 use wasm_bindgen::prelude::*;
 use serde::Deserialize;
 use crate::auto_layout::{self, PageGeom, Plan, PlanNode, PlanRequest};
+use crate::editor_page_layouts::PageRegion;
 use crate::grid_layout::{FaceId, GridLayout, ImageContent, Orientation, EPS};
 use crate::layout::SplitAxis;
 use crate::page::{Spread, SpreadKind};
@@ -41,7 +42,7 @@ impl SpreadMap {
 }
 
 /// Recursively realise a planned page node inside `face_id`.
-fn build_page(layout: &mut GridLayout, face_id: FaceId, node: &PlanNode, map: &SpreadMap, is_left: bool) {
+fn build_page(layout: &mut GridLayout, face_id: FaceId, node: &PlanNode, map: &SpreadMap, is_left: bool, plan: &Plan) {
     match node {
         PlanNode::Leaf { image_id, pan_x, pan_y, .. } => {
             if let Some(f) = layout.faces.get_mut(&face_id) {
@@ -70,14 +71,34 @@ fn build_page(layout: &mut GridLayout, face_id: FaceId, node: &PlanNode, map: &S
             }
             ids.push(current);
             for (id, child) in ids.into_iter().zip(children) {
-                build_page(layout, id, child, map, is_left);
+                build_page(layout, id, child, map, is_left, plan);
             }
+        }
+        // A library template fills the whole page face with its own tiling;
+        // `build_spread_layout` sets every edge's gap afterwards.
+        PlanNode::Free { children, .. } => {
+            let geom = PageGeom { page_w_mm: plan.page_w_mm, page_h_mm: plan.page_h_mm, bleed_mm: plan.bleed_mm };
+            let region = PageRegion::two_page(geom, is_left, plan.margin_mm, plan.gap_mm);
+            let frames: Vec<_> = children.iter().filter_map(|c| match c {
+                PlanNode::Leaf { image_id, rect, pan_x, pan_y, .. } => {
+                    let mut f = region.frame_of_cell(*rect);
+                    f.image = ImageContent {
+                        image_id: Some(image_id.clone()),
+                        pan_x: *pan_x,
+                        pan_y: *pan_y,
+                        ..ImageContent::default()
+                    };
+                    Some(f)
+                }
+                _ => None,
+            }).collect();
+            layout.replace_faces(&[face_id], &frames);
         }
     }
 }
 
 fn node_rect(node: &PlanNode) -> auto_layout::PlanRect {
-    match node { PlanNode::Leaf { rect, .. } | PlanNode::Split { rect, .. } => *rect }
+    match node { PlanNode::Leaf { rect, .. } | PlanNode::Split { rect, .. } | PlanNode::Free { rect, .. } => *rect }
 }
 
 /// Build a two-page spread layout from a left and right planned page.
@@ -87,8 +108,8 @@ fn build_spread_layout(plan: &Plan, left: Option<&PlanNode>, right: Option<&Plan
     let mut layout = GridLayout::new();
     let left_face = *layout.faces.keys().next().unwrap();
     let right_face = layout.split_face(left_face, 0.5, SplitAxis::Vertical).unwrap();
-    if let Some(n) = left  { build_page(&mut layout, left_face,  n, &map, true); }
-    if let Some(n) = right { build_page(&mut layout, right_face, n, &map, false); }
+    if let Some(n) = left  { build_page(&mut layout, left_face,  n, &map, true, plan); }
+    if let Some(n) = right { build_page(&mut layout, right_face, n, &map, false, plan); }
 
     // Margins: measured from the trim, so boundary edges (at the bleed edge)
     // add the bleed; 0 = full bleed. The fold takes the margin as-is.
@@ -189,15 +210,8 @@ impl PhotobookEditor {
         if count == 0 { return fail("empty"); }
         if !self.doc.can_add_spreads(count) { return fail("page_limit"); }
 
-        let first_content = self.doc.spreads.iter().position(|s| s.kind == SpreadKind::Content)
-            .unwrap_or(self.doc.spreads.len());
-        let last_content = self.doc.last_content_idx();
-        let (lo, hi) = if self.doc.endpapers {
-            (first_content + 1, last_content)
-        } else {
-            (first_content, last_content + 1)
-        };
-        let at = (insert_at as usize).clamp(lo, hi.max(lo));
+        let (lo, hi) = self.doc.content_insert_range();
+        let at = (insert_at as usize).clamp(lo, hi);
 
         // New spreads take their background colours from the spread before
         // the insertion point (or after it, at the start of the book).
@@ -273,23 +287,8 @@ impl PhotobookEditor {
     /// trim, 0 = full bleed; widest interior gap excluding the fold;
     /// `has_images` tells callers whether the spread was designed at all).
     pub fn get_spread_spacing(&self, spread_idx: u32) -> String {
-        let Some(spread) = self.doc.spreads.get(spread_idx as usize) else {
-            return serde_json::json!({ "margin_mm": 0.0, "gap_mm": 0.0, "has_images": false }).to_string();
-        };
-        let bleed = self.doc.bleed_mm;
-        let mut margin: f32 = 0.0;
-        let mut gap: f32 = 0.0;
-        for e in spread.layout.edges.values() {
-            if e.is_boundary {
-                if e.half_gap > 0.0 { margin = margin.max(e.half_gap - bleed); }
-            } else {
-                let is_fold = !spread.kind.is_single_page()
-                    && e.orientation == Orientation::Vertical && (e.offset - 0.5).abs() < EPS;
-                if !is_fold { gap = gap.max(2.0 * e.half_gap); }
-            }
-        }
-        let has_images = spread.layout.faces.values().any(|f| f.image.image_id.is_some());
-        serde_json::json!({ "margin_mm": margin.max(0.0), "gap_mm": gap, "has_images": has_images }).to_string()
+        let (margin, gap, has_images) = self.spread_spacing(spread_idx as usize);
+        serde_json::json!({ "margin_mm": margin, "gap_mm": gap, "has_images": has_images }).to_string()
     }
 }
 
@@ -355,7 +354,8 @@ pub(crate) mod test_impls {
                 match n {
                     crate::auto_layout::PlanNode::Leaf { image_id, rect, .. } =>
                         planned.push((image_id.clone(), rect.x + pi as f32 * 210.0, rect.y, rect.w, rect.h)),
-                    crate::auto_layout::PlanNode::Split { children, .. } => stack.extend(children.iter()),
+                    crate::auto_layout::PlanNode::Split { children, .. }
+                    | crate::auto_layout::PlanNode::Free { children, .. } => stack.extend(children.iter()),
                 }
             }
         }
@@ -366,6 +366,39 @@ pub(crate) mod test_impls {
             let r = frames.iter().find(|(fid, _)| *fid == face_id).unwrap().1;
             for (a, b) in [(r.x, x), (r.y, y), (r.w, w), (r.h, h)] {
                 assert!((a - b).abs() < 0.05, "{id}: frame {r:?} vs plan ({x},{y},{w},{h})");
+            }
+        }
+    }
+
+    pub fn template_pages_match_plan_geometry() {
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 3.0);
+        let mut req: serde_json::Value = serde_json::from_str(&request(10, 5, 5, 10.0, 4.0)).unwrap();
+        let third = 1.0 / 3.0;
+        req["options"]["templates"] = serde_json::json!([{ "id": "pinwheel", "cells": [
+            { "x": 0.0, "y": 0.0, "w": 2.0 * third, "h": third },
+            { "x": 2.0 * third, "y": 0.0, "w": third, "h": 2.0 * third },
+            { "x": third, "y": third, "w": third, "h": third },
+            { "x": 0.0, "y": third, "w": third, "h": 2.0 * third },
+            { "x": third, "y": 2.0 * third, "w": 2.0 * third, "h": third },
+        ]}]);
+        req["options"]["generated"] = false.into();
+        let plan_json = ed.plan_auto_layout(&req.to_string());
+        let plan: crate::auto_layout::Plan = serde_json::from_str(&plan_json).unwrap();
+        assert!(matches!(plan.pages[0].root, Some(crate::auto_layout::PlanNode::Free { .. })));
+        ed.insert_auto_layout_spreads(&plan_json, 1);
+        let spread = &ed.doc.spreads[1];
+        assert_eq!(spread.layout.faces.len(), 10);
+        let frames = resolve_frames_mm(&spread.layout, 420.0, 297.0, 3.0);
+        for (pi, p) in plan.pages.iter().enumerate() {
+            let Some(crate::auto_layout::PlanNode::Free { children, .. }) = &p.root else { panic!() };
+            for c in children {
+                let crate::auto_layout::PlanNode::Leaf { image_id, rect, .. } = c else { panic!() };
+                let face = spread.layout.faces.values().find(|f| f.image.image_id.as_ref() == Some(image_id)).unwrap();
+                let r = frames.iter().find(|(id, _)| *id == face.id).unwrap().1;
+                let x = rect.x + pi as f32 * 210.0;
+                for (a, b) in [(r.x, x), (r.y, rect.y), (r.w, rect.w), (r.h, rect.h)] {
+                    assert!((a - b).abs() < 0.05, "{image_id}: frame {r:?} vs plan {rect:?}");
+                }
             }
         }
     }
@@ -477,6 +510,7 @@ pub(crate) mod test_impls {
 mod tests {
     use super::test_impls as t;
     #[test] fn insert_auto_layout_places_all_images() { t::insert_auto_layout_places_all_images(); }
+    #[test] fn template_pages_match_plan_geometry() { t::template_pages_match_plan_geometry(); }
     #[test] fn inserted_frames_match_plan_geometry() { t::inserted_frames_match_plan_geometry(); }
     #[test] fn auto_layout_respects_page_limit() { t::auto_layout_respects_page_limit(); }
     #[test] fn auto_layout_insert_index_clamped_to_content_range() { t::auto_layout_insert_index_clamped_to_content_range(); }

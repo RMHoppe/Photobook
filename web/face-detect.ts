@@ -1,21 +1,30 @@
-// face-detect.ts — main-thread front end for face-worker.ts.
+// face-detect.ts — main-thread front end for face-worker.ts: per-photo
+// analysis for smart framing (detected faces + the salient main subject).
 //
 // Results are cached per image id for the session, so re-opening the
-// auto-layout dialog (or dropping the same photos again) never re-detects.
-// If the worker or the model cannot load, detection is disabled for the rest
-// of the session and every call resolves to `null` ("unknown").
+// auto-layout dialog (or dropping the same photos again) never re-analyses.
+// If the face model cannot load, face detection is off for the session but
+// subjects are still found; if the worker itself fails, analysis is disabled
+// and every call resolves to `null` ("unknown").
 
 import type { AutoLayoutFaceBox } from './types.js';
 import type { FaceDetectReply } from './face-worker.js';
 
-/** Longest side of the bitmap handed to the detector. Faces narrower than
+/** Longest side of the bitmap handed to the worker. Faces narrower than
  *  ~3 % of the photo (20 px here) are too small to matter for cropping. */
 const DETECT_PX = 640;
 
-const cache = new Map<string, AutoLayoutFaceBox[]>();
+export interface PhotoAnalysis {
+  faces: AutoLayoutFaceBox[];
+  /** Main subject (saliency), or null when the photo has none. */
+  subject: AutoLayoutFaceBox | null;
+}
+
+const cache = new Map<string, PhotoAnalysis>();
 const pending = new Map<number, (r: FaceDetectReply) => void>();
 let worker: Worker | null = null;
 let failed = false;
+let facesFailed = false;
 let nextReqId = 1;
 
 function getWorker(): Worker | null {
@@ -24,7 +33,7 @@ function getWorker(): Worker | null {
     try {
       worker = new Worker(new URL('./face-worker.js', import.meta.url), { type: 'module' });
     } catch (err) {
-      console.warn('face detection unavailable:', err);
+      console.warn('photo analysis unavailable:', err);
       failed = true;
       return null;
     }
@@ -46,22 +55,28 @@ function disable(): void {
   failed = true;
   worker?.terminate();
   worker = null;
-  for (const resolve of pending.values()) resolve({ reqId: 0, error: 'face detection disabled' });
+  for (const resolve of pending.values()) resolve({ reqId: 0, error: 'photo analysis disabled' });
   pending.clear();
 }
 
-/** Faces already known for `id` (undefined = not detected yet). */
-export function cachedFaces(id: string): AutoLayoutFaceBox[] | undefined {
+/** Analysis already known for `id` (undefined = not analysed yet). */
+export function cachedAnalysis(id: string): PhotoAnalysis | undefined {
   return cache.get(id);
 }
 
-export function faceDetectionAvailable(): boolean {
+/** Whether photos can be analysed at all this session. */
+export function analysisAvailable(): boolean {
   return !failed;
 }
 
-/** Detect faces in `source` (any resolution of photo `id`). Resolves to
- *  normalised boxes, or `null` when detection is unavailable. */
-export async function detectFaces(id: string, source: ImageBitmap): Promise<AutoLayoutFaceBox[] | null> {
+/** Whether faces are detected (false once the face model failed to load). */
+export function faceDetectionAvailable(): boolean {
+  return !failed && !facesFailed;
+}
+
+/** Analyse `source` (any resolution of photo `id`). Resolves to normalised
+ *  faces + subject, or `null` when analysis is unavailable. */
+export async function analyzePhoto(id: string, source: ImageBitmap): Promise<PhotoAnalysis | null> {
   const hit = cache.get(id);
   if (hit) return hit;
   const w = getWorker();
@@ -81,10 +96,15 @@ export async function detectFaces(id: string, source: ImageBitmap): Promise<Auto
     w.postMessage({ reqId, bitmap }, [bitmap]);
   });
   if ('error' in reply) {
-    // A model/WASM load failure repeats for every photo — stop trying.
-    if (!failed) { console.warn('face detection failed:', reply.error); disable(); }
+    // A WASM load failure repeats for every photo — stop trying.
+    if (!failed) { console.warn('photo analysis failed:', reply.error); disable(); }
     return null;
   }
-  cache.set(id, reply.faces);
-  return reply.faces;
+  if (reply.faces === null && !facesFailed) {
+    console.warn('face detection unavailable; framing uses the main subject only:', reply.faceError);
+    facesFailed = true;
+  }
+  const result: PhotoAnalysis = { faces: reply.faces ?? [], subject: reply.subject };
+  cache.set(id, result);
+  return result;
 }

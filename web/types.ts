@@ -296,6 +296,8 @@ export interface Overlays {
   splitPreview: SplitPreview | null;
   swapOverlay: SwapOverlay | null;
   imageDropPreview: ImageDropPreview | null;
+  /** A library layout being dragged over a page (layout browser). */
+  layoutDropPreview?: LayoutDropTarget | null;
 }
 
 export interface SplitPreview {
@@ -317,6 +319,115 @@ export interface ImageDropPreview {
   zone: DropZone;
   hasExistingImage: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Page layouts (layout browser; editor_page_layouts.rs)
+// ---------------------------------------------------------------------------
+
+/** A cell of a page layout, as fractions of the page's content box (inside
+ *  the margins). Cells tile the unit square; gaps are applied on placement. */
+export interface LayoutCell { x: number; y: number; w: number; h: number; }
+
+/** One step of drawing a tiling with the editor's tools (`TilingStep` in
+ *  tiling.rs). Frames are numbered in creation order from one full frame (0):
+ *  a cut keeps the number for its first (left / top) piece and numbers the
+ *  rest after the existing frames (a grid cut: columns first, then each
+ *  column's lower pieces); a pinwheel numbers its centre last. */
+export type TilingStep =
+  /** Cut tool on frame `cell`: `parts` equal pieces at once (multi-cut; default
+   *  2), or one cut `at` a ratio of the frame; `grid` = quadrant mode
+   *  (`parts × parts`). */
+  | { op: 'cut'; cell: number; axis: 'v' | 'h' | 'grid'; parts?: number; at?: number }
+  /** Pinwheel drag from the X-junction of frames `[tl, tr, bl, br]`: the centre
+   *  reaches `|drag|` from the junction (content-box fractions); dragging
+   *  up-right or down-left (`dx > 0 === dy < 0`) turns clockwise. */
+  | { op: 'pinwheel'; cells: [number, number, number, number]; drag: [number, number] };
+
+/** A length in a frame operation: mm, or a percentage of the page's content
+ *  box — `'12%'` of its shorter side, `'12%w'` of its width, `'12%h'` of its height. */
+export type LayoutLen = number | `${number}%` | `${number}%w` | `${number}%h`;
+
+/** A frame field as the frame panel and the Randomize dialog name it. */
+export type FrameField =
+  | `${'margin' | 'bw' | 'radius'}-${'all' | 'v' | 'h' | 'top' | 'right' | 'bottom' | 'left'}`
+  | 'rotation';
+
+/** One frame operation (`LayoutOp` in layout_ops.rs) — the editor's frame
+ *  tools as data. `cells` picks frames by index (a layout's cell order, or
+ *  the selection order); omitted = all frames. */
+export type LayoutOp =
+  /** Frame panel: `value` replaces the field, `add` offsets each side's current value. */
+  | { op: 'set'; field: FrameField; value?: LayoutLen; add?: LayoutLen; cells?: number[] }
+  /** Randomize dialog: a value in [min, max] per frame (`add`: offset instead of replace). */
+  | { op: 'randomize'; field: FrameField; min: LayoutLen; max: LayoutLen; add?: boolean; cells?: number[] }
+  /** Frame panel: border colour / position. */
+  | { op: 'border-style'; color?: string; position?: BorderPosition; cells?: number[] }
+  /** Randomize Layout tool: random inner gaps (total, mm), rotations, shuffled layers. */
+  | { op: 'randomize-layout'; gap_min: number; gap_max: number; rot_min: number; rot_max: number; cells?: number[] }
+  /** "Randomize layering" button. */
+  | { op: 'shuffle-layers'; cells?: number[] }
+  /** "Bring to front" applied to `cells` in turn — the last ends on top. */
+  | { op: 'order'; cells: number[] };
+
+/** Families of built-in layouts, the browser's "Style" filter. */
+export type LayoutStyle = 'grid' | 'editorial' | 'framed' | 'collage';
+
+/** A library page layout (built-in or saved by the user): a tiling plus an
+ *  optional recipe of frame operations run on the new frames. */
+export interface PageLayout {
+  id: string;
+  name: string;
+  cells: LayoutCell[];
+  ops?: LayoutOp[];
+  /** True for the shipped layouts (cannot be deleted). */
+  builtin?: boolean;
+  /** Family of a built-in layout (custom layouts have none). */
+  style?: LayoutStyle;
+}
+
+/** One frame of `page_layout_preview()`: inner rect in page mm, back to front. */
+export interface LayoutPreviewFrame {
+  x: number; y: number; w: number; h: number;
+  rotation_deg: number;
+  z: number;
+  border: {
+    width_top: number; width_right: number; width_bottom: number; width_left: number;
+    color: string; position: BorderPosition;
+    radius_tl: number; radius_tr: number; radius_br: number; radius_bl: number;
+  };
+}
+
+export type TilingFromStepsResult =
+  | { ok: true; cells: LayoutCell[]; pinwheel_centers: number[] }
+  | { ok: false; error: string };
+
+export type TilingToStepsResult =
+  | { ok: true; steps: TilingStep[]; order: number[] }
+  | { ok: false; error: string };
+
+export type LayoutPreviewResult =
+  | { ok: true; frames: LayoutPreviewFrame[] }
+  | { ok: false; error: string };
+
+/** A page of the current spread that takes a layout. */
+export type LayoutPageSide = 'left' | 'right' | 'page';
+
+/** Where a dragged layout would land — rects in CSS px relative to the
+ *  layout rect (`page` clipped to the trim). */
+export interface LayoutDropTarget { side: LayoutPageSide; page: Rect; cells: (Rect & { rotation_deg: number })[]; }
+
+/** page_layout_drop_preview() result. */
+export type LayoutDropPreview =
+  | ({ ok: true } & LayoutDropTarget)
+  | { ok: false; error: string };
+
+export type ApplyPageLayoutResult =
+  | { ok: true; frames: number; dropped: number }
+  | { ok: false; error: string };
+
+export type PageLayoutReadResult =
+  | { ok: true; cells: LayoutCell[]; ops: LayoutOp[] }
+  | { ok: false; error: string };
 
 // ---------------------------------------------------------------------------
 // Settings panel data
@@ -418,6 +529,8 @@ export interface AutoLayoutImage {
   /** Capture time in ms since the epoch (EXIF, else file mtime). */
   timestamp_ms: number | null;
   faces: AutoLayoutFaceBox[];
+  /** Main subject from saliency (null = none found / not analysed). */
+  subject?: AutoLayoutFaceBox | null;
 }
 
 export interface AutoLayoutOptions {
@@ -430,6 +543,12 @@ export interface AutoLayoutOptions {
   margin_mm: number;
   /** Variation seed ("Shuffle"); 0 = deterministic best layout. */
   seed: number;
+  /** Library page layouts to choose from. */
+  templates?: { id: string; cells: LayoutCell[] }[];
+  /** Also generate aspect-fitted layouts (always used where no template fits). */
+  generated?: boolean;
+  /** 0..1 — how strongly library layouts win over generated ones. */
+  library_preference?: number;
 }
 
 export interface AutoLayoutRequest {
@@ -445,7 +564,9 @@ export interface PlanRect { x: number; y: number; w: number; h: number; }
 export type PlanNode =
   | { type: 'leaf'; image_id: string; rect: PlanRect; pan_x: number; pan_y: number; face_cut: number }
   /** `axis` is the divider orientation: 'v' = children side by side. */
-  | { type: 'split'; axis: 'h' | 'v'; rect: PlanRect; children: PlanNode[] };
+  | { type: 'split'; axis: 'h' | 'v'; rect: PlanRect; children: PlanNode[] }
+  /** A library layout (`template` = its id); children are leaves tiling `rect`. */
+  | { type: 'free'; template: string; rect: PlanRect; children: PlanNode[] };
 
 export interface PlannedPage {
   event: number;

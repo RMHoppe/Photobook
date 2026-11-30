@@ -449,49 +449,28 @@ impl PhotobookEditor {
     /// Assign a random symmetric half-gap to every inner chain in the current spread.
     /// `min`/`max` are half-gap values; each chain gets one random value so both
     /// sides of the visual gap are equal.
-    #[cfg(target_arch = "wasm32")]
     pub fn randomize_inner_gaps(&mut self, min: f32, max: f32) {
         if self.selection.is_empty() { return; }
         let sel: std::collections::HashSet<FaceId> = self.selection.iter().copied().collect();
-        let layout = &self.doc.current_spread().layout;
-
-        let is_selection_inner = |eid: EdgeId| -> bool {
-            let Some(e) = layout.edges.get(&eid) else { return false };
-            if e.is_boundary || !sel.contains(&e.face_id) { return false }
-            let opp = e.facing.opposite();
-            let Some((elo, ehi)) = layout.edge_extent(eid) else { return false };
-            layout.edges.values().any(|nb| {
-                nb.id != eid
-                && nb.orientation == e.orientation
-                && (nb.offset - e.offset).abs() < crate::grid_layout::EPS
-                && nb.facing == opp
-                && sel.contains(&nb.face_id)
-                && layout.edge_extent(nb.id)
-                    .map(|(nlo, nhi)| nlo < ehi - crate::grid_layout::EPS && nhi > elo + crate::grid_layout::EPS)
-                    .unwrap_or(false)
-            })
-        };
-
-        let mut seen = std::collections::HashSet::<EdgeId>::new();
-        let candidate_ids: Vec<EdgeId> = layout.edges.keys().copied().collect();
-        let mut assignments: Vec<(Vec<EdgeId>, f32)> = Vec::new();
-        for eid in candidate_ids {
-            if seen.contains(&eid) { continue; }
-            if !is_selection_inner(eid) { seen.insert(eid); continue; }
-            let chain = layout.chain_for_edge(eid);
-            for &id in &chain { seen.insert(id); }
-            let v = (min + (max - min) * (js_sys::Math::random() as f32)).max(0.0);
-            assignments.push((chain, v));
-        }
         let layout = &mut self.doc.current_spread_mut().layout;
-        for (chain, v) in assignments {
-            for eid in chain {
-                if layout.edges.get(&eid).map(|e| sel.contains(&e.face_id)).unwrap_or(false) {
-                    layout.set_half_gap(eid, v);
-                }
-            }
-        }
+        crate::layout_ops::randomize_inner_gaps(layout, &sel, min, max, &mut crate::layout_ops::Rng::entropy());
         self.mark_structure_dirty();
+    }
+
+    /// Run frame operations (`layout_ops::LayoutOp`, a JSON array) on the
+    /// selected frames, in selection order — the box-model randomizers, the
+    /// Randomize Layout tool and layer shuffling all go through here, exactly
+    /// as page-layout presets do. Percentages refer to the page size. Returns
+    /// false (and changes nothing) if the JSON is invalid. The caller
+    /// snapshots undo first.
+    pub fn apply_frame_ops(&mut self, ops_json: &str) -> bool {
+        let Ok(ops) = serde_json::from_str::<Vec<crate::layout_ops::LayoutOp>>(ops_json) else { return false };
+        let faces: Vec<FaceId> = self.selection.clone();
+        let ctx = crate::layout_ops::OpContext { content_w: self.doc.page_size.width_mm, content_h: self.doc.page_size.height_mm };
+        let layout = &mut self.doc.current_spread_mut().layout;
+        crate::layout_ops::apply_ops(layout, &faces, &ops, &ctx, &mut crate::layout_ops::Rng::entropy());
+        self.mark_structure_dirty();
+        true
     }
 }
 

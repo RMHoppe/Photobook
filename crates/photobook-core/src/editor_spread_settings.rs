@@ -53,12 +53,10 @@ impl PhotobookEditor {
     pub fn add_page(&mut self) -> bool {
         let step = self.doc.spread_step();
         if !self.doc.can_add_spreads(step) { return false; }
-        for _ in 0..step {
-            self.doc.add_spread(); // inserts a settings-cloned spread after the current one
-        }
-        let new_idx = (self.doc.current_spread + 1).min(self.doc.last_content_idx());
-        // Navigate to the freshly inserted spread.
-        self.doc.current_spread = new_idx;
+        // Insert right after the current spread (kept inside the content
+        // range) and navigate to the first new one.
+        let at = self.doc.current_spread + 1;
+        self.doc.current_spread = self.doc.insert_blank_spreads(at, step);
         // Normalise endpaper frame counts after the structural change.
         self.adjust_endpaper_layouts();
         // Indices shifted by the mid-insert; repaint all thumbnails.

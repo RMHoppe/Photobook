@@ -7,3 +7,7 @@ Cargo.lock
 # TypeScript compilation output
 **.js
 !web/lib/marked.esm.js
+
+# macOS / generated
+.DS_Store
+layout-sheet.html

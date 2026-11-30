@@ -6,7 +6,9 @@
 // structured-clone storage, not localStorage). localStorage holds small view
 // preferences. Everything here swallows failures — persistence must never
 // break the editor (private windows, denied quota, browsers without the
-// File System Access API…).
+// File System Access API…). Custom page layouts live in localStorage too.
+
+import type { PageLayout } from './types.js';
 
 const DB_NAME = 'photobook-persist';
 const KV_STORE = 'kv';
@@ -179,18 +181,18 @@ export interface ViewPrefs {
   showSafeZone?: boolean;
   /** Last-used auto-layout dialog settings (auto-layout-dialog.ts). */
   autoLayout?: AutoLayoutPrefs;
+  /** Layout browser photo-count filter (0 = all). */
+  layoutFilter?: number;
+  /** Layout browser style filter ('all', a `LayoutStyle`, or 'custom'). */
+  layoutStyleFilter?: string;
 }
 
 export interface AutoLayoutPrefs {
   minPerPage: number;
   maxPerPage: number;
-  splitEvents: boolean;
-  /** Event clustering sensitivity, 0 (fewer) … 1 (more events). */
-  eventSensitivity: number;
   gapMm: number;
   marginMm: number;
   skipUsed: boolean;
-  keepFaces: boolean;
 }
 
 export function readPrefs(): ViewPrefs {
@@ -206,5 +208,28 @@ export function writePrefs(patch: Partial<ViewPrefs>): void {
     localStorage.setItem(PREFS_KEY, JSON.stringify({ ...readPrefs(), ...patch }));
   } catch {
     /* best effort */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Custom page layouts — localStorage (small; layout-library.ts owns the logic)
+// ---------------------------------------------------------------------------
+
+export const CUSTOM_LAYOUTS_KEY = 'photobook-layouts';
+
+export function readCustomLayouts(): PageLayout[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(CUSTOM_LAYOUTS_KEY) ?? '[]');
+    return Array.isArray(v) ? v as PageLayout[] : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeCustomLayouts(layouts: PageLayout[]): void {
+  try {
+    localStorage.setItem(CUSTOM_LAYOUTS_KEY, JSON.stringify(layouts.map(({ id, name, cells, ops }) => ({ id, name, cells, ...(ops?.length ? { ops } : {}) }))));
+  } catch (err) {
+    console.warn('could not save custom layouts:', err);
   }
 }

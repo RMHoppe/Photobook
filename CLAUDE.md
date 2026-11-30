@@ -48,7 +48,11 @@ crates/
     editor_preflight.rs         # WASM exports: pre-export checks (DPI, page count, safe zone)
     editor_text_ops.rs          # WASM exports: add/move/resize/rotate text
     editor_auto_layout.rs       # WASM exports: plan auto-layout, insert planned spreads, re-flow a spread, spread spacing
+    editor_page_layouts.rs      # WASM exports: apply/read a page layout (library template) on one page, drop preview
+    layout_ops.rs               # Frame operations (LayoutOp): the frame tools as data, run by layout recipes and the randomize tools; seeded Rng
+    tiling.rs                   # Tilings as editor steps (TilingStep): cut tool incl. multi-cut/quadrant, pinwheel drag; run_steps + decompose (cells → steps)
     face_detect.rs              # WASM export: FaceDetector (rustface/SeetaFace) → normalised face boxes
+    saliency.rs                 # WASM export: detect_subject_rgba — spectral-residual + colour-contrast saliency → subject box
     editor_tests.rs             # Integration tests
     wasm_test_runner.rs         # WASM-side test runner
   printpdf-patched/             # Patched printpdf fork (WASM-compatible)
@@ -69,6 +73,10 @@ web/
   sidebar-spread-settings.ts    # Spread margins + per-page background colours
   sidebar-divider.ts            # Divider gap editor
   sidebar-left.ts               # Image browser (File System Access API + fallback)
+  sidebar-layouts.ts            # Layout browser (left sidebar "Layouts"): filter by style + photo count, drag onto a page, save/delete/import/export
+  layout-library.ts             # Layout library: built-ins + device-local custom layouts (localStorage), thumbnails via page_layout_preview
+  layout-presets.ts             # Preset authoring API (cut/pinwheel steps + frame-op helpers) and the built-in presets (grid/editorial/framed/collage)
+  layout-thumb.ts               # SVG drawing of realised layout frames (browser thumbnails + contact sheet)
   sidebar-photo-info.ts         # Sidebar image metadata panel (name, dimensions, file size)
   sidebar-frame-image.ts        # Bottom-of-right-sidebar panel for the selected frame's image (EXIF, effective DPI, placement)
   sidebar-project-settings.ts   # Project settings modal (page size, DPI, bleed, spine)
@@ -85,8 +93,8 @@ web/
   pod/order-dialog.ts           # Order Book dialog: quote, progress, checkout handoff, history
   export-worker.ts              # PDF generation in a separate worker thread
   decode-worker.ts              # Image decoding off the main thread
-  face-worker.ts                # Face detection worker (own WASM instance; lazily fetches web/models/)
-  face-detect.ts                # Main-thread face detection front end + per-image session cache
+  face-worker.ts                # Photo analysis worker: saliency subject box + faces (own WASM instance; lazily fetches web/models/)
+  face-detect.ts                # Main-thread photo analysis front end (faces + subject) + per-image session cache
   project-io.ts                 # Save/load project JSON (images stored as path refs)
   persist.ts                    # IndexedDB autosave + recent folder handles; localStorage view prefs
   undo.ts                       # UndoManager — JSON snapshots via Rust serialisation
@@ -106,6 +114,9 @@ web/
   pkg/                          # Generated WASM bindings (do not edit)
   test-pkg/                     # WASM build with the wasm-test feature, for the in-browser test runner (do not edit)
   docs/                         # In-app user documentation (Markdown, served by DocsPanel)
+
+tools/
+  layout-sheet.mjs              # Contact sheet of the built-in layout presets (node; needs web/pkg + npx tsc)
 ```
 
 ## Key Architecture Decisions
@@ -132,7 +143,9 @@ web/
 
 **Project persistence** — layout, text, and styling are serialised to JSON; images are stored as file-path references only (no base64). Missing images are flagged on load and can be re-linked via the folder picker in `image-loader-modal.ts`. Undo/redo uses JSON snapshots managed inside the Rust `PhotobookEditor`.
 
-**Auto-layout** (`auto_layout.rs`, pure; `editor_auto_layout.rs` applies it) — photos dropped in the footer are sorted by capture time, clustered into events by adaptive gap detection (PhotoTOC-style: a pause splits when it stands out from the neighbouring gaps' log-mean; sensitivity slider), partitioned into pages by a banded DP, and laid out per page as the best-scoring slicing tree (cells sized from photo aspect ratios; face boxes penalise cut-off faces and steer the pan). Plans are in page-trim mm; `build_spread_layout` turns them into grid splits + `half_gap`s. Insert adds spreads at a gap; re-flow replaces one spread's frames (keeps id/backgrounds/text) and overflows into new spreads after it — both one undo step, page-limit checked (`replace_spreads` credits the re-flowed spread). Faces come from `face-worker.ts` (rustface, model fetched lazily, session cache in `face-detect.ts`).
+**Auto-layout** (`auto_layout.rs`, pure; `editor_auto_layout.rs` applies it) — photos dropped in the footer are sorted by capture time, clustered into events by adaptive gap detection (PhotoTOC-style: a pause splits when it stands out from the neighbouring gaps' log-mean; fixed sensitivity `EVENT_SENSITIVITY` in the dialog, tuned with the ignored `eval_event_clustering` synthetic-year test), grouped into sections at *hard* breaks only (≥3 h between two events that each fill more than a page; other event boundaries are soft — a page may cross them at `MIX_PENALTY`, so snapshots don't leave sparse pages), partitioned into pages by a banded DP, and laid out per page as the best-scoring candidate: generated slicing trees (cells sized from photo aspect ratios) compete with library page templates (`PageTemplate`, tried under photo↔cell permutations; emitted as `PlanNode::Free`). Face boxes and the saliency subject box penalise cut-off content and steer the pan (faces outweigh the subject). The library-preference bias only picks *within* a page — `PageSolution.cost` stays unbiased so the partition DP's page count is unaffected. Plans are in page-trim mm; `build_spread_layout` turns them into grid splits + `half_gap`s. Insert adds spreads at a gap; re-flow replaces one spread's frames (keeps id/backgrounds/text) and overflows into new spreads after it — both one undo step, page-limit checked (`replace_spreads` credits the re-flowed spread). Faces and subject boxes come from `face-worker.ts` (rustface, model fetched lazily; saliency in `saliency.rs` works even if the face model fails; session cache in `face-detect.ts`).
+
+**Page layouts** (`editor_page_layouts.rs`, `layout-library.ts`) — a layout is a list of cells in page *content-box fractions* (`template_cell_rect`: equal fractions → equal cells after gaps); this one format serves the browser, drag-to-page and auto-layout templates, and is what is stored. *Steps* (`TilingStep`, `tiling.rs`: cut-tool cuts — `parts` equal pieces = multi-cut, `grid` = quadrant mode, or one `at` ratio — and pinwheel drags, frames numbered in creation order) are only an authoring/scripting API: presets are written with them and turned into cells once (`builtinLayouts()`), requests may pass `steps` instead of `cells`, and `tiling_to_steps` / `tiling_from_steps` convert (`run_steps` turns steps into cells, `decompose` reads any cut/pinwheel-drawable tiling back as steps). On placement, pinwheel centres are found in the cells (`tiling::pinwheel_centers`) and registered on the spread, so deleting one dissolves it like a drawn pinwheel. Saved and imported custom layouts store steps too, and placement sends steps when present. `PageRegion` maps a page of a spread (left/right/whole) to layout space; applying replaces that page's faces via `GridLayout::replace_faces` (splitting fold-straddling frames first) and moves photos across in reading order. A layout may carry a *recipe* — `LayoutOp`s (`layout_ops.rs`) run on the new frames: the editor's frame tools as data (frame-panel fields `margin-*`/`bw-*`/`radius-*`/`rotation` set or offset, border colour/position, the Randomize dialog, Randomize Layout, layer shuffle, z-order), with lengths in mm or % of the content box. So every layout is plain CEG state (half-gaps, box model, z) — no layout-only fields — and the editor's tools call the same executor (`apply_frame_ops`). Random ops draw from a seeded `Rng` (per drag), so the drop preview matches the drop. `spread_spacing` recovers gap/margin as the *mode* of the page's margins/gaps (styled frames are outliers); save-as-layout reads a page back as steps + recipe (`page_recipe`: deltas from the plain tiling). Built-ins are authored in `layout-presets.ts` (styles grid / editorial / framed / collage — collage = bordered prints + Randomize Layout); review them with `node tools/layout-sheet.mjs` (HTML contact sheet realised by the WASM `page_layout_preview`, several seeds each). Auto-layout only uses plain tilings (`isPlainLayout`: no ops). Custom layouts live in localStorage (`photobook-layouts`), never in the project file.
 
 **Session persistence** (`persist.ts`) — best-effort, never blocking: the document JSON is autosaved to IndexedDB (debounced 2 s off `redraw()`, skipped while unchanged; baselined at boot so an untouched session never clobbers the stored one) and offered for restore on next visit. Recently opened image-folder `FileSystemDirectoryHandle`s are stored in IndexedDB (handles only survive in structured-clone storage) for one-click re-linking — restore re-attaches the last folder and feeds it to the image-loader modal's recursive scan. View toggles (bleed/safe zone) persist in localStorage. POD order records (`PodOrderRecord`) are device-local IndexedDB too — orders belong to a person/device, never to the project file.
 

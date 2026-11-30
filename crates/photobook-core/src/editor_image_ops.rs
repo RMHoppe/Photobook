@@ -78,46 +78,8 @@ impl PhotobookEditor {
     }
 
     pub fn set_face_box_model_field(&mut self, face_id: u32, field: &str, value: f32) {
-        // Margin fields write to edges; collect edge IDs first (immutable borrow).
-        let layout = &self.doc.current_spread().layout;
-        let edge_ids = layout.faces.get(&face_id).map(|f| {
-            (f.top_edge_id, f.right_edge_id, f.bottom_edge_id, f.left_edge_id)
-        });
-        let Some((top_e, right_e, bot_e, left_e)) = edge_ids else { return };
-
-        let layout = &mut self.doc.current_spread_mut().layout;
-        match field {
-            "margin-all"    => { layout.set_half_gap(top_e, value); layout.set_half_gap(right_e, value); layout.set_half_gap(bot_e, value); layout.set_half_gap(left_e, value); }
-            "margin-v"      => { layout.set_half_gap(top_e, value); layout.set_half_gap(bot_e, value); }
-            "margin-h"      => { layout.set_half_gap(right_e, value); layout.set_half_gap(left_e, value); }
-            "margin-top"    => { layout.set_half_gap(top_e, value); }
-            "margin-right"  => { layout.set_half_gap(right_e, value); }
-            "margin-bottom" => { layout.set_half_gap(bot_e, value); }
-            "margin-left"   => { layout.set_half_gap(left_e, value); }
-            _ => {
-                // Non-margin fields write to the face's box_model.
-                let Some(face) = layout.faces.get_mut(&face_id) else { return };
-                let b = &mut face.box_model.border;
-                let v = value.max(0.0);
-                match field {
-                    "bw-all"        => { b.width_top = v; b.width_right = v; b.width_bottom = v; b.width_left = v; }
-                    "bw-v"          => { b.width_top = v; b.width_bottom = v; }
-                    "bw-h"          => { b.width_right = v; b.width_left = v; }
-                    "bw-top"        => { b.width_top = v; }
-                    "bw-right"      => { b.width_right = v; }
-                    "bw-bottom"     => { b.width_bottom = v; }
-                    "bw-left"       => { b.width_left = v; }
-                    "radius-all"    => { b.radius_tl = v; b.radius_tr = v; b.radius_br = v; b.radius_bl = v; }
-                    "radius-v"      => { b.radius_tl = v; b.radius_br = v; }
-                    "radius-h"      => { b.radius_tr = v; b.radius_bl = v; }
-                    "radius-top"    => { b.radius_tl = v; }
-                    "radius-right"  => { b.radius_tr = v; }
-                    "radius-bottom" => { b.radius_br = v; }
-                    "radius-left"   => { b.radius_bl = v; }
-                    _ => {}
-                }
-            }
-        }
+        // Margins write the face's edge half-gaps; bw-*/radius-* its border.
+        crate::layout_ops::set_face_field(&mut self.doc.current_spread_mut().layout, face_id, field, value);
         self.mark_structure_dirty();
     }
 

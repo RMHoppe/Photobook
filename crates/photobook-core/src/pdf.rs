@@ -1176,42 +1176,44 @@ fn draw_border_rect(
         return;
     }
 
-    // Per-side: draw 4 separate line segments.
+    // Unequal sides: fill the ring between the border's outer and inner
+    // rectangles (even-odd), so the corners are covered too.
     use printpdf::lopdf::content::Operation;
     use printpdf::lopdf::Object::Real;
+    let ((ox, oy, ow, oh), (ix, iy, iw, ih)) = border_ring(frame, border);
     let ph = page_h_mm + bleed;
-
-    let draw_line = |lw: f32, x1: f32, y1: f32, x2: f32, y2: f32| {
-        if lw <= 0.0 { return; }
-        layer.set_outline_thickness(lw * 72.0 / 25.4);
-        let (px1, py1) = (mm_to_pt(x1 + bleed), mm_to_pt(ph - y1));
-        let (px2, py2) = (mm_to_pt(x2 + bleed), mm_to_pt(ph - y2));
-        layer.add_operation(Operation::new("m", vec![Real(px1), Real(py1)]));
-        layer.add_operation(Operation::new("l", vec![Real(px2), Real(py2)]));
-        layer.add_operation(Operation::new("S", vec![]));
+    let rect = |x: f32, y: f32, w: f32, h: f32| {
+        layer.add_operation(Operation::new("re", vec![
+            Real(mm_to_pt(x + bleed)), Real(mm_to_pt(ph - y - h)), Real(mm_to_pt(w)), Real(mm_to_pt(h)),
+        ]));
     };
+    layer.add_operation(Operation::new("q", vec![]));
+    layer.set_fill_color(Color::Rgb(Rgb::new(cr, cg, cb, None)));
+    rect(ox, oy, ow, oh);
+    if iw > 0.0 && ih > 0.0 { rect(ix, iy, iw, ih); }
+    layer.add_operation(Operation::new("f*", vec![]));
+    layer.add_operation(Operation::new("Q", vec![]));
+}
 
-    let (fx, fy, fw, fh) = (frame.x, frame.y, frame.w, frame.h);
-    match border.position {
-        BorderPosition::Inner => {
-            draw_line(wt, fx,        fy + wt/2.0, fx + fw,        fy + wt/2.0);
-            draw_line(wr, fx + fw - wr/2.0, fy, fx + fw - wr/2.0, fy + fh);
-            draw_line(wb, fx,        fy + fh - wb/2.0, fx + fw,   fy + fh - wb/2.0);
-            draw_line(wl, fx + wl/2.0, fy, fx + wl/2.0,           fy + fh);
-        }
-        BorderPosition::Outer => {
-            draw_line(wt, fx,        fy - wt/2.0, fx + fw,        fy - wt/2.0);
-            draw_line(wr, fx + fw + wr/2.0, fy, fx + fw + wr/2.0, fy + fh);
-            draw_line(wb, fx,        fy + fh + wb/2.0, fx + fw,   fy + fh + wb/2.0);
-            draw_line(wl, fx - wl/2.0, fy, fx - wl/2.0,           fy + fh);
-        }
-        BorderPosition::Centered => {
-            draw_line(wt, fx,      fy,      fx + fw, fy);
-            draw_line(wr, fx + fw, fy,      fx + fw, fy + fh);
-            draw_line(wb, fx,      fy + fh, fx + fw, fy + fh);
-            draw_line(wl, fx,      fy,      fx,      fy + fh);
-        }
-    }
+/// Outer and inner rectangles `(x, y, w, h)` (top-left coords, mm) of a
+/// border with per-side widths: the border fills the ring between them.
+fn border_ring(frame: &Rect, border: &Border) -> ((f32, f32, f32, f32), (f32, f32, f32, f32)) {
+    let (wt, wr, wb, wl) = border.side_widths();
+    // How far the ring reaches outside / inside the frame edge, per side.
+    let (out, inn) = match border.position {
+        BorderPosition::Outer => (1.0, 0.0),
+        BorderPosition::Inner => (0.0, 1.0),
+        BorderPosition::Centered => (0.5, 0.5),
+    };
+    let outer = (
+        frame.x - wl * out, frame.y - wt * out,
+        frame.w + (wl + wr) * out, frame.h + (wt + wb) * out,
+    );
+    let inner = (
+        frame.x + wl * inn, frame.y + wt * inn,
+        (frame.w - (wl + wr) * inn).max(0.0), (frame.h - (wt + wb) * inn).max(0.0),
+    );
+    (outer, inner)
 }
 
 // ---------------------------------------------------------------------------

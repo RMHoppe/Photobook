@@ -28,6 +28,26 @@ export class PhotobookEditor {
      * Returns the new element's unique ID.
      */
     add_text_element(x_mm: number, y_mm: number): number;
+    /**
+     * Run frame operations (`layout_ops::LayoutOp`, a JSON array) on the
+     * selected frames, in selection order — the box-model randomizers, the
+     * Randomize Layout tool and layer shuffling all go through here, exactly
+     * as page-layout presets do. Percentages refer to the page size. Returns
+     * false (and changes nothing) if the JSON is invalid. The caller
+     * snapshots undo first.
+     */
+    apply_frame_ops(ops_json: string): boolean;
+    /**
+     * Replace the frames of page `side` ("left" | "right" | "page") of the
+     * current spread with a layout (`{cells, ops?, gap_mm, margin_mm, seed?}`).
+     * The page's photos move into the new cells in reading order; any that
+     * do not fit are removed from the page. A frame spanning the fold is cut
+     * at the fold first. A layout without a recipe keeps the page's frame
+     * styling if all its frames share one (upright); a recipe starts from
+     * plain frames. Returns `{ok:true, frames, dropped}` or `{ok:false,
+     * error}`. The caller snapshots undo first.
+     */
+    apply_page_layout(side: string, request_json: string): string;
     assign_image(node_id: number, image_id: string): void;
     /**
      * Begin a drag of a divider chain.
@@ -164,12 +184,25 @@ export class PhotobookEditor {
      */
     get_inner_edge_offsets(): string;
     /**
+     * The pages of the current spread that take a layout: `["left","right"]`,
+     * `["page"]` (single-page and endpaper spreads) or `[]` (wraparound cover).
+     */
+    get_layout_pages(): string;
+    /**
      * Empty means compatible; otherwise the returned text is suitable for a
      * toast. Kept separate from paste so failed actions do not add no-op undo
      * snapshots in the TypeScript undo manager.
      */
     get_layout_paste_error(clipboard: string): string;
     get_low_dpi_frames(canvas_w: number, canvas_h: number): string;
+    /**
+     * Page `side` of the current spread as a layout, for saving to the
+     * library: `{ok:true, cells, ops}` — the tiling (content-box fractions
+     * measured with the spread's own margin and gap, in reading order) and a
+     * recipe that restores each frame's extra margins, rotation, border and
+     * stacking — or `{ok:false, error}`.
+     */
+    get_page_layout(side: string): string;
     get_page_size_mm(): string;
     /**
      * Return the pinwheel centre face IDs as a JSON array.
@@ -276,6 +309,16 @@ export class PhotobookEditor {
      */
     navigate(direction: string): void;
     constructor(page_width_mm: number, page_height_mm: number, bleed_mm: number);
+    /**
+     * Where a layout dragged over the canvas at `rel_x` (CSS px from the
+     * layout rect's left) would land, for the drop preview. The request is
+     * `{cells, ops?, gap_mm, margin_mm, seed?}`; the recipe is run on a copy
+     * of the spread, so the preview shows exactly what the drop will do.
+     * Returns `{ok:true, side, page, cells}` — cells as CSS px rects
+     * relative to the layout rect plus `rotation_deg`, `page` clipped to
+     * the trim — or `{ok:false, error}`.
+     */
+    page_layout_drop_preview(rel_x: number, canvas_w: number, canvas_h: number, request_json: string): string;
     /**
      * Replace the selected rectangular region while preserving its outline.
      * The caller must create the undo snapshot immediately before this call.
@@ -528,7 +571,36 @@ export class PhotobookEditor {
 
 export function compute_image_cover(frame_w: number, frame_h: number, img_w: number, img_h: number, pan_x: number, pan_y: number, user_scale: number, rotation_deg: number): string;
 
+/**
+ * Find the main subject in an RGBA buffer (as returned by `getImageData`).
+ * Returns JSON `{x,y,w,h}` normalised to the image, or `null` when the photo
+ * has no distinct subject (flat or too small).
+ */
+export function detect_subject_rgba(rgba: Uint8Array, width: number, height: number): string;
+
 export function init_panic_hook(): void;
+
+/**
+ * A layout realised on a standalone page, for library thumbnails and for
+ * authoring presets: `{cells, ops?, gap_mm, margin_mm, seed?, page_w_mm,
+ * page_h_mm}` → `{ok:true, frames}` with each frame's inner rect in page mm
+ * (from the trim's top-left), rotation, z and border, back to front; or
+ * `{ok:false, error}`. Runs exactly the code a drop runs.
+ */
+export function page_layout_preview(request_json: string): string;
+
+/**
+ * A tiling's cells from cut / pinwheel steps: `[steps]` → `{ok:true,
+ * cells, pinwheel_centers}` (cells in creation order) or `{ok:false, error}`.
+ */
+export function tiling_from_steps(steps_json: string): string;
+
+/**
+ * The cut / pinwheel steps that draw a tiling: `[cells]` → `{ok:true,
+ * steps, order}` (`order[k]` = the input cell that step-built frame `k`
+ * is) or `{ok:false, error}` when it can't be drawn with cuts and pinwheels.
+ */
+export function tiling_to_steps(cells_json: string): string;
 
 export function wasm_test_list(): string;
 
@@ -541,11 +613,15 @@ export interface InitOutput {
     readonly __wbg_facedetector_free: (a: number, b: number) => void;
     readonly __wbg_photobookeditor_free: (a: number, b: number) => void;
     readonly compute_image_cover: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly detect_subject_rgba: (a: number, b: number, c: number, d: number) => [number, number];
     readonly facedetector_detect_rgba: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly facedetector_new: (a: number, b: number) => [number, number, number];
     readonly init_panic_hook: () => void;
+    readonly page_layout_preview: (a: number, b: number) => [number, number];
     readonly photobookeditor_add_page: (a: number) => number;
     readonly photobookeditor_add_text_element: (a: number, b: number, c: number) => number;
+    readonly photobookeditor_apply_frame_ops: (a: number, b: number, c: number) => number;
+    readonly photobookeditor_apply_page_layout: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly photobookeditor_assign_image: (a: number, b: number, c: number, d: number) => void;
     readonly photobookeditor_begin_divider_drag: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly photobookeditor_begin_pinwheel_spawn: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
@@ -586,8 +662,10 @@ export interface InitOutput {
     readonly photobookeditor_get_frame_image_info: (a: number, b: number, c: number, d: number) => [number, number];
     readonly photobookeditor_get_frame_transform: (a: number, b: number) => [number, number];
     readonly photobookeditor_get_inner_edge_offsets: (a: number) => [number, number];
+    readonly photobookeditor_get_layout_pages: (a: number) => [number, number];
     readonly photobookeditor_get_layout_paste_error: (a: number, b: number, c: number) => [number, number];
     readonly photobookeditor_get_low_dpi_frames: (a: number, b: number, c: number) => [number, number];
+    readonly photobookeditor_get_page_layout: (a: number, b: number, c: number) => [number, number];
     readonly photobookeditor_get_page_size_mm: (a: number) => [number, number];
     readonly photobookeditor_get_pinwheel_centers: (a: number) => [number, number];
     readonly photobookeditor_get_preflight_report: (a: number, b: number, c: number) => [number, number];
@@ -629,6 +707,7 @@ export interface InitOutput {
     readonly photobookeditor_move_text_element: (a: number, b: number, c: number, d: number) => void;
     readonly photobookeditor_navigate: (a: number, b: number, c: number) => void;
     readonly photobookeditor_new: (a: number, b: number, c: number) => number;
+    readonly photobookeditor_page_layout_drop_preview: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly photobookeditor_paste_layout: (a: number, b: number, c: number) => number;
     readonly photobookeditor_pdf_export_begin: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly photobookeditor_pdf_export_begin_target: (a: number, b: number, c: number) => number;
@@ -698,6 +777,8 @@ export interface InitOutput {
     readonly photobookeditor_update_divider_drag: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly photobookeditor_update_pinwheel_spawn: (a: number, b: number, c: number) => void;
     readonly photobookeditor_update_text_element: (a: number, b: number, c: number) => void;
+    readonly tiling_from_steps: (a: number, b: number) => [number, number];
+    readonly tiling_to_steps: (a: number, b: number) => [number, number];
     readonly wasm_test_list: () => [number, number];
     readonly wasm_test_run: (a: number, b: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

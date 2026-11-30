@@ -5,7 +5,7 @@
 // Callers import from here instead of calling editor.get_xxx() + JSON.parse() directly,
 // so a Rust field rename produces a TypeScript compile error rather than a silent undefined.
 
-import { PhotobookEditor, compute_image_cover } from './pkg/photobook_core.js';
+import { PhotobookEditor, compute_image_cover, page_layout_preview, tiling_from_steps, tiling_to_steps } from './pkg/photobook_core.js';
 import type {
   SpreadInfo, SpreadSummary, PageSize, ExportSettings,
   PreflightRules, PreflightIssue,
@@ -18,6 +18,7 @@ import type {
   BoundaryGap,
   LayoutCopyResult,
   AutoLayoutRequest, AutoLayoutPlan, AutoLayoutInsertResult, SpreadSpacing, SpreadImage, PlanNode,
+  LayoutCell, LayoutDropPreview, LayoutPageSide, ApplyPageLayoutResult, PageLayoutReadResult, LayoutOp, LayoutPreviewResult, TilingStep, TilingFromStepsResult, TilingToStepsResult,
 } from './types.js';
 
 // ---------------------------------------------------------------------------
@@ -298,4 +299,57 @@ export function computeImageCover(
   return JSON.parse(
     compute_image_cover(frameW, frameH, imgW, imgH, panX, panY, userScale, rotationDeg),
   ) as ImageCoverResult | null;
+}
+
+// ---------------------------------------------------------------------------
+// Page layouts (editor_page_layouts.rs)
+// ---------------------------------------------------------------------------
+
+/** A layout to place: tiling, optional recipe, spacing and the recipe's seed. */
+/** A layout to place: its tiling as `cells` (pinwheel centres in it are
+ *  found and behave like drawn ones) — or, for scripted edits, as `steps` —
+ *  plus an optional recipe. */
+export interface PageLayoutRequest { cells?: LayoutCell[]; steps?: TilingStep[]; ops?: LayoutOp[]; gap_mm: number; margin_mm: number; seed?: number; }
+
+/** Pages of the current spread that take a layout ([] on the wraparound cover). */
+export function getLayoutPages(editor: PhotobookEditor): LayoutPageSide[] {
+  return JSON.parse(editor.get_layout_pages()) as LayoutPageSide[];
+}
+
+/** Where a layout dragged to `relX` (CSS px into the layout rect) would land. */
+export function pageLayoutDropPreview(
+  editor: PhotobookEditor, relX: number, canvasW: number, canvasH: number, req: PageLayoutRequest,
+): LayoutDropPreview {
+  return JSON.parse(editor.page_layout_drop_preview(relX, canvasW, canvasH, JSON.stringify(req))) as LayoutDropPreview;
+}
+
+/** Replace page `side` of the current spread with a layout (caller snapshots undo). */
+export function applyPageLayout(editor: PhotobookEditor, side: LayoutPageSide, req: PageLayoutRequest): ApplyPageLayoutResult {
+  return JSON.parse(editor.apply_page_layout(side, JSON.stringify(req))) as ApplyPageLayoutResult;
+}
+
+/** A layout realised on a standalone page (thumbnails, preset authoring) —
+ *  the same code a drop runs. */
+export function pageLayoutPreview(req: PageLayoutRequest & { page_w_mm: number; page_h_mm: number }): LayoutPreviewResult {
+  return JSON.parse(page_layout_preview(JSON.stringify(req))) as LayoutPreviewResult;
+}
+
+/** A tiling's cells (creation order) from cut / pinwheel steps. */
+export function tilingFromSteps(steps: TilingStep[]): TilingFromStepsResult {
+  return JSON.parse(tiling_from_steps(JSON.stringify(steps))) as TilingFromStepsResult;
+}
+
+/** The cut / pinwheel steps that draw a tiling, if it can be drawn that way. */
+export function tilingToSteps(cells: LayoutCell[]): TilingToStepsResult {
+  return JSON.parse(tiling_to_steps(JSON.stringify(cells))) as TilingToStepsResult;
+}
+
+/** Run frame operations on the selected frames (the randomize / layering tools). */
+export function applyFrameOps(editor: PhotobookEditor, ops: LayoutOp[]): boolean {
+  return editor.apply_frame_ops(JSON.stringify(ops));
+}
+
+/** Read page `side` of the current spread back as a layout (cells + recipe). */
+export function getPageLayout(editor: PhotobookEditor, side: LayoutPageSide): PageLayoutReadResult {
+  return JSON.parse(editor.get_page_layout(side)) as PageLayoutReadResult;
 }

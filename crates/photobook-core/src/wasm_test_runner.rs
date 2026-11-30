@@ -44,6 +44,7 @@ const TEST_NAMES: &[&str] = &[
     "cover_pages_mode_merges_back_into_wraparound",
     "cover_pages_mode_moves_cover_text_to_pages",
     "cover_pages_back_cover_stays_last_when_adding_spreads",
+    "add_page_inserts_after_current_spread",
     "cover_pages_endpapers_use_content_spreads",
     "cover_pages_export_jobs_front_first_back_last",
     "cover_pages_normalized_on_load",
@@ -60,6 +61,7 @@ const TEST_NAMES: &[&str] = &[
     "cells_tile_content_area_without_overlap",
     "cells_follow_photo_aspect",
     "event_gap_starts_new_page",
+    "event_sections_split_only_at_hard_breaks",
     "clustering_is_relative_to_local_pace",
     "clustering_sensitivity_and_floor",
     "missing_timestamps_sort_last_by_id",
@@ -69,6 +71,10 @@ const TEST_NAMES: &[&str] = &[
     "layout_adapts_to_keep_group_shot_faces",
     "seed_varies_but_is_deterministic",
     "full_bleed_content_extends_into_bleed",
+    "subject_steers_pan_without_faces",
+    "template_cells_keep_equal_fractions_equal",
+    "library_templates_compete_and_validate",
+    "template_matches_photos_to_cell_shapes",
     // editor_auto_layout tests
     "insert_auto_layout_places_all_images",
     "inserted_frames_match_plan_geometry",
@@ -77,6 +83,17 @@ const TEST_NAMES: &[&str] = &[
     "spread_spacing_roundtrips_through_insert",
     "reflow_keeps_spread_style_and_overflows",
     "reflow_page_limit_credits_replaced_spread",
+    "template_pages_match_plan_geometry",
+    // editor_page_layouts tests
+    "page_layout_tiles_page_and_keeps_photos",
+    "page_layout_round_trips_through_save",
+    "page_layout_extra_photos_dropped_and_fold_split",
+    "page_layout_recipe_writes_plain_grid_state",
+    "page_layout_recipe_round_trips_through_save",
+    "page_layout_randomize_recipe_matches_preview",
+    "page_layout_preview_realises_recipe",
+    "page_layout_steps_build_pinwheel",
+    "page_layout_rejected_on_wraparound_cover",
 ];
 
 #[wasm_bindgen]
@@ -95,6 +112,7 @@ pub fn wasm_test_run(name: &str) {
     use crate::grid_layout::test_impls as glt;
     use crate::auto_layout::test_impls as alt;
     use crate::editor_auto_layout::test_impls as ealt;
+    use crate::editor_page_layouts::test_impls as eplt;
 
     match name {
         "split_h_produces_two_frames"                       => et::split_h_produces_two_frames(),
@@ -134,6 +152,7 @@ pub fn wasm_test_run(name: &str) {
         "cover_pages_mode_merges_back_into_wraparound"      => et::cover_pages_mode_merges_back_into_wraparound(),
         "cover_pages_mode_moves_cover_text_to_pages"        => et::cover_pages_mode_moves_cover_text_to_pages(),
         "cover_pages_back_cover_stays_last_when_adding_spreads" => et::cover_pages_back_cover_stays_last_when_adding_spreads(),
+        "add_page_inserts_after_current_spread" => et::add_page_inserts_after_current_spread(),
         "cover_pages_endpapers_use_content_spreads"         => et::cover_pages_endpapers_use_content_spreads(),
         "cover_pages_export_jobs_front_first_back_last"     => et::cover_pages_export_jobs_front_first_back_last(),
         "cover_pages_normalized_on_load"                    => et::cover_pages_normalized_on_load(),
@@ -147,6 +166,7 @@ pub fn wasm_test_run(name: &str) {
         "cells_tile_content_area_without_overlap"            => alt::cells_tile_content_area_without_overlap(),
         "cells_follow_photo_aspect"                          => alt::cells_follow_photo_aspect(),
         "event_gap_starts_new_page"                          => alt::event_gap_starts_new_page(),
+        "event_sections_split_only_at_hard_breaks"           => alt::event_sections_split_only_at_hard_breaks(),
         "clustering_is_relative_to_local_pace"               => alt::clustering_is_relative_to_local_pace(),
         "clustering_sensitivity_and_floor"                   => alt::clustering_sensitivity_and_floor(),
         "missing_timestamps_sort_last_by_id"                 => alt::missing_timestamps_sort_last_by_id(),
@@ -156,6 +176,10 @@ pub fn wasm_test_run(name: &str) {
         "layout_adapts_to_keep_group_shot_faces"             => alt::layout_adapts_to_keep_group_shot_faces(),
         "seed_varies_but_is_deterministic"                   => alt::seed_varies_but_is_deterministic(),
         "full_bleed_content_extends_into_bleed"              => alt::full_bleed_content_extends_into_bleed(),
+        "subject_steers_pan_without_faces"                   => alt::subject_steers_pan_without_faces(),
+        "template_cells_keep_equal_fractions_equal"          => alt::template_cells_keep_equal_fractions_equal(),
+        "library_templates_compete_and_validate"             => alt::library_templates_compete_and_validate(),
+        "template_matches_photos_to_cell_shapes"             => alt::template_matches_photos_to_cell_shapes(),
         "insert_auto_layout_places_all_images"               => ealt::insert_auto_layout_places_all_images(),
         "inserted_frames_match_plan_geometry"                => ealt::inserted_frames_match_plan_geometry(),
         "auto_layout_respects_page_limit"                    => ealt::auto_layout_respects_page_limit(),
@@ -163,6 +187,16 @@ pub fn wasm_test_run(name: &str) {
         "spread_spacing_roundtrips_through_insert"           => ealt::spread_spacing_roundtrips_through_insert(),
         "reflow_keeps_spread_style_and_overflows"            => ealt::reflow_keeps_spread_style_and_overflows(),
         "reflow_page_limit_credits_replaced_spread"          => ealt::reflow_page_limit_credits_replaced_spread(),
+        "template_pages_match_plan_geometry"                 => ealt::template_pages_match_plan_geometry(),
+        "page_layout_tiles_page_and_keeps_photos"            => eplt::page_layout_tiles_page_and_keeps_photos(),
+        "page_layout_round_trips_through_save"               => eplt::page_layout_round_trips_through_save(),
+        "page_layout_extra_photos_dropped_and_fold_split"    => eplt::page_layout_extra_photos_dropped_and_fold_split(),
+        "page_layout_recipe_writes_plain_grid_state"         => eplt::page_layout_recipe_writes_plain_grid_state(),
+        "page_layout_recipe_round_trips_through_save"        => eplt::page_layout_recipe_round_trips_through_save(),
+        "page_layout_randomize_recipe_matches_preview"       => eplt::page_layout_randomize_recipe_matches_preview(),
+        "page_layout_preview_realises_recipe"                => eplt::page_layout_preview_realises_recipe(),
+        "page_layout_steps_build_pinwheel"                   => eplt::page_layout_steps_build_pinwheel(),
+        "page_layout_rejected_on_wraparound_cover"           => eplt::page_layout_rejected_on_wraparound_cover(),
         _ => panic!("unknown test: {name}"),
     }
 }

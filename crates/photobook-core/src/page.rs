@@ -253,6 +253,39 @@ impl PhotobookDocument {
         self.spreads.insert(pos, Spread::new(id, SpreadKind::Content));
     }
 
+    /// Indices where new content spreads may be inserted (inclusive): after
+    /// the cover, before the back cover, and inside the endpaper spreads
+    /// when endpapers are on.
+    pub fn content_insert_range(&self) -> (usize, usize) {
+        let first = self.spreads.iter().position(|s| s.kind == SpreadKind::Content)
+            .unwrap_or(self.spreads.len());
+        let last = self.last_content_idx();
+        let (lo, hi) = if self.endpapers { (first + 1, last) } else { (first, last + 1) };
+        (lo, hi.max(lo))
+    }
+
+    /// Insert `count` blank content spreads at `at` (clamped to
+    /// `content_insert_range`), with the page backgrounds of the nearest
+    /// content spread before it (after it, at the start of the book).
+    /// Returns the index of the first new spread.
+    pub fn insert_blank_spreads(&mut self, at: usize, count: usize) -> usize {
+        let (lo, hi) = self.content_insert_range();
+        let at = at.clamp(lo, hi);
+        let bg = self.spreads[..at].iter().rev()
+            .chain(self.spreads[at..].iter())
+            .find(|s| s.kind == SpreadKind::Content)
+            .map(|s| (s.left_bg.clone(), s.right_bg.clone()));
+        for i in 0..count {
+            let mut spread = Spread::new(self.alloc_spread_id(), SpreadKind::Content);
+            if let Some((l, r)) = &bg {
+                spread.left_bg = l.clone();
+                spread.right_bg = r.clone();
+            }
+            self.spreads.insert(at + i, spread);
+        }
+        at
+    }
+
     /// How many content spreads each add/remove must step by to keep the
     /// interior page count on the spec's multiple (1 when unconstrained —
     /// a spread is always 2 pages, so "multiple of 2" needs no stepping).

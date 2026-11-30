@@ -156,6 +156,21 @@ pub(crate) struct SelectionBounds {
     pub bottom: f32,
 }
 
+/// A frame to insert with `GridLayout::replace_faces`, in normalised spread
+/// coordinates. Edges at 0/1 become boundary edges.
+#[derive(Clone, Debug)]
+pub(crate) struct NewFrame {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    /// top, right, bottom, left — in millimetres.
+    pub half_gaps: [f32; 4],
+    pub image: ImageContent,
+    pub box_model: BoxModel,
+    pub z_index: i32,
+}
+
 pub(crate) struct LayoutReplacement {
     pub face_ids: Vec<FaceId>,
     pub pinwheel_centers: Vec<FaceId>,
@@ -170,7 +185,7 @@ fn sorted_unique(mut values: Vec<f32>) -> Vec<f32> {
 /// Check exact coverage by sampling every elementary cell induced by the
 /// rectangles' x/y coordinates. This catches holes, overlaps and disconnected
 /// selections without depending on accumulated floating-point area.
-fn rectangles_cover_bounds(
+pub(crate) fn rectangles_cover_bounds(
     rects: &[(f32, f32, f32, f32)],
     bounds: SelectionBounds,
 ) -> bool {
@@ -389,65 +404,71 @@ impl GridLayout {
             .map(|f| f.z_index).min().unwrap_or(0);
         let selected: std::collections::HashSet<FaceId> = selection.iter().copied().collect();
 
-        let removed: Vec<GridFace> = selected.iter()
-            .filter_map(|id| self.faces.remove(id)).collect();
-        for face in removed {
-            for eid in [face.top_edge_id, face.right_edge_id, face.bottom_edge_id, face.left_edge_id] {
-                self.edges.remove(&eid);
-            }
-        }
-
         let width = bounds.right - bounds.left;
         let height = bounds.bottom - bounds.top;
-        let mut face_ids = Vec::with_capacity(patch.frames.len());
-        let mut pinwheel_centers = Vec::new();
+        let frames: Vec<NewFrame> = patch.frames.iter().map(|source| NewFrame {
+            left: bounds.left + source.left * width,
+            top: bounds.top + source.top * height,
+            right: bounds.left + source.right * width,
+            bottom: bounds.top + source.bottom * height,
+            half_gaps: source.half_gaps,
+            image: source.image.clone(),
+            box_model: source.box_model.clone(),
+            z_index: target_base_z.saturating_add(source.z_offset),
+        }).collect();
+        let selected: Vec<FaceId> = selected.into_iter().collect();
+        let face_ids = self.replace_faces(&selected, &frames);
+        let pinwheel_centers = face_ids.iter().zip(&patch.frames)
+            .filter(|(_, f)| f.is_pinwheel_center)
+            .map(|(&id, _)| id)
+            .collect();
 
-        for source in &patch.frames {
-            let left = bounds.left + source.left * width;
-            let top = bounds.top + source.top * height;
-            let right = bounds.left + source.right * width;
-            let bottom = bounds.top + source.bottom * height;
+        Ok(LayoutReplacement { face_ids, pinwheel_centers })
+    }
+
+    /// Remove faces `remove` (with their edges) and insert `frames` in their
+    /// place. The caller guarantees the frames tile exactly the removed area;
+    /// adjacency is recovered from the coincident edges. Returns the new face
+    /// ids in `frames` order.
+    pub(crate) fn replace_faces(&mut self, remove: &[FaceId], frames: &[NewFrame]) -> Vec<FaceId> {
+        for id in remove {
+            if let Some(face) = self.faces.remove(id) {
+                for eid in [face.top_edge_id, face.right_edge_id, face.bottom_edge_id, face.left_edge_id] {
+                    self.edges.remove(&eid);
+                }
+            }
+        }
+        let mut face_ids = Vec::with_capacity(frames.len());
+        for f in frames {
             let face_id = self.alloc_face();
             let top_id = self.alloc_edge();
             let right_id = self.alloc_edge();
             let bottom_id = self.alloc_edge();
             let left_id = self.alloc_edge();
-
-            self.edges.insert(top_id, Edge {
-                id: top_id, orientation: Orientation::Horizontal, offset: top,
-                facing: Facing::Start, half_gap: source.half_gaps[0], face_id,
-                is_boundary: top.abs() < EPS,
-            });
-            self.edges.insert(right_id, Edge {
-                id: right_id, orientation: Orientation::Vertical, offset: right,
-                facing: Facing::End, half_gap: source.half_gaps[1], face_id,
-                is_boundary: (right - 1.0).abs() < EPS,
-            });
-            self.edges.insert(bottom_id, Edge {
-                id: bottom_id, orientation: Orientation::Horizontal, offset: bottom,
-                facing: Facing::End, half_gap: source.half_gaps[2], face_id,
-                is_boundary: (bottom - 1.0).abs() < EPS,
-            });
-            self.edges.insert(left_id, Edge {
-                id: left_id, orientation: Orientation::Vertical, offset: left,
-                facing: Facing::Start, half_gap: source.half_gaps[3], face_id,
-                is_boundary: left.abs() < EPS,
-            });
+            let at_edge = |v: f32| v.abs() < EPS || (v - 1.0).abs() < EPS;
+            for (id, orientation, offset, facing, half_gap) in [
+                (top_id, Orientation::Horizontal, f.top, Facing::Start, f.half_gaps[0]),
+                (right_id, Orientation::Vertical, f.right, Facing::End, f.half_gaps[1]),
+                (bottom_id, Orientation::Horizontal, f.bottom, Facing::End, f.half_gaps[2]),
+                (left_id, Orientation::Vertical, f.left, Facing::Start, f.half_gaps[3]),
+            ] {
+                self.edges.insert(id, Edge {
+                    id, orientation, offset, facing, half_gap, face_id, is_boundary: at_edge(offset),
+                });
+            }
             self.faces.insert(face_id, GridFace {
                 id: face_id,
                 left_edge_id: left_id,
                 top_edge_id: top_id,
                 right_edge_id: right_id,
                 bottom_edge_id: bottom_id,
-                image: source.image.clone(),
-                box_model: source.box_model.clone(),
-                z_index: target_base_z.saturating_add(source.z_offset),
+                image: f.image.clone(),
+                box_model: f.box_model.clone(),
+                z_index: f.z_index,
             });
             face_ids.push(face_id);
-            if source.is_pinwheel_center { pinwheel_centers.push(face_id); }
         }
-
-        Ok(LayoutReplacement { face_ids, pinwheel_centers })
+        face_ids
     }
 
     // -----------------------------------------------------------------------

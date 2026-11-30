@@ -23,6 +23,15 @@ export class BoxModelEditor {
   private _built = false;
   private _borderWidthCtrl!: MarginModeController;
   private _radiusCtrl!: MarginModeController;
+  /** Widths a toggleable section had when it was switched off, restored when
+   *  it is switched back on (instead of the default). */
+  private _switchedOff: Partial<Record<string, Sides>> = {};
+  /** Side mode the user picked per namespace, for the current selection:
+   *  refreshes keep it instead of snapping back to the detected mode. */
+  private _chosenMode: Partial<Record<string, MarginMode>> = {};
+  private _selectionKey: string | undefined;
+  /** Per-side values the fields were last filled from, per namespace. */
+  private _shownSides: Partial<Record<string, Sides>> = {};
   private readonly _groups = [
     { group: 'border', ctrl: () => this._borderWidthCtrl, ns: 'bw',     def: BORDER_DEFAULT_MM },
     { group: 'radius', ctrl: () => this._radiusCtrl,      ns: 'radius', def: RADIUS_DEFAULT_MM },
@@ -47,8 +56,14 @@ export class BoxModelEditor {
     this._built = false;
   }
 
-  update(boxModelJson: string, zIndex?: number, selectionCount = 1): void {
+  /** `selectionKey` identifies the selection; a new one resets the side
+   *  modes to what the values show. */
+  update(boxModelJson: string, zIndex?: number, selectionCount = 1, selectionKey?: string): void {
     const bm = JSON.parse(boxModelJson) as BoxModel;
+    if (selectionKey !== this._selectionKey) {
+      this._selectionKey = selectionKey;
+      this._chosenMode = {};
+    }
 
     if (!this._built || this.containerEl.dataset.panel !== 'boxmodel') this._build();
 
@@ -156,15 +171,24 @@ export class BoxModelEditor {
     const g = this._groups.find(g => g.group === group);
     if (!g) return;
     const ctrl = g.ctrl();
+    const sides = ['top', 'right', 'bottom', 'left'] as const;
+    const cur = this._readCurrentSides(ctrl, g.ns);
     if (enabled) {
-      const cur = this._readCurrentSides(ctrl, g.ns);
-      const allZero = (['top', 'right', 'bottom', 'left'] as const)
-        .every(k => cur[k] !== null && (cur[k] as number) <= 0);
+      const allZero = sides.every(k => cur[k] !== null && (cur[k] as number) <= 0);
       if (allZero) {
-        ctrl.setMode('all');
-        this._setOffset(`${g.ns}-all`, g.def);
+        const prev = this._switchedOff[group];
+        if (prev) {
+          this._updateSidesUI(ctrl, g.ns, prev);
+        } else {
+          ctrl.setMode('all');
+          this._setOffset(`${g.ns}-all`, g.def);
+        }
       }
+      delete this._switchedOff[group];
     } else {
+      // Remember concrete, non-zero widths (a mixed selection can't be restored).
+      const known = sides.every(k => cur[k] !== null) && sides.some(k => (cur[k] as number) > 0);
+      if (known) this._switchedOff[group] = { ...cur };
       ctrl.setMode('all');
       this._setOffset(`${g.ns}-all`, 0);
     }
@@ -314,12 +338,21 @@ export class BoxModelEditor {
   // ---------------------------------------------------------------------------
 
   private _updateSidesUI(ctrl: MarginModeController, ns: string, m: Sides): void {
-    ctrl.setMode(detectSidesMode(m));
+    this._shownSides[ns] = { ...m };
+    ctrl.setMode(this._chosenMode[ns] ?? detectSidesMode(m));
+    this._renderSides(ctrl, ns, m);
+  }
+
+  /** Fill the active pane's fields from the per-side values; a coarser mode
+   *  than the values need shows the differing fields as mixed (writing a
+   *  value there sets every side it covers). */
+  private _renderSides(ctrl: MarginModeController, ns: string, m: Sides): void {
     if (ctrl.mode === 'all') {
-      this._setOffset(`${ns}-all`, m.top);
+      const same = m.top === m.right && m.right === m.bottom && m.bottom === m.left;
+      this._setOffset(`${ns}-all`, same ? m.top : null);
     } else if (ctrl.mode === 'xy') {
-      this._setOffset(`${ns}-v`, m.top);
-      this._setOffset(`${ns}-h`, m.right);
+      this._setOffset(`${ns}-v`, m.top === m.bottom ? m.top : null);
+      this._setOffset(`${ns}-h`, m.right === m.left ? m.right : null);
     } else {
       this._setOffset(`${ns}-top`,    m.top);
       this._setOffset(`${ns}-right`,  m.right);
@@ -328,32 +361,19 @@ export class BoxModelEditor {
     }
   }
 
+  /** Switching the side mode only changes how the values are shown — it never
+   *  writes them, so All ↔ Each round-trips keep per-side values. Only a value
+   *  typed in a field is written. */
   private _setSidesMode(ctrl: MarginModeController, ns: string, mode: MarginMode): void {
-    const rank: Record<MarginMode, number> = { all: 1, xy: 2, each: 3 };
-    const refining = rank[mode] > rank[ctrl.mode];
-    const prev = this._readCurrentSides(ctrl, ns);
+    // Values typed but not yet reported by a refresh win over the last shown ones.
+    const typed = this._readCurrentSides(ctrl, ns);
+    const last = this._shownSides[ns];
+    const sides = (['top', 'right', 'bottom', 'left'] as const);
+    const m = Object.fromEntries(sides.map(k => [k, typed[k] ?? last?.[k] ?? null])) as Sides;
+    this._shownSides[ns] = m;
     ctrl.setMode(mode);
-
-    if (mode === 'all') {
-      // Always coarsening — show mixed if sides differ.
-      const same = prev.top === prev.right && prev.right === prev.bottom && prev.bottom === prev.left;
-      this._setOffset(`${ns}-all`, same ? prev.top : null);
-    } else if (mode === 'xy') {
-      const v = prev.top === prev.bottom ? prev.top : null;
-      const h = prev.right === prev.left  ? prev.right : null;
-      // When refining from 'all', a null v/h means the all-field was mixed —
-      // leave the xy fields as-is (they still hold their previous concrete values).
-      if (!refining || v !== null) this._setOffset(`${ns}-v`, v);
-      if (!refining || h !== null) this._setOffset(`${ns}-h`, h);
-    } else {
-      // Always refining — only overwrite each field if we have a concrete value;
-      // otherwise preserve whatever the each-pane already shows.
-      if (prev.top    !== null) this._setOffset(`${ns}-top`,    prev.top);
-      if (prev.right  !== null) this._setOffset(`${ns}-right`,  prev.right);
-      if (prev.bottom !== null) this._setOffset(`${ns}-bottom`, prev.bottom);
-      if (prev.left   !== null) this._setOffset(`${ns}-left`,   prev.left);
-    }
-    this._emit();
+    this._chosenMode[ns] = mode;
+    this._renderSides(ctrl, ns, m);
   }
 
   private _readCurrentSides(ctrl: MarginModeController, ns: string): Sides {

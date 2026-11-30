@@ -13,7 +13,7 @@ import type { PhotobookEditor } from './pkg/photobook_core.js';
 import { isSinglePageKind } from './types.js';
 import type {
   SpreadInfo, SpreadRect, RenderFrame,
-  DpiBadge, Overlays, ObjectFit, TextElement, TwinHandle,
+  DpiBadge, Overlays, ObjectFit, TextElement, TwinHandle, LayoutDropTarget,
   Divider, SpreadDelta, XJunction, ImageDropPreview,
 } from './types.js';
 
@@ -582,6 +582,40 @@ export class CanvasRenderer {
     if (imageDropPreview) {
       this._drawImageDropPreview(ctx, spreadRect, imageDropPreview);
     }
+    if (overlays.layoutDropPreview) {
+      this._drawLayoutDropPreview(ctx, spreadRect, overlays.layoutDropPreview);
+    }
+  }
+
+  /** A library layout about to be dropped: the target page dimmed, the new
+   *  frames outlined on top. */
+  private _drawLayoutDropPreview(
+    ctx: CanvasRenderingContext2D,
+    layoutRect: SpreadRect,
+    preview: LayoutDropTarget,
+  ): void {
+    const { x: ox, y: oy } = layoutRect;
+    const { page, cells } = preview;
+    ctx.save();
+    ctx.fillStyle = 'rgba(20, 30, 45, 0.55)';
+    ctx.fillRect(ox + page.x, oy + page.y, page.w, page.h);
+    ctx.beginPath();
+    ctx.rect(ox + page.x, oy + page.y, page.w, page.h);
+    ctx.clip();
+    ctx.setLineDash([]);
+    for (const c of cells) {
+      ctx.save();
+      // Rotated frames turn about their centre, as the frames themselves do.
+      ctx.translate(ox + c.x + c.w / 2, oy + c.y + c.h / 2);
+      if (c.rotation_deg) ctx.rotate(-(c.rotation_deg * Math.PI) / 180);
+      ctx.fillStyle = 'rgba(74, 144, 226, 0.28)';
+      ctx.fillRect(-c.w / 2, -c.h / 2, c.w, c.h);
+      ctx.strokeStyle = SELECTED_COLOR;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-c.w / 2 + 1, -c.h / 2 + 1, Math.max(0, c.w - 2), Math.max(0, c.h - 2));
+      ctx.restore();
+    }
+    ctx.restore();
   }
 
   private _drawImageDropPreview(
@@ -805,28 +839,16 @@ export class CanvasRenderer {
         }
         ctx.stroke();
       } else {
-        const pos = frame.border_position;
-        const line = (w: number, x1: number, y1: number, x2: number, y2: number) => {
-          if (w <= 0) return;
-          ctx.lineWidth = w;
-          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-        };
-        if (pos === 'inner') {
-          line(bwt, rx,        ry + bwt/2,       rx + rw,      ry + bwt/2);
-          line(bwr, rx + rw - bwr/2, ry,          rx + rw - bwr/2, ry + rh);
-          line(bwb, rx,        ry + rh - bwb/2,  rx + rw,      ry + rh - bwb/2);
-          line(bwl, rx + bwl/2, ry,               rx + bwl/2,   ry + rh);
-        } else if (pos === 'outer') {
-          line(bwt, rx,        ry - bwt/2,       rx + rw,      ry - bwt/2);
-          line(bwr, rx + rw + bwr/2, ry,          rx + rw + bwr/2, ry + rh);
-          line(bwb, rx,        ry + rh + bwb/2,  rx + rw,      ry + rh + bwb/2);
-          line(bwl, rx - bwl/2, ry,               rx - bwl/2,   ry + rh);
-        } else {
-          line(bwt, rx,      ry,      rx + rw, ry);
-          line(bwr, rx + rw, ry,      rx + rw, ry + rh);
-          line(bwb, rx,      ry + rh, rx + rw, ry + rh);
-          line(bwl, rx,      ry,      rx,      ry + rh);
-        }
+        // Unequal sides: fill the ring between the border's outer and inner
+        // rectangles, so the corners are covered too (as pdf.rs does).
+        const out = frame.border_position === 'outer' ? 1 : frame.border_position === 'inner' ? 0 : 0.5;
+        const inn = 1 - out;
+        ctx.fillStyle = frame.border_color;
+        ctx.beginPath();
+        ctx.rect(rx - bwl * out, ry - bwt * out, rw + (bwl + bwr) * out, rh + (bwt + bwb) * out);
+        const iw = rw - (bwl + bwr) * inn, ih = rh - (bwt + bwb) * inn;
+        if (iw > 0 && ih > 0) ctx.rect(rx + bwl * inn, ry + bwt * inn, iw, ih);
+        ctx.fill('evenodd');
       }
       ctx.restore();
     }

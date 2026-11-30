@@ -1,6 +1,6 @@
 # Auto-Layout
 
-Drop a batch of photos into the footer and the editor lays them out for you: sorted by when they were taken, grouped into events, arranged in frames that match each photo's shape, and cropped so faces stay in the picture.
+Drop a batch of photos into the footer and the editor lays them out for you: sorted by when they were taken, grouped into events, arranged in frames that match each photo's shape or in layouts from your layout library, and cropped so faces and the main subject stay in the picture.
 
 ## Table of Contents
 
@@ -8,7 +8,8 @@ Drop a batch of photos into the footer and the editor lays them out for you: sor
 - [Re-laying out a spread](#re-laying-out-a-spread)
 - [Settings](#settings)
 - [How photos are ordered and grouped](#how-photos-are-ordered-and-grouped)
-- [Face-aware cropping](#face-aware-cropping)
+- [Layouts](#layouts)
+- [Face- and subject-aware cropping](#face--and-subject-aware-cropping)
 - [Tips](#tips)
 
 ## Adding photos as new spreads
@@ -36,11 +37,8 @@ Either way, the whole change is **one undo step**: press **Cmd/Ctrl+Z** to resto
 | Setting | Description |
 |---------|-------------|
 | **Photos per page — Min / Max** | How many photos a page may hold (1–9). The planner picks the best count for each page within this range. |
-| **New page per event** | Starts each event on a new page, so a page never mixes two occasions. |
-| **Fewer ↔ More** | How readily a pause in shooting counts as a new event (see below). |
 | **Gap** | Space between frames, in mm. |
 | **Page margin** | Space between the photos and the page edge (trim), in mm. **0** makes photos run off the page edge (full bleed). |
-| **Keep faces in frame** | Detects faces and lays out and crops photos to keep them visible. |
 | **Skip photos already in the book** | Shown when some dropped photos are already placed somewhere. Leaves them out. Photos already on a spread you re-lay out are always kept. |
 
 The dialog remembers your settings for next time. Gap and margin are prefilled from the neighbouring spread when it has photos.
@@ -53,18 +51,29 @@ Photos are sorted by **capture time** from the camera's EXIF data. If a photo ha
 
 **Events** are found automatically from pauses in your shooting. A pause starts a new event when it is much longer than the gaps between the photos around it. A 40-minute break in a burst of shots taken seconds apart counts as a new event, while snapshots taken every couple of hours stay together until a much longer break, such as the next day. Pauses under 15 minutes never start an event.
 
-Move the slider towards **More** to split at smaller pauses, or towards **Fewer** to keep more photos together.
+An event with more photos than fit on one page, such as a day of a trip or a birthday party, starts on a new page when the event before it is also that big and several hours have passed in between. Small events, like a few snapshots or a short pause inside a party, may share a page with their neighbours when that avoids a nearly empty page. Snapshots taken over several weeks can end up together on one page.
 
-## Face-aware cropping
+## Layouts
 
-With **Keep faces in frame** on, the editor looks for faces in each photo while you look at the preview. The status line below the checkbox shows progress and how many faces were found. **Create** waits until detection is done. Uncheck the box to skip it.
+For each page the planner tries two kinds of arrangement and keeps the one that fits the photos best:
 
-Faces are used in two ways:
+- **Generated** layouts are built for the photos at hand, with frames shaped like the photos.
+- **Library** layouts come from the [layout browser](layout.md#page-layouts): the built-in ones and those you saved. Only layouts whose frames fill the page take part. Editorial, framed and collage layouts, and saved layouts with extra white space or tilted frames, are left out. The planner tries the photos in different frames so that portrait photos land in tall frames and landscape photos in wide ones.
+
+Every library layout within your *photos per page* range takes part. A library layout still has to suit the photos reasonably well, so a page of portrait photos won't be forced into a row of wide frames. Library layouts only change how each page looks, never how many pages the photos need.
+
+## Face- and subject-aware cropping
+
+The editor analyses each photo while you look at the preview. It looks for faces and for the photo's **main subject**, the area that stands out most by colour and detail (a building, an animal, a boat on the water). The line below the summary shows progress. **Create** waits until the analysis is done.
+
+Faces and subjects are used in two ways:
 
 1. **Layout** — arrangements that would cut faces off score worse, so the planner prefers frames that fit the people in them.
-2. **Cropping** — inside each frame, the photo is shifted so faces stay within the page, away from the trimmed-off bleed.
+2. **Cropping** — inside each frame, the photo is shifted so faces stay within the page, away from the trimmed-off bleed. Photos without faces are shifted towards their main subject. Faces always count for more than the subject.
 
 If a face still can't fit, the summary shows how many photos crop a face, and the crop centres on the largest faces. You can adjust any photo afterwards: drag inside a frame to pan it ([Adjusting Images](image-adjustments.md#panning-an-image)).
+
+Subject detection works best on photos with a clear subject against a calmer background. In busy scenes it may pick a colourful detail, and in a flat scene it finds nothing and the photo is centred.
 
 Detection runs entirely in your browser, and your photos are never uploaded. It finds front-facing faces. Very small faces (narrower than about 3% of the photo), profiles and heavily tilted heads may be missed. Results are remembered until you reload the page.
 
