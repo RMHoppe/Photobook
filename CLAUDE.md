@@ -93,6 +93,7 @@ web/
   pod/order-dialog.ts           # Order Book dialog: quote, progress, checkout handoff, history
   export-worker.ts              # PDF generation in a separate worker thread
   decode-worker.ts              # Image decoding off the main thread
+  proxy-decode.ts               # Proxy decode (longest side ≤ PROXY_MAX_PX, never upscaled) + header size reader; shared by worker and fallback
   face-worker.ts                # Photo analysis worker: saliency subject box + faces (own WASM instance; lazily fetches web/models/)
   face-detect.ts                # Main-thread photo analysis front end (faces + subject) + per-image session cache
   project-io.ts                 # Save/load project JSON (images stored as path refs)

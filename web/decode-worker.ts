@@ -7,13 +7,15 @@
 // File/Blob (structured-cloned as a handle, so the bytes are read here rather
 // than on the main thread) or as a transferred ArrayBuffer.
 
+import { decodeProxy } from './proxy-decode.js';
+
 interface WorkerCtx {
   postMessage(message: unknown, transfer?: Transferable[]): void;
   addEventListener(type: 'message', listener: (e: MessageEvent) => void): void;
 }
 const ctx = self as unknown as WorkerCtx;
 
-interface DecodeRequest { reqId: number; src: Blob | ArrayBuffer; maxWidth: number; }
+interface DecodeRequest { reqId: number; src: Blob | ArrayBuffer; maxSide: number; }
 
 ctx.addEventListener('message', async (e: MessageEvent) => {
   const msg = e.data as DecodeRequest;
@@ -21,15 +23,7 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
 
   try {
     const blob = msg.src instanceof Blob ? msg.src : new Blob([msg.src]);
-    let bitmap: ImageBitmap;
-    try {
-      bitmap = await createImageBitmap(blob, {
-        resizeWidth: msg.maxWidth,
-        resizeQuality: 'medium',
-      } as ImageBitmapOptions);
-    } catch {
-      bitmap = await createImageBitmap(blob);
-    }
+    const bitmap = await decodeProxy(blob, msg.maxSide);
     ctx.postMessage({ reqId: msg.reqId, ok: true, bitmap }, [bitmap]);
   } catch (err) {
     ctx.postMessage({ reqId: msg.reqId, ok: false, message: err instanceof Error ? err.message : String(err) });

@@ -10,7 +10,7 @@
 //   3. A semaphore caps concurrent proxy decodes (DECODE_CONCURRENCY); the next
 //      slot goes to the queued tile nearest the viewport, on-screen ones top-down.
 //   4. While a tile waits, its JPEG's embedded EXIF preview (a few KB) is painted
-//      straight away; the full 800 px proxy replaces it when decoded.
+//      straight away; the proxy (longest side 800 px) replaces it when decoded.
 //   5. Proxies decode in a worker that reads the File itself — no file bytes
 //      touch the main thread.
 //   6. ArrayBuffers are read lazily: only when an image is exported or assigned.
@@ -35,6 +35,7 @@
 
 import { readExif, readExifThumbnail, type ExifInfo } from './exif.js';
 import { IMAGE_DRAG_MIME } from './image-drop.js';
+import { decodeProxy } from './proxy-decode.js';
 import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, IMAGE_EXTS, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
 import { LruCache, rasterBytes } from './lru.js';
 
@@ -71,7 +72,7 @@ export class ImageSidebar {
     PROXY_CACHE_BUDGET_BYTES,
     rasterBytes,
     (id, bitmap) => this.onBitmapEvicted?.(id, bitmap),
-  );  // 800px, for canvas rendering
+  );  // longest side ≤ PROXY_MAX_PX, for canvas rendering
   private _buffers  = new LruCache<ArrayBuffer>(BUFFER_CACHE_BUDGET_BYTES, b => b.byteLength);  // lazy, for PDF export
   private _dims     = new Map<string, [number, number]>();  // natural dims, lazy
   private _exif     = new Map<string, ExifInfo>();          // timestamp + GPS, lazy
@@ -595,15 +596,14 @@ export class ImageSidebar {
 
     this._sizes.set(id, file.size);
 
-    // createImageBitmap decodes off the main thread — no frame drops.
-    // resizeWidth produces a downsampled proxy; fall back to full size on Safari.
+    // Decode to a proxy whose longest side is PROXY_MAX_PX (see proxy-decode.ts).
     let proxy: ImageBitmap;
     try {
       // Decode + downsize in the worker, which reads the File itself; fall
       // back to a direct main-thread decode on failure.
       proxy = await this._decodeProxy(file, PROXY_MAX_PX);
     } catch {
-      proxy = await createImageBitmap(file);
+      proxy = await this._decodeMainThread(file, PROXY_MAX_PX);
     }
 
     this._proxies.set(id, proxy);
@@ -659,26 +659,23 @@ export class ImageSidebar {
    * worker as a handle (read there); an ArrayBuffer is transferred, so pass a
    * buffer the caller no longer needs (a fresh read or copy).
    */
-  private async _decodeProxy(src: Blob | ArrayBuffer, maxWidth: number): Promise<ImageBitmap> {
+  private async _decodeProxy(src: Blob | ArrayBuffer, maxSide: number): Promise<ImageBitmap> {
     const worker = this._getDecodeWorker();
-    if (!worker) return this._decodeMainThread(src, maxWidth);
+    if (!worker) return this._decodeMainThread(src, maxSide);
     const reqId = ++this._decodeReqSeq;
     return new Promise<ImageBitmap>((resolve, reject) => {
       this._decodePending.set(reqId, { resolve, reject });
-      worker.postMessage({ reqId, src, maxWidth }, src instanceof ArrayBuffer ? [src] : []);
+      worker.postMessage({ reqId, src, maxSide }, src instanceof ArrayBuffer ? [src] : []);
     });
   }
 
-  private async _decodeMainThread(src: Blob | ArrayBuffer, maxWidth: number): Promise<ImageBitmap> {
-    const blob = src instanceof Blob ? src : new Blob([src]);
-    try {
-      return await createImageBitmap(blob, { resizeWidth: maxWidth, resizeQuality: 'medium' } as ImageBitmapOptions);
-    } catch {
-      return await createImageBitmap(blob);
-    }
+  /** Same decode as the worker, on the main thread (no worker, or it failed).
+   *  Wraps an ArrayBuffer in a Blob, so the buffer is not detached. */
+  private _decodeMainThread(src: Blob | ArrayBuffer, maxSide: number): Promise<ImageBitmap> {
+    return decodeProxy(src instanceof Blob ? src : new Blob([src]), maxSide);
   }
 
-  /** Returns the 800px proxy ImageBitmap, or null if not yet decoded. */
+  /** Returns the proxy ImageBitmap (longest side ≤ PROXY_MAX_PX), or null if not yet decoded. */
   getProxy(id: string): ImageBitmap | null {
     return this._proxies.get(id) ?? null;
   }
@@ -700,7 +697,7 @@ export class ImageSidebar {
       // A buffer is transferred to the worker, so never hand it the cached one.
       proxy = await this._decodeProxy(file ?? buf!.slice(0), PROXY_MAX_PX);
     } catch {
-      proxy = await createImageBitmap(file ?? new Blob([buf!]));
+      proxy = await this._decodeMainThread(file ?? buf!, PROXY_MAX_PX);
     }
     this._proxies.set(id, proxy);
     const item = this.gridEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
