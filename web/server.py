@@ -62,6 +62,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 if __name__ == '__main__':
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
-    httpd = http.server.HTTPServer(('', port), Handler)
+    # Threaded: one idle keep-alive connection (e.g. VS Code's Simple Browser)
+    # must not block every other request.
+    server_cls = http.server.ThreadingHTTPServer
+    # On Windows SO_REUSEADDR lets a second server bind the same port silently,
+    # so requests land on either one; fail loudly instead.
+    server_cls.allow_reuse_address = sys.platform != 'win32'
+    httpd = server_cls(('', port), Handler)
     print(f'Dev server running at http://localhost:{port}', flush=True)
     httpd.serve_forever()
