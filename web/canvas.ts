@@ -60,6 +60,8 @@ const SAFE_COLOR  = 'rgba(0, 150, 255, 0.65)';
 const FOLD_COLOR  = 'rgba(0, 180, 255, 0.85)';
 const SPINE_COLOR = 'rgba(255, 160, 0, 0.85)';
 const FRAME_EMPTY_COLOR   = '#ccc';
+/** Opacity of the empty-frame placeholder fill and icon. */
+const EMPTY_FRAME_ALPHA   = 0.6;
 const DIVIDER_HOVER_COLOR = '#aaa';
 const SELECTED_COLOR = '#4a90e2';
 const TEXT_HANDLE_RADIUS = 6;
@@ -905,17 +907,21 @@ export class CanvasRenderer {
     const BG = '#DDDFE4';
     const ICON_SIZE = 150; // px at which to render the SVG icon
 
-    // Always fill the frame with the placeholder background colour first.
+    // Translucent, so page colours and background photos show through empty
+    // frames (the placeholder is an editor aid; empty frames don't print).
+    ctx.save();
+    ctx.globalAlpha *= EMPTY_FRAME_ALPHA;
     ctx.fillStyle = BG;
     ctx.fillRect(rx, ry, rw, rh);
 
-    if (!this._placeholderImg) return;
-
-    // Draw the SVG centred, capped at ICON_SIZE, never stretched.
-    const sz = Math.min(ICON_SIZE, rw, rh);
-    const ix = rx + (rw - sz) / 2;
-    const iy = ry + (rh - sz) / 2;
-    ctx.drawImage(this._placeholderImg, ix, iy, sz, sz);
+    if (this._placeholderImg) {
+      // Draw the SVG centred, capped at ICON_SIZE, never stretched.
+      const sz = Math.min(ICON_SIZE, rw, rh);
+      const ix = rx + (rw - sz) / 2;
+      const iy = ry + (rh - sz) / 2;
+      ctx.drawImage(this._placeholderImg, ix, iy, sz, sz);
+    }
+    ctx.restore();
   }
 
   private _drawDpiWarning(
