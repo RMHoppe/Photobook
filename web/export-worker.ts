@@ -5,11 +5,16 @@
 // and runs PDF generation here. Photos arrive as File/Blob handles (posting
 // them copies no pixels); each page reads only the photos it draws, and Rust
 // frees them after their last page, so memory stays flat for any book size.
+// The photo work itself (decode, crop, resample, colour, JPEG encode) runs in
+// a pool of preparation workers (pdf-prep-worker.ts) several pages ahead;
+// this worker stages their results and assembles the pages. A photo the pool
+// can't prepare is prepared here, so the export also works without it.
 // A Rust panic aborts only
 // this worker (the main editor survives); the orchestrator recreates the worker
 // on error.
 
 import init, { PhotobookEditor } from './pkg/photobook_core.js';
+import type { PrepRequest, PrepResult } from './pdf-prep-worker.js';
 
 // Worker globals aren't in the DOM lib used by the rest of the app; cast a
 // minimal typed view of the dedicated-worker scope.
@@ -44,6 +49,9 @@ export interface ExportWorkerTimings {
   stageImagesMs: number;
   stageFontsMs: number;
   beginMs: number;
+  /** Preparation workers used, and time pages spent waiting for them. */
+  prepWorkers: number;
+  waitPrepMs: number;
   perSpreadMs: number[];
   perSpreadPhases: SpreadPhases[];
   finishMs: number;
@@ -58,11 +66,99 @@ export interface ExportedPdf {
 
 let initialized = false;
 
+/** Most preparation workers; each holds its own WASM instance (memory). */
+const MAX_PREP_WORKERS = 4;
+/** Placements queued per preparation worker ahead of the page being drawn. */
+const TASKS_AHEAD_PER_WORKER = 4;
+
+/** Preparation workers, fed placements in page order. A worker that fails
+ *  leaves the pool; its placements (and all of them once the pool is empty)
+ *  resolve empty and are prepared by the export worker. */
+class PrepPool {
+  private idle: Worker[] = [];
+  private all: Worker[] = [];
+  private queue: { seq: number; msg: PrepRequest }[] = [];
+  private waiting = new Map<number, { resolve: (b: Uint8Array) => void; worker?: Worker }>();
+  private seq = 0;
+
+  constructor(size: number, images: { id: string; blob: Blob }[]) {
+    for (let n = 0; n < size; n++) {
+      let w: Worker;
+      try {
+        w = new Worker(new URL('./pdf-prep-worker.js', import.meta.url), { type: 'module' });
+      } catch {
+        break;  // no nested workers: everything is prepared in this worker
+      }
+      w.addEventListener('message', (e: MessageEvent) => {
+        const r = e.data as PrepResult;
+        this.settle(r.seq, r.bytes);
+        this.idle.push(w);
+        this.pump();
+      });
+      w.addEventListener('error', () => this.drop(w));
+      const init: PrepRequest = { type: 'init', images };
+      w.postMessage(init);
+      this.all.push(w);
+      this.idle.push(w);
+    }
+  }
+
+  get size(): number { return this.all.length; }
+
+  prepare(imageId: string, task: string): Promise<Uint8Array> {
+    if (this.all.length === 0) return Promise.resolve(new Uint8Array(0));
+    const seq = ++this.seq;
+    return new Promise(resolve => {
+      this.waiting.set(seq, { resolve });
+      this.queue.push({ seq, msg: { type: 'task', seq, imageId, task } });
+      this.pump();
+    });
+  }
+
+  close(): void {
+    for (const w of this.all) w.terminate();
+    this.all = [];
+    this.idle = [];
+    for (const { seq } of this.queue) this.settle(seq, new Uint8Array(0));
+    this.queue = [];
+  }
+
+  private pump(): void {
+    while (this.idle.length > 0 && this.queue.length > 0) {
+      const w = this.idle.pop()!;
+      const { seq, msg } = this.queue.shift()!;
+      const entry = this.waiting.get(seq);
+      if (entry) entry.worker = w;
+      w.postMessage(msg);
+    }
+  }
+
+  private settle(seq: number, bytes: Uint8Array): void {
+    const entry = this.waiting.get(seq);
+    if (!entry) return;
+    this.waiting.delete(seq);
+    entry.resolve(bytes);
+  }
+
+  private drop(w: Worker): void {
+    w.terminate();
+    this.all = this.all.filter(x => x !== w);
+    this.idle = this.idle.filter(x => x !== w);
+    for (const [seq, entry] of this.waiting) {
+      if (entry.worker === w) this.settle(seq, new Uint8Array(0));
+    }
+    if (this.all.length === 0) this.close();
+  }
+}
+
+interface PrepTaskJson { image_id: string }
+
 ctx.addEventListener('message', async (e: MessageEvent) => {
   const msg = e.data as ExportRequest;
   if (!msg || msg.type !== 'export') return;
 
   const { reqId } = msg;
+  let pool: PrepPool | null = null;
 
   try {
     const workerStart = performance.now();
@@ -84,6 +180,10 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
     const loadStateMs = performance.now() - t;
 
     const blobs = new Map(msg.images.map(im => [im.id, im.blob]));
+    const poolSize = Math.max(1, Math.min(MAX_PREP_WORKERS, (navigator.hardwareConcurrency || 2) - 1));
+    const prepPool = new PrepPool(poolSize, msg.images);
+    pool = prepPool;
+    const prepWorkers = prepPool.size;
     let stageImagesMs = 0;
     // Read the photos the next page draws (raw encoded bytes, no base64). An
     // unreadable file leaves its frames empty, as a missing photo does.
@@ -117,6 +217,7 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
       : [{ target: 'all',   name: 'photobook.pdf' }];
 
     let beginMs = 0;
+    let waitPrepMs = 0;
     let finishMs = 0;
     const perSpreadMs: number[] = [];
     const perSpreadPhases: SpreadPhases[] = [];
@@ -127,7 +228,32 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
       const total = editor.pdf_export_begin_target(passes[pi].target);
       beginMs += performance.now() - t;
 
+      // Placements go to the pool in page order, a few per worker ahead of
+      // the page being drawn; a page waits only for its own.
+      const tasks = JSON.parse(editor.pdf_export_tasks()) as PrepTaskJson[][];
+      const results: Promise<Uint8Array>[][] = [];
+      let dispatched = 0;
+      let queued = 0;
+      const dispatch = (page: number) => {
+        while (dispatched < total &&
+               (dispatched <= page || queued < prepPool.size * TASKS_AHEAD_PER_WORKER)) {
+          const list = tasks[dispatched] ?? [];
+          results[dispatched] = list.map(t => prepPool.prepare(t.image_id, JSON.stringify(t)));
+          queued += list.length;
+          dispatched++;
+        }
+      };
+
       for (let i = 0; i < total; i++) {
+        dispatch(i);
+        const tw = performance.now();
+        const prepared = await Promise.all(results[i] ?? []);
+        waitPrepMs += performance.now() - tw;
+        queued -= prepared.length;
+        results[i] = [];
+        prepared.forEach((bytes, k) => {
+          if (bytes.length > 0) editor.pdf_stage_prepared(i, k, bytes);
+        });
         await stagePending();
         const ts = performance.now();
         const phasesJson = editor.pdf_export_spread();
@@ -143,6 +269,8 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
       finishMs += performance.now() - t;
     }
 
+    prepPool.close();
+    pool = null;
     editor.free();
 
     const timings: ExportWorkerTimings = {
@@ -151,6 +279,8 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
       stageImagesMs,
       stageFontsMs,
       beginMs,
+      prepWorkers,
+      waitPrepMs,
       perSpreadMs,
       perSpreadPhases,
       finishMs,
@@ -160,6 +290,7 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
     // wasm-bindgen returns fresh Uint8Arrays; transfer their buffers back.
     ctx.postMessage({ type: 'done', reqId, pdfs, timings }, pdfs.map(p => p.bytes.buffer));
   } catch (err) {
+    pool?.close();
     ctx.postMessage({ type: 'error', reqId, message: err instanceof Error ? err.message : String(err) });
   }
 });

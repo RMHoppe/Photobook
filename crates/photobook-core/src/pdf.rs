@@ -178,6 +178,10 @@ pub(crate) struct PdfExportState {
     last_use:          HashMap<String, usize>,
     /// Displayed full-size pixel dimensions, read from each image's header.
     dims:              HashMap<String, Option<(u32, u32)>>,
+    /// Photos prepared by other workers, by (job, task index in `plan_tasks`).
+    prepared:          HashMap<(usize, usize), Prepared>,
+    /// Their preparation times, added to the next rendered page's.
+    prep_times:        SpreadTimes,
     /// LRU cache of decoded images, bounded by `DECODED_IMAGE_BUDGET_BYTES`.
     decoded:           HashMap<String, DecodedImage>,
     decoded_order:     std::collections::VecDeque<String>,
@@ -221,14 +225,7 @@ impl PdfExportState {
             }
         }
         let Some(bytes) = self.image_src.get(id) else { return; };
-        // The need is in displayed orientation; a quarter turn swaps the axes
-        // of the stored pixels.
-        let orientation = exif_orientation(bytes);
-        let (dec_w, dec_h) = if orientation >= 5 { (need_h, need_w) } else { (need_w, need_h) };
-        let decoded = jpeg_scaled_decode(bytes, dec_w, dec_h)
-            .or_else(|| decode_image_bytes(bytes));
-        let Some(decoded) = decoded else { return; };
-        let decoded = apply_orientation(decoded, orientation);
+        let Some(decoded) = decode_for(bytes, need_w, need_h) else { return; };
         let sz = decoded_size_bytes(&decoded);
         self.decoded.insert(id.to_string(), decoded);
         self.decoded_order.push_back(id.to_string());
@@ -244,38 +241,51 @@ impl PdfExportState {
         }
     }
 
-    /// Decoded size (displayed orientation, whole photo) that prints `id` at
-    /// `print_dpi` in `frame`: the photo's rendered size on paper, from the
-    /// same cover/rotation/zoom maths as `prepare_image`, plus 2 % for
-    /// rounding. A JPEG then decodes at the coarsest 1/N scale that still
-    /// reaches it. Without readable dimensions it falls back to 1.5× the frame.
-    fn print_need(&mut self, id: &str, frame: &Rect, user_scale: f32, rotation_deg: f32) -> (u32, u32) {
-        let dpi = self.print_dpi;
+    /// Decoded size that prints `task` (see `need_px`), with the photo's
+    /// dimensions read once from its header.
+    fn print_need(&mut self, task: &PrepTask) -> (u32, u32) {
         let src = &self.image_src;
-        let dims = *self.dims.entry(id.to_string())
-            .or_insert_with(|| src.get(id).and_then(|b| source_dims(b)));
-        let Some((w, h)) = dims else {
-            return (
-                ((frame.w / 25.4 * dpi) * 1.5).ceil() as u32,
-                ((frame.h / 25.4 * dpi) * 1.5).ceil() as u32,
-            );
-        };
-        let (_, _, total_scale) = image_cover_factors(
-            frame.w, frame.h, w as f32, h as f32, rotation_deg, user_scale,
-        );
-        // total_scale is mm per source pixel here (the photo's native size in
-        // "mm" is its pixel count); px needed = rendered mm / 25.4 × dpi.
-        let px = |n: u32| (n as f32 * total_scale / 25.4 * dpi * 1.02).ceil() as u32;
-        (px(w), px(h))
+        let dims = *self.dims.entry(task.image_id.clone())
+            .or_insert_with(|| src.get(&task.image_id).and_then(|b| source_dims(b)));
+        task.need(dims)
+    }
+
+    /// The photo placements of every page of this export, by job: what
+    /// preparation workers turn into ready image objects (`prepare_task`).
+    pub(crate) fn all_tasks(&self, doc: &PhotobookDocument) -> Vec<Vec<PrepTask>> {
+        self.jobs.iter()
+            .map(|job| {
+                let plan = plan_job(doc, job, self.bleed, self.ph);
+                plan_tasks(&plan, self.ph, self.print_dpi).into_iter().map(|(_, t)| t).collect()
+            })
+            .collect()
+    }
+
+    /// Accept a photo placement prepared by another worker (`prepare_task`
+    /// output) for task `task` of job `job`. Ignores malformed input; the
+    /// placement is then prepared locally.
+    pub(crate) fn stage_prepared(&mut self, job: usize, task: usize, bytes: &[u8]) {
+        if job < self.next_job { return; }
+        if let Some((prep, times)) = decode_prepared(bytes) {
+            self.prepared.insert((job, task), prep);
+            add_times(&mut self.prep_times, &times);
+        }
     }
 
     /// Ids the next job draws that are not staged yet (empty when done).
+    /// Placements already prepared by other workers need no source bytes.
     pub(crate) fn pending_images(&self, doc: &PhotobookDocument) -> Vec<String> {
         let Some(job) = self.jobs.get(self.next_job) else { return Vec::new() };
-        job_image_ids(doc, job).into_iter()
-            .filter(|id| !self.image_src.contains_key(*id))
-            .map(str::to_string)
-            .collect()
+        let plan = plan_job(doc, job, self.bleed, self.ph);
+        let mut ids: Vec<String> = plan_tasks(&plan, self.ph, self.print_dpi).into_iter()
+            .enumerate()
+            .filter(|(k, (_, t))| !self.prepared.contains_key(&(self.next_job, *k))
+                && !self.image_src.contains_key(&t.image_id))
+            .map(|(_, (_, t))| t.image_id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 
     /// Free the source bytes and decoded pixels of every image whose last
@@ -376,6 +386,8 @@ pub(crate) fn pdf_export_begin_with_bytes(
         image_src,
         last_use,
         dims: HashMap::new(),
+        prepared: HashMap::new(),
+        prep_times: SpreadTimes::default(),
         decoded: HashMap::new(),
         decoded_order: std::collections::VecDeque::new(),
         decoded_bytes: 0,
@@ -411,30 +423,41 @@ pub(crate) fn pdf_export_begin(
     pdf_export_begin_with_bytes(doc, image_src, fonts.clone(), ExportTarget::All)
 }
 
-/// Phase 2 — render the next pending page job into the PDF.
-/// Call this `jobs.len()` times (once per output page). Returns per-phase timing data.
-pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookDocument) -> SpreadTimes {
-    let i = state.next_job;
-    if i >= state.jobs.len() { return SpreadTimes::default(); }
-    let job = &state.jobs[i];
-    let (spread_idx, origin_x, trim_w, wrap) =
-        (job.spread_idx, job.origin_x_mm, job.trim_w_mm, job.wrap_mm);
+/// Geometry of one page job: what it prints and where, in page-media mm.
+/// The renderer and the preparation tasks (`plan_tasks`) both derive from it,
+/// so a photo prepared in another worker lands exactly where the local path
+/// would put it.
+struct JobPlan<'a> {
+    spread: &'a crate::page::Spread,
+    spread_w: f32,
+    page_w: f32,
+    /// Media margin around the trim: bleed plus the cover wrap allowance.
+    bleed: f32,
+    total_w: f32,
+    total_h: f32,
+    origin_x: f32,
+    trim_w: f32,
+    endpaper_side: Option<&'static str>,
+    /// Visible region in spread space (printable area ∩ this page's media).
+    region: Rect,
+    /// The page a single-page job prints, `None` for a whole spread.
+    job_page: Option<BgSpan>,
+    /// Frames in spread-mm space, lowest z first.
+    rooms_mm: Vec<(u32, Rect)>,
+    /// Background photos with their fitted and visible rects (page mm).
+    backgrounds: Vec<(&'a crate::page::BackgroundImage, Rect, Rect)>,
+}
 
+fn plan_job<'a>(doc: &'a PhotobookDocument, job: &PageJob, base_bleed: f32, ph: f32) -> JobPlan<'a> {
+    let (spread_idx, origin_x, trim_w) = (job.spread_idx, job.origin_x_mm, job.trim_w_mm);
     let spread   = &doc.spreads[spread_idx];
     let spread_w = doc.spread_width_mm(spread);
-    // Media margin around the trim: bleed, plus the cover wrap allowance.
-    let bleed    = state.bleed + wrap;
-    let ph       = state.ph;
+    let bleed    = base_bleed + job.wrap_mm;
     let total_w  = trim_w + 2.0 * bleed;
     let total_h  = ph + 2.0 * bleed;
     let page_w   = doc.page_size.width_mm;
 
-    let layer = state.layers[i].clone();
-
-    // Spread-space x → page-media x for this job's page.
-    let to_page_x = |spread_x: f32| spread_x - origin_x + bleed;
-
-    // Determine the printable layout region for endpaper spreads.
+    // The printable layout region for endpaper spreads.
     // layout_w: width passed to the resolver (one page for endpapers, full spread otherwise).
     // layout_offset_x: x offset to shift resolved frames into the printable half.
     let endpaper_side = doc.endpaper_side(spread_idx);
@@ -443,22 +466,155 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
         Some("right") => (page_w, 0.0),    // left half is printable
         _             => (spread_w, 0.0),
     };
-    // Visible region in spread space: the printable layout area clipped to this
-    // page's media window. Frames outside it are skipped entirely — for split
-    // spreads the other half's images are never decoded or encoded.
+    // Frames outside the region are skipped entirely — for split spreads the
+    // other half's images are never decoded or encoded.
     let printable = Rect::new(layout_offset_x, 0.0, layout_w, ph);
     let window = Rect::new(origin_x - bleed, -bleed, trim_w + 2.0 * bleed, ph + 2.0 * bleed);
     let region = intersect_rect(&printable, &window)
         .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
 
-    // White base background.
-    layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
-    fill_rect(&layer, 0.0, 0.0, total_w, total_h);
-
     // A single-page job on a two-page spread prints one page: its gutter-side
     // bleed continues that page's own background, never the facing page's.
     let job_page = (spread.kind == SpreadKind::Content && trim_w < spread_w - 0.01)
         .then(|| if origin_x < page_w * 0.5 { BgSpan::Left } else { BgSpan::Right });
+
+    // Resolve frames against the printable page width, then shift into spread-mm space.
+    let rooms_mm_raw = resolve_frames_mm(&spread.layout, layout_w, ph, bleed);
+    // Sort by z_index so lower-z frames are painted first.
+    let mut rooms_mm: Vec<_> = rooms_mm_raw.iter().map(|(id, r)| {
+        (*id, Rect::new(r.x + layout_offset_x, r.y, r.w, r.h))
+    }).collect();
+    rooms_mm.sort_by_key(|(face_id, _)| {
+        spread.layout.faces.get(face_id).map(|f| f.z_index).unwrap_or(0)
+    });
+
+    // Background photos: each is fitted to its page(s) incl. bleed. A spread
+    // job clips Left/Right photos at the fold and never prints the endpaper's
+    // blank page; a single-page job prints only its own page's photo (plus a
+    // Spread one), over the whole media incl. the gutter bleed.
+    let printed_x = match endpaper_side {
+        Some("left")  => Rect::new(page_w, -bleed, spread_w - page_w + bleed, total_h),
+        Some("right") => Rect::new(-bleed, -bleed, page_w + bleed, total_h),
+        _             => Rect::new(-bleed, -bleed, spread_w + 2.0 * bleed, total_h),
+    };
+    let backgrounds = spread.bg_images.iter()
+        .filter(|bg| bg.opacity > 0.0 && bg.image.image_id.is_some())
+        .filter_map(|bg| {
+            let rect = doc.bg_rect_mm(spread, bg.span, bleed);
+            let shown = match job_page {
+                Some(side) if bg.span != BgSpan::Spread && bg.span != side => return None,
+                Some(_) => rect,
+                None => intersect_rect(&doc.bg_clip_mm(spread, bg.span, bleed), &printed_x)?,
+            };
+            let visible = intersect_rect(&shown, &window)?;
+            Some((bg, frame_page_rect(&rect, origin_x), frame_page_rect(&visible, origin_x)))
+        })
+        .collect();
+
+    JobPlan {
+        spread, spread_w, page_w, bleed, total_w, total_h, origin_x, trim_w,
+        endpaper_side, region, job_page, rooms_mm, backgrounds,
+    }
+}
+
+/// Where a prepared photo goes on its page.
+#[derive(Clone, Copy)]
+enum Slot {
+    /// Index into `JobPlan::backgrounds`.
+    Background(usize),
+    /// Frame (face) id.
+    Frame(u32),
+}
+
+/// One photo placement on a page, as plain data: everything `prepare_image`
+/// needs besides the photo itself. Preparation workers receive these.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct PrepTask {
+    pub image_id: String,
+    /// Frame (or fitted background) rect and its visible part, page mm.
+    frame: [f32; 4],
+    visible: [f32; 4],
+    bleed: f32,
+    ph: f32,
+    pan_x: f32,
+    pan_y: f32,
+    scale: f32,
+    rotation_deg: f32,
+    flip_h: bool,
+    flip_v: bool,
+    print_dpi: f32,
+}
+
+fn rect_arr(r: &Rect) -> [f32; 4] { [r.x, r.y, r.w, r.h] }
+fn arr_rect(a: &[f32; 4]) -> Rect { Rect::new(a[0], a[1], a[2], a[3]) }
+
+impl PrepTask {
+    fn new(image_id: &str, frame: &Rect, visible: &Rect, bleed: f32, ph: f32,
+           im: &crate::grid_layout::ImageContent, print_dpi: f32) -> Self {
+        PrepTask {
+            image_id: image_id.to_string(),
+            frame: rect_arr(frame), visible: rect_arr(visible), bleed, ph,
+            pan_x: im.pan_x, pan_y: im.pan_y, scale: im.scale, rotation_deg: im.rotation_deg,
+            flip_h: im.flip_h, flip_v: im.flip_v, print_dpi,
+        }
+    }
+
+    fn prepare(&self, decoded: &DecodedImage, times: &mut SpreadTimes) -> Option<Prepared> {
+        prepare_image(
+            decoded, &arr_rect(&self.frame), &arr_rect(&self.visible), self.bleed, self.ph,
+            self.pan_x, self.pan_y, self.scale, self.rotation_deg, self.flip_h, self.flip_v,
+            self.print_dpi, times,
+        )
+    }
+
+    /// Decoded size that prints this placement (see `print_need`).
+    fn need(&self, dims: Option<(u32, u32)>) -> (u32, u32) {
+        need_px(dims, &arr_rect(&self.frame), self.scale, self.rotation_deg, self.print_dpi)
+    }
+}
+
+/// The photo placements of a page in a fixed order: backgrounds, then the
+/// visible frames that hold a photo, lowest z first.
+fn plan_tasks(plan: &JobPlan, ph: f32, print_dpi: f32) -> Vec<(Slot, PrepTask)> {
+    let mut tasks = Vec::new();
+    for (i, (bg, rect, visible)) in plan.backgrounds.iter().enumerate() {
+        let Some(id) = bg.image.image_id.as_deref() else { continue };
+        tasks.push((Slot::Background(i), PrepTask::new(id, rect, visible, plan.bleed, ph, &bg.image, print_dpi)));
+    }
+    for (face_id, spread_rect) in &plan.rooms_mm {
+        if intersect_rect(spread_rect, &plan.region).is_none() { continue }
+        let Some(face) = plan.spread.layout.faces.get(face_id) else { continue };
+        let Some(id) = face.image.image_id.as_deref() else { continue };
+        let fp = frame_page_rect(spread_rect, plan.origin_x);
+        tasks.push((Slot::Frame(*face_id), PrepTask::new(id, &fp, &fp, plan.bleed, ph, &face.image, print_dpi)));
+    }
+    tasks
+}
+
+/// Phase 2 — render the next pending page job into the PDF.
+/// Call this `jobs.len()` times (once per output page). Photos prepared by
+/// other workers (`stage_prepared`) are used as they are; the rest are
+/// decoded and prepared here. Returns per-phase timing data.
+pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookDocument) -> SpreadTimes {
+    let i = state.next_job;
+    if i >= state.jobs.len() { return SpreadTimes::default(); }
+    let ph = state.ph;
+    let plan = plan_job(doc, &state.jobs[i], state.bleed, ph);
+    let tasks = plan_tasks(&plan, ph, state.print_dpi);
+    let spread = plan.spread;
+    let (bleed, total_w, total_h, page_w, spread_w) =
+        (plan.bleed, plan.total_w, plan.total_h, plan.page_w, plan.spread_w);
+    let (origin_x, trim_w, endpaper_side, job_page) =
+        (plan.origin_x, plan.trim_w, plan.endpaper_side, plan.job_page);
+
+    let layer = state.layers[i].clone();
+
+    // Spread-space x → page-media x for this job's page.
+    let to_page_x = |spread_x: f32| spread_x - origin_x + bleed;
+
+    // White base background.
+    layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
+    fill_rect(&layer, 0.0, 0.0, total_w, total_h);
 
     // Per-page background colors — skip the non-printable side for endpaper spreads.
     // Off-page fills are clipped away by the page's MediaBox.
@@ -485,94 +641,62 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
         fill_rect(&layer, to_page_x(spread_w - page_w), 0.0, page_w + bleed, total_h);
     }
 
-    // Resolve frames against the printable page width, then shift into spread-mm space.
-    let rooms_mm_raw = resolve_frames_mm(
-        &spread.layout, layout_w, ph, bleed,
-    );
-    // Sort by z_index so lower-z frames are painted first.
-    let mut rooms_mm: Vec<_> = rooms_mm_raw.iter().map(|(id, r)| {
-        (*id, Rect::new(r.x + layout_offset_x, r.y, r.w, r.h))
-    }).collect();
-    rooms_mm.sort_by_key(|(face_id, _)| {
-        spread.layout.faces.get(face_id).map(|f| f.z_index).unwrap_or(0)
-    });
+    // Work done by preparation workers counts towards this page.
+    let mut times = std::mem::take(&mut state.prep_times);
 
-    // Pre-pass: compute the minimum decoded resolution needed for each image on
-    // this spread so the JPEG scale-factor decode uses the right 1/N.
-    // Safety factor 1.5× covers cover-scale overflow and moderate rotation.
-    let mut image_need: HashMap<&str, (u32, u32)> = HashMap::new();
-    for (face_id, spread_rect) in &rooms_mm {
-        let Some(_clipped) = intersect_rect(spread_rect, &region) else { continue };
-        let Some(face) = spread.layout.faces.get(face_id) else { continue };
-        if let Some(ref img_id) = face.image.image_id {
-            let fp = frame_page_rect(spread_rect, origin_x);
-            let (need_w, need_h) = state.print_need(img_id, &fp, face.image.scale, face.image.rotation_deg);
-            let e = image_need.entry(img_id.as_str()).or_insert((0, 0));
-            e.0 = e.0.max(need_w);
-            e.1 = e.1.max(need_h);
-        }
-    }
-
-    // Background photos: each is fitted to its page(s) incl. bleed. A spread
-    // job clips Left/Right photos at the fold and never prints the endpaper's
-    // blank page; a single-page job prints only its own page's photo (plus a
-    // Spread one), over the whole media incl. the gutter bleed. The decode
-    // need follows the whole background rect — the photo is fitted to it.
-    let printed_x = match endpaper_side {
-        Some("left")  => Rect::new(page_w, -bleed, spread_w - page_w + bleed, total_h),
-        Some("right") => Rect::new(-bleed, -bleed, page_w + bleed, total_h),
-        _             => Rect::new(-bleed, -bleed, spread_w + 2.0 * bleed, total_h),
-    };
-    let backgrounds: Vec<(&crate::page::BackgroundImage, Rect, Rect)> = spread.bg_images.iter()
-        .filter(|bg| bg.opacity > 0.0 && bg.image.image_id.is_some())
-        .filter_map(|bg| {
-            let rect = doc.bg_rect_mm(spread, bg.span, bleed);
-            let shown = match job_page {
-                Some(side) if bg.span != BgSpan::Spread && bg.span != side => return None,
-                Some(_) => rect,
-                None => intersect_rect(&doc.bg_clip_mm(spread, bg.span, bleed), &printed_x)?,
-            };
-            let visible = intersect_rect(&shown, &window)?;
-            Some((bg, frame_page_rect(&rect, origin_x), frame_page_rect(&visible, origin_x)))
-        })
+    // Photos prepared elsewhere are used as they are. For the rest, one
+    // decode per photo serves all its placements on the page, at the largest
+    // size any of them needs.
+    let mut ready: Vec<Option<Prepared>> = tasks.iter().enumerate()
+        .map(|(k, _)| state.prepared.remove(&(i, k)))
         .collect();
-    for (bg, rect, _) in &backgrounds {
-        let Some(img_id) = bg.image.image_id.as_deref() else { continue };
-        let (need_w, need_h) = state.print_need(img_id, rect, bg.image.scale, bg.image.rotation_deg);
-        let e = image_need.entry(img_id).or_insert((0, 0));
-        e.0 = e.0.max(need_w);
-        e.1 = e.1.max(need_h);
+    let mut image_need: HashMap<String, (u32, u32)> = HashMap::new();
+    for (k, (_, task)) in tasks.iter().enumerate() {
+        if ready[k].is_some() { continue; }
+        let (w, h) = state.print_need(&task);
+        let e = image_need.entry(task.image_id.clone()).or_insert((0, 0));
+        e.0 = e.0.max(w);
+        e.1 = e.1.max(h);
+    }
+    for (k, (_, task)) in tasks.iter().enumerate() {
+        if ready[k].is_some() { continue; }
+        let (need_w, need_h) = image_need.get(&task.image_id).copied().unwrap_or((0, 0));
+        let t = now_ms();
+        state.ensure_decoded_scaled(&task.image_id, need_w, need_h);
+        times.decode_ms += now_ms() - t;
+        if let Some(decoded) = state.decoded.get(&task.image_id) {
+            ready[k] = task.prepare(decoded, &mut times);
+        }
     }
 
     type CropKey = (String, u32, u32, u32, u32);
     let mut xobj_cache: HashMap<CropKey, XObjectRef> = HashMap::new();
-    let mut times = SpreadTimes::default();
+    let mut prepared: HashMap<u32, Prepared> = HashMap::new();
+    let mut bg_prepared: HashMap<usize, Prepared> = HashMap::new();
+    for ((slot, task), prep) in tasks.iter().zip(ready) {
+        let Some(prep) = prep else { continue };
+        let key: CropKey = (task.image_id.clone(), prep.crop.left, prep.crop.top, prep.crop.width, prep.crop.height);
+        let xobj_ref = xobj_cache.entry(key).or_insert_with(|| layer.add_image(prep.xobj.clone())).clone();
+        let prep = Prepared { xobj_ref: Some(xobj_ref), ..prep };
+        match *slot {
+            Slot::Background(b) => { bg_prepared.insert(b, prep); }
+            Slot::Frame(f) => { prepared.insert(f, prep); }
+        }
+        times.image_count += 1;
+    }
 
     // Pass 0: background photos, over the colour fills and under every frame.
-    for (bg, rect, visible) in &backgrounds {
-        let Some(img_id) = bg.image.image_id.as_deref() else { continue };
-        let (need_w, need_h) = image_need.get(img_id).copied().unwrap_or((0, 0));
-        let t = now_ms();
-        state.ensure_decoded_scaled(img_id, need_w, need_h);
-        times.decode_ms += now_ms() - t;
-        let Some(decoded_img) = state.decoded.get(img_id) else { continue };
-        let im = &bg.image;
-        let Some(prep) = prepare_image(
-            decoded_img, rect, visible, bleed, ph,
-            im.pan_x, im.pan_y, im.scale, im.rotation_deg, im.flip_h, im.flip_v,
-            state.print_dpi, &mut times,
-        ) else { continue };
-        let key: CropKey = (img_id.to_string(), prep.crop.left, prep.crop.top, prep.crop.width, prep.crop.height);
-        let xobj_ref = xobj_cache.entry(key).or_insert_with(|| layer.add_image(prep.xobj.clone())).clone();
+    for (b, (bg, _, visible)) in plan.backgrounds.iter().enumerate() {
+        let Some(prep) = bg_prepared.get(&b) else { continue };
+        let Some(xobj_ref) = prep.xobj_ref.clone() else { continue };
         let opacity = bg.opacity.min(1.0);
         if opacity < 1.0 {
             layer.save_graphics_state();
             layer.set_fill_and_stroke_alpha(opacity, opacity);
         }
         let clip = RRect::new(visible.x, visible.y, visible.w, visible.h, [0.0; 4]);
-        paint_image(&layer, xobj_ref, &prep, &clip, 0.0, bleed, ph);
+        paint_image(&layer, xobj_ref, prep, &clip, 0.0, bleed, ph);
         if opacity < 1.0 { layer.restore_graphics_state(); }
-        times.image_count += 1;
     }
 
     // Crop marks sit over the page backgrounds (colour and photo), as before frames.
@@ -580,52 +704,14 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
         draw_crop_marks(&layer, bleed, trim_w, ph);
     }
 
-    // Pass 1: prepare per-frame placement data and deduplicate crops.
-    // Images are decoded on demand immediately before use so the LRU budget
-    // never evicts an image before it has been rendered.
-    let mut prepared: HashMap<u32, Prepared> = HashMap::new();
-
-    for (face_id, spread_rect) in &rooms_mm {
-        let Some(_clipped) = intersect_rect(spread_rect, &region) else { continue };
-        let Some(face) = spread.layout.faces.get(face_id) else { continue };
-
-        let frame_page       = frame_page_rect(spread_rect, origin_x);
-
-        if let Some(ref img_id) = face.image.image_id {
-            let (need_w, need_h) = image_need.get(img_id.as_str()).copied().unwrap_or((0, 0));
-            let t = now_ms();
-            state.ensure_decoded_scaled(img_id, need_w, need_h);
-            times.decode_ms += now_ms() - t;
-
-            if let Some(decoded_img) = state.decoded.get(img_id.as_str()) {
-                if let Some(prep) = prepare_image(
-                    decoded_img, &frame_page, &frame_page, bleed, ph,
-                    face.image.pan_x, face.image.pan_y,
-                    face.image.scale, face.image.rotation_deg,
-                    face.image.flip_h, face.image.flip_v,
-                    state.print_dpi,
-                    &mut times,
-                ) {
-                    let key: CropKey = (
-                        img_id.clone(),
-                        prep.crop.left, prep.crop.top,
-                        prep.crop.width, prep.crop.height,
-                    );
-                    let xobj_ref = xobj_cache.entry(key).or_insert_with(|| {
-                        layer.add_image(prep.xobj.clone())
-                    }).clone();
-                    prepared.insert(*face_id, Prepared { xobj_ref: Some(xobj_ref), ..prep });
-                    times.image_count += 1;
-                }
-            }
-        }
-    }
+    let rooms_mm = &plan.rooms_mm;
+    let region = plan.region;
 
     // Pass 2: paint frames in z-order — shadow, image, then border per frame —
     // so that a frame's border is never drawn on top of a higher-z-index
     // frame's image, and its shadow falls on the frames below it.
     let mut shadow_cache: HashMap<ShadowKey, XObjectRef> = HashMap::new();
-    for (face_id, spread_rect) in &rooms_mm {
+    for (face_id, spread_rect) in rooms_mm.iter() {
         let Some(_clipped) = intersect_rect(spread_rect, &region) else { continue };
         let Some(face) = spread.layout.faces.get(face_id) else { continue };
         let frame_page = frame_page_rect(spread_rect, origin_x);
@@ -669,7 +755,7 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
         .filter(|t| intersect_rect(&text_bounds_mm(t, &state.fonts), &region).is_some())
         .cloned().collect();
     printable_texts.extend(
-        page_number_elements(doc, spread_idx, &state.fonts).into_iter()
+        page_number_elements(doc, state.jobs[i].spread_idx, &state.fonts).into_iter()
             .filter(|t| t.x_mm >= origin_x && t.x_mm < origin_x + trim_w),
     );
     if !printable_texts.is_empty() {
@@ -681,6 +767,7 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
     }
 
     state.release_after(i);
+    state.prepared.retain(|&(job, _), _| job > i);
     state.next_job += 1;
     times
 }
@@ -791,6 +878,138 @@ fn apply_orientation(d: DecodedImage, orientation: u8) -> DecodedImage {
     };
     let (orig_w, orig_h) = if orientation >= 5 { (d.orig_h, d.orig_w) } else { (d.orig_w, d.orig_h) };
     DecodedImage { img, orig_w, orig_h, ..d }
+}
+
+/// Decoded size (displayed orientation, whole photo) that prints a photo of
+/// `dims` at `dpi` in `frame`: its rendered size on paper, from the same
+/// cover/rotation/zoom maths as `prepare_image`, plus 2 % for rounding. A JPEG
+/// then decodes at the coarsest 1/N scale that still reaches it. Without
+/// dimensions it falls back to 1.5× the frame.
+fn need_px(dims: Option<(u32, u32)>, frame: &Rect, user_scale: f32, rotation_deg: f32, dpi: f32) -> (u32, u32) {
+    let Some((w, h)) = dims else {
+        return (
+            ((frame.w / 25.4 * dpi) * 1.5).ceil() as u32,
+            ((frame.h / 25.4 * dpi) * 1.5).ceil() as u32,
+        );
+    };
+    // With pixel dimensions in, total_scale is mm per source pixel.
+    let (_, _, total_scale) = image_cover_factors(frame.w, frame.h, w as f32, h as f32, rotation_deg, user_scale);
+    let px = |n: u32| (n as f32 * total_scale / 25.4 * dpi * 1.02).ceil() as u32;
+    (px(w), px(h))
+}
+
+/// Decode `bytes` upright (EXIF orientation applied) at the coarsest scale
+/// that still covers `need_w × need_h` displayed pixels.
+fn decode_for(bytes: &[u8], need_w: u32, need_h: u32) -> Option<DecodedImage> {
+    // The need is in displayed orientation; a quarter turn swaps the axes of
+    // the stored pixels.
+    let orientation = exif_orientation(bytes);
+    let (dec_w, dec_h) = if orientation >= 5 { (need_h, need_w) } else { (need_w, need_h) };
+    let decoded = jpeg_scaled_decode(bytes, dec_w, dec_h).or_else(|| decode_image_bytes(bytes))?;
+    Some(apply_orientation(decoded, orientation))
+}
+
+fn add_times(sum: &mut SpreadTimes, t: &SpreadTimes) {
+    sum.decode_ms += t.decode_ms;
+    sum.crop_ms += t.crop_ms;
+    sum.resample_ms += t.resample_ms;
+    sum.color_ms += t.color_ms;
+    sum.encode_ms += t.encode_ms;
+}
+
+/// Prepare one photo placement (a `PrepTask` as JSON) from the photo's
+/// encoded bytes, for `stage_prepared` in the exporting worker. Returns an
+/// empty vector when the task can't be prepared here (unreadable photo, or a
+/// non-JPEG source, whose image object isn't a plain JPEG): the exporting
+/// worker then prepares it itself.
+pub(crate) fn prepare_task(task_json: &str, bytes: &[u8]) -> Vec<u8> {
+    (|| {
+        let task: PrepTask = serde_json::from_str(task_json).ok()?;
+        let mut times = SpreadTimes::default();
+        let t = now_ms();
+        let need = task.need(source_dims(bytes));
+        let decoded = decode_for(bytes, need.0, need.1)?;
+        times.decode_ms += now_ms() - t;
+        if !decoded.is_jpeg { return None; }
+        let prep = task.prepare(&decoded, &mut times)?;
+        encode_prepared(&prep, &times)
+    })().unwrap_or_default()
+}
+
+/// Placement of a prepared photo; the JPEG data follows it on the wire.
+#[derive(Serialize, Deserialize)]
+struct PreparedHeader {
+    width: usize,
+    height: usize,
+    crop: [u32; 4],
+    new_x_mm: f32,
+    new_y_mm: f32,
+    final_scale_x: f32,
+    final_scale_y: f32,
+    /// Rotation angle (CCW degrees) and centre in source pixels.
+    rotate: Option<(f32, usize, usize)>,
+    dpi: f32,
+    times: [f64; 5],
+}
+
+/// `[u32 LE header length][JSON header][JPEG bytes]`. Only plain RGB JPEG
+/// image objects travel; anything else is prepared where it is drawn.
+fn encode_prepared(p: &Prepared, t: &SpreadTimes) -> Option<Vec<u8>> {
+    let x = &p.xobj;
+    if !matches!(x.image_filter, Some(ImageFilter::DCT)) || !matches!(x.color_space, ColorSpace::Rgb)
+        || x.smask.is_some() || x.clipping_bbox.is_some() {
+        return None;
+    }
+    let header = serde_json::to_vec(&PreparedHeader {
+        width: x.width.0,
+        height: x.height.0,
+        crop: [p.crop.left, p.crop.top, p.crop.width, p.crop.height],
+        new_x_mm: p.new_x_mm,
+        new_y_mm: p.new_y_mm,
+        final_scale_x: p.final_scale_x,
+        final_scale_y: p.final_scale_y,
+        rotate: p.rotate.as_ref().map(|r| (r.angle_ccw_degrees, r.rotation_center_x.0, r.rotation_center_y.0)),
+        dpi: p.dpi,
+        times: [t.decode_ms, t.crop_ms, t.resample_ms, t.color_ms, t.encode_ms],
+    }).ok()?;
+    let mut out = Vec::with_capacity(4 + header.len() + x.image_data.len());
+    out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&x.image_data);
+    Some(out)
+}
+
+fn decode_prepared(bytes: &[u8]) -> Option<(Prepared, SpreadTimes)> {
+    let len = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?) as usize;
+    let h: PreparedHeader = serde_json::from_slice(bytes.get(4..4 + len)?).ok()?;
+    let jpeg = bytes.get(4 + len..)?.to_vec();
+    if jpeg.is_empty() { return None; }
+    let prep = Prepared {
+        xobj: ImageXObject {
+            width: Px(h.width),
+            height: Px(h.height),
+            color_space: ColorSpace::Rgb,
+            bits_per_component: ColorBits::Bit8,
+            interpolate: true,
+            image_data: jpeg,
+            image_filter: Some(ImageFilter::DCT),
+            smask: None,
+            clipping_bbox: None,
+        },
+        xobj_ref: None,
+        crop: CropRect { left: h.crop[0], top: h.crop[1], width: h.crop[2], height: h.crop[3] },
+        new_x_mm: h.new_x_mm,
+        new_y_mm: h.new_y_mm,
+        final_scale_x: h.final_scale_x,
+        final_scale_y: h.final_scale_y,
+        rotate: h.rotate.map(|(a, cx, cy)| ImageRotation {
+            angle_ccw_degrees: a, rotation_center_x: Px(cx), rotation_center_y: Px(cy),
+        }),
+        dpi: h.dpi,
+    };
+    let t = h.times;
+    let times = SpreadTimes { decode_ms: t[0], crop_ms: t[1], resample_ms: t[2], color_ms: t[3], encode_ms: t[4], image_count: 0 };
+    Some((prep, times))
 }
 
 /// Full-size pixel dimensions as displayed (EXIF orientation applied), read
@@ -1920,6 +2139,57 @@ mod tests {
         assert_eq!((d.img.width(), d.img.height()), (400, 300));
         assert_eq!((d.orig_w, d.orig_h), (800, 600));
         assert!(jpeg_scaled_decode(&bytes, 500, 200).is_none(), "needs the full size");
+    }
+
+    #[test]
+    fn prepared_photos_match_the_local_path() {
+        use base64::Engine;
+        let b64 = |w, h| base64::engine::general_purpose::STANDARD.decode(make_jpeg(w, h).0).unwrap();
+        let mut doc = doc_with_n_frames(3, "a");
+        let faces: Vec<u32> = doc.spreads[1].layout.faces.keys().copied().collect();
+        let photos = [("a", b64(800, 600)), ("b", oriented_jpeg(6, true)), ("c", b64(1600, 900))];
+        for (n, f) in faces.iter().enumerate() {
+            let id = photos[n % photos.len()].0;
+            let im = &mut doc.spreads[1].layout.faces.get_mut(f).unwrap().image;
+            im.image_id = Some(id.to_string());
+            im.rotation_deg = 7.0;
+            im.pan_x = 0.3;
+        }
+        let src: HashMap<String, Vec<u8>> = photos.iter().map(|(id, b)| (id.to_string(), b.clone())).collect();
+        let state = pdf_export_begin_with_bytes(&doc, src.clone(), FontRegistry::new(), ExportTarget::All).unwrap();
+        let tasks = state.all_tasks(&doc);
+        let job = tasks.iter().position(|t| !t.is_empty()).unwrap();
+        assert_eq!(tasks[job].len(), faces.len());
+
+        // Each prepared placement equals the one the page would make itself.
+        let plan = plan_job(&doc, &state.jobs[job], state.bleed, state.ph);
+        for (task, (_, local_task)) in tasks[job].iter().zip(plan_tasks(&plan, state.ph, state.print_dpi)) {
+            let bytes = &src[&task.image_id];
+            let (remote, _) = decode_prepared(&prepare_task(&serde_json::to_string(task).unwrap(), bytes)).unwrap();
+            let need = local_task.need(source_dims(bytes));
+            let local = local_task.prepare(&decode_for(bytes, need.0, need.1).unwrap(), &mut SpreadTimes::default()).unwrap();
+            assert_eq!(remote.xobj.image_data, local.xobj.image_data);
+            assert_eq!((remote.xobj.width.0, remote.xobj.height.0), (local.xobj.width.0, local.xobj.height.0));
+            assert_eq!((remote.crop.left, remote.crop.top, remote.crop.width, remote.crop.height),
+                       (local.crop.left, local.crop.top, local.crop.width, local.crop.height));
+            assert_eq!((remote.new_x_mm, remote.new_y_mm, remote.final_scale_x, remote.final_scale_y),
+                       (local.new_x_mm, local.new_y_mm, local.final_scale_x, local.final_scale_y));
+            assert_eq!(remote.rotate.map(|r| r.rotation_center_x.0), local.rotate.map(|r| r.rotation_center_x.0));
+        }
+
+        // A page whose photos all arrived prepared needs no source bytes.
+        let mut state = pdf_export_begin_with_bytes(&doc, HashMap::new(), FontRegistry::new(), ExportTarget::All).unwrap();
+        let mut drawn = 0;
+        while state.next_job < state.jobs.len() {
+            let j = state.next_job;
+            for (k, task) in tasks[j].iter().enumerate() {
+                state.stage_prepared(j, k, &prepare_task(&serde_json::to_string(task).unwrap(), &src[&task.image_id]));
+            }
+            assert!(state.pending_images(&doc).is_empty());
+            drawn += pdf_export_spread_one(&mut state, &doc).image_count;
+        }
+        assert_eq!(drawn as usize, faces.len());
+        assert_valid_pdf(&pdf_export_finish(state));
     }
 
     #[test]

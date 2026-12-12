@@ -378,6 +378,23 @@ impl PhotobookEditor {
         }
     }
 
+    /// JSON `PrepTask[][]`: the photo placements of every page of the
+    /// running export (one pass), by page. Preparation workers turn each into
+    /// a ready image object with `pdf_prepare_task`; `[]` when no export runs.
+    pub fn pdf_export_tasks(&self) -> String {
+        let tasks = self.pdf_state.as_ref().map(|s| s.all_tasks(&self.doc)).unwrap_or_default();
+        serde_json::to_string(&tasks).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// Hand over the `pdf_prepare_task` result for task `task` of page `page`
+    /// before that page is rendered. An empty or malformed result is ignored
+    /// (the page then prepares that photo itself).
+    pub fn pdf_stage_prepared(&mut self, page: u32, task: u32, bytes: Vec<u8>) {
+        if let Some(state) = self.pdf_state.as_mut() {
+            state.stage_prepared(page as usize, task as usize, &bytes);
+        }
+    }
+
     /// JSON array of the image ids the next `pdf_export_spread` draws that are
     /// not staged yet. Staging page by page keeps only the photos in flight in
     /// memory; each is freed after its last page.
@@ -598,4 +615,14 @@ fn estimate_doc_bytes(doc: &crate::page::PhotobookDocument) -> usize {
         bytes += s.bg_images.len() * 256;
     }
     bytes
+}
+
+/// Prepare one photo placement of a PDF export (a `PrepTask` from
+/// `pdf_export_tasks`, as JSON) from the photo's encoded bytes: decode at the
+/// needed scale, crop, resample, convert to sRGB and encode. Runs in
+/// preparation workers in parallel; the result goes to `pdf_stage_prepared`.
+/// Empty when this photo has to be prepared by the exporting worker itself.
+#[wasm_bindgen]
+pub fn pdf_prepare_task(task_json: &str, bytes: &[u8]) -> Vec<u8> {
+    crate::pdf::prepare_task(task_json, bytes)
 }

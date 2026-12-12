@@ -76,6 +76,7 @@ function logExportProfile(main: MainThreadTimings, worker: ExportWorkerTimings, 
     `│   stage images:              ${ms(worker.stageImagesMs)}`,
     `│   stage fonts:               ${ms(worker.stageFontsMs)}`,
     `│   begin:                     ${ms(worker.beginMs)}`,
+    `│   prep workers:              ${worker.prepWorkers} (pages waited ${ms(worker.waitPrepMs)})`,
     `│   spreads (${worker.perSpreadMs.length}):              ${ms(totalSpreadsMs)}`,
     ...worker.perSpreadMs.map((t, i) => {
       const p = worker.perSpreadPhases[i];
