@@ -176,6 +176,8 @@ pub(crate) struct PdfExportState {
     pub(crate) image_src: HashMap<String, Vec<u8>>,
     /// Index of the last job that draws each image.
     last_use:          HashMap<String, usize>,
+    /// Displayed full-size pixel dimensions, read from each image's header.
+    dims:              HashMap<String, Option<(u32, u32)>>,
     /// LRU cache of decoded images, bounded by `DECODED_IMAGE_BUDGET_BYTES`.
     decoded:           HashMap<String, DecodedImage>,
     decoded_order:     std::collections::VecDeque<String>,
@@ -242,6 +244,31 @@ impl PdfExportState {
         }
     }
 
+    /// Decoded size (displayed orientation, whole photo) that prints `id` at
+    /// `print_dpi` in `frame`: the photo's rendered size on paper, from the
+    /// same cover/rotation/zoom maths as `prepare_image`, plus 2 % for
+    /// rounding. A JPEG then decodes at the coarsest 1/N scale that still
+    /// reaches it. Without readable dimensions it falls back to 1.5× the frame.
+    fn print_need(&mut self, id: &str, frame: &Rect, user_scale: f32, rotation_deg: f32) -> (u32, u32) {
+        let dpi = self.print_dpi;
+        let src = &self.image_src;
+        let dims = *self.dims.entry(id.to_string())
+            .or_insert_with(|| src.get(id).and_then(|b| source_dims(b)));
+        let Some((w, h)) = dims else {
+            return (
+                ((frame.w / 25.4 * dpi) * 1.5).ceil() as u32,
+                ((frame.h / 25.4 * dpi) * 1.5).ceil() as u32,
+            );
+        };
+        let (_, _, total_scale) = image_cover_factors(
+            frame.w, frame.h, w as f32, h as f32, rotation_deg, user_scale,
+        );
+        // total_scale is mm per source pixel here (the photo's native size in
+        // "mm" is its pixel count); px needed = rendered mm / 25.4 × dpi.
+        let px = |n: u32| (n as f32 * total_scale / 25.4 * dpi * 1.02).ceil() as u32;
+        (px(w), px(h))
+    }
+
     /// Ids the next job draws that are not staged yet (empty when done).
     pub(crate) fn pending_images(&self, doc: &PhotobookDocument) -> Vec<String> {
         let Some(job) = self.jobs.get(self.next_job) else { return Vec::new() };
@@ -261,6 +288,7 @@ impl PdfExportState {
         for id in done {
             self.last_use.remove(&id);
             self.image_src.remove(&id);
+            self.dims.remove(&id);
             if let Some(d) = self.decoded.remove(&id) {
                 self.decoded_bytes = self.decoded_bytes.saturating_sub(decoded_size_bytes(&d));
                 self.decoded_order.retain(|x| *x != id);
@@ -347,6 +375,7 @@ pub(crate) fn pdf_export_begin_with_bytes(
         layers,
         image_src,
         last_use,
+        dims: HashMap::new(),
         decoded: HashMap::new(),
         decoded_order: std::collections::VecDeque::new(),
         decoded_bytes: 0,
@@ -477,8 +506,7 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
         let Some(face) = spread.layout.faces.get(face_id) else { continue };
         if let Some(ref img_id) = face.image.image_id {
             let fp = frame_page_rect(spread_rect, origin_x);
-            let need_w = ((fp.w / 25.4 * state.print_dpi) * 1.5).ceil() as u32;
-            let need_h = ((fp.h / 25.4 * state.print_dpi) * 1.5).ceil() as u32;
+            let (need_w, need_h) = state.print_need(img_id, &fp, face.image.scale, face.image.rotation_deg);
             let e = image_need.entry(img_id.as_str()).or_insert((0, 0));
             e.0 = e.0.max(need_w);
             e.1 = e.1.max(need_h);
@@ -510,8 +538,7 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
         .collect();
     for (bg, rect, _) in &backgrounds {
         let Some(img_id) = bg.image.image_id.as_deref() else { continue };
-        let need_w = ((rect.w / 25.4 * state.print_dpi) * 1.5).ceil() as u32;
-        let need_h = ((rect.h / 25.4 * state.print_dpi) * 1.5).ceil() as u32;
+        let (need_w, need_h) = state.print_need(img_id, rect, bg.image.scale, bg.image.rotation_deg);
         let e = image_need.entry(img_id).or_insert((0, 0));
         e.0 = e.0.max(need_w);
         e.1 = e.1.max(need_h);
@@ -726,8 +753,12 @@ fn jpeg_scaled_decode(bytes: &[u8], need_w: u32, need_h: u32) -> Option<DecodedI
     let denom = pick_scale_denom(orig_w, orig_h, need_w, need_h);
     if denom == 1 { return None; } // no benefit — caller will do a full decode
 
+    // `scale` takes the requested output size (the smallest IDCT scale that
+    // reaches it on either axis), not a ratio: ask for the 1/denom size.
     let mut dec = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
-    dec.scale(1u16, denom).ok()?;
+    let d = denom as u32;
+    let (sw, sh) = dec.scale(orig_w.div_ceil(d) as u16, orig_h.div_ceil(d) as u16).ok()?;
+    if (sw as u32) < need_w || (sh as u32) < need_h { return None; }
     let pixels = dec.decode().ok()?;
     let scaled_info = dec.info()?;
     let (sw, sh) = (scaled_info.width as u32, scaled_info.height as u32);
@@ -760,6 +791,23 @@ fn apply_orientation(d: DecodedImage, orientation: u8) -> DecodedImage {
     };
     let (orig_w, orig_h) = if orientation >= 5 { (d.orig_h, d.orig_w) } else { (d.orig_w, d.orig_h) };
     DecodedImage { img, orig_w, orig_h, ..d }
+}
+
+/// Full-size pixel dimensions as displayed (EXIF orientation applied), read
+/// from the header only.
+fn source_dims(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (w, h) = if image::guess_format(bytes).ok()? == image::ImageFormat::Jpeg {
+        let mut dec = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+        dec.read_info().ok()?;
+        let info = dec.info()?;
+        (info.width as u32, info.height as u32)
+    } else {
+        image::io::Reader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format().ok()?
+            .into_dimensions().ok()?
+    };
+    if w == 0 || h == 0 { return None; }
+    Some(if exif_orientation(bytes) >= 5 { (h, w) } else { (w, h) })
 }
 
 /// EXIF orientation (1–8) of a JPEG, 1 when it has none.
@@ -1863,6 +1911,18 @@ mod tests {
     }
 
     #[test]
+    fn scaled_jpeg_decode_keeps_the_needed_size() {
+        let (b64, _) = make_jpeg(800, 600);
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        // Half size (400×300) is the coarsest scale that still covers 300×200.
+        let d = jpeg_scaled_decode(&bytes, 300, 200).unwrap();
+        assert_eq!((d.img.width(), d.img.height()), (400, 300));
+        assert_eq!((d.orig_w, d.orig_h), (800, 600));
+        assert!(jpeg_scaled_decode(&bytes, 500, 200).is_none(), "needs the full size");
+    }
+
+    #[test]
     fn staged_images_follow_the_pages() {
         let mut doc = doc_single_frame(Some("a"));
         doc.add_spread();
@@ -2739,5 +2799,80 @@ mod tests {
             let _ = pdf_export_spread_one(&mut state, doc);
         }
         pdf_export_finish(state)
+    }
+}
+
+/// Export speed on real photos (ignored; release build):
+/// `EXPORT_BENCH_DIR=<folder of JPEGs> cargo test --release bench_export -- --ignored --nocapture`.
+/// Lays the photos out on spreads of 1–8 frames and prints time per photo by phase.
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::layout::SplitAxis;
+
+    #[test]
+    #[ignore]
+    fn bench_export() {
+        let Ok(dir) = std::env::var("EXPORT_BENCH_DIR") else { return };
+        let limit: usize = std::env::var("EXPORT_BENCH_N").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
+        let mut paths: Vec<_> = std::fs::read_dir(&dir).unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("jpg") || x.eq_ignore_ascii_case("jpeg")))
+            .collect();
+        paths.sort();
+        paths.truncate(limit);
+
+        let mut doc = PhotobookDocument::new(210.0, 297.0, 3.0);
+        let grids = [(1, 1), (2, 1), (2, 2), (3, 2), (4, 2)];
+        let mut next = 0;
+        let mut g = 0;
+        while next < paths.len() {
+            doc.add_spread();
+            let s = doc.spreads.len() - 1;
+            let (cols, rows) = grids[g % grids.len()];
+            g += 1;
+            let layout = &mut doc.spreads[s].layout;
+            let first = *layout.faces.keys().next().unwrap();
+            let (x0, y0, w, h) = layout.face_rect(first).unwrap();
+            let mut col_ids = vec![first];
+            for c in 1..cols {
+                let probe = layout.face_at(x0 + w * (c as f32 - 0.5) / cols as f32 + 0.01, y0 + h * 0.5).unwrap();
+                col_ids.push(layout.split_face(probe, x0 + w * c as f32 / cols as f32, SplitAxis::Vertical).unwrap());
+            }
+            let mut ids = Vec::new();
+            for &cid in &col_ids {
+                let mut cur = cid;
+                for r in 1..rows {
+                    let (_, ry, _, rh) = layout.face_rect(cur).unwrap();
+                    let _ = r;
+                    let new = layout.split_face(cur, ry + rh / (rows - ids.len() % rows.max(1)).max(1) as f32, SplitAxis::Horizontal).unwrap();
+                    ids.push(cur);
+                    cur = new;
+                }
+                ids.push(cur);
+            }
+            for fid in ids {
+                if next >= paths.len() { break; }
+                layout.faces.get_mut(&fid).unwrap().image.image_id = Some(next.to_string());
+                next += 1;
+            }
+        }
+
+        let mut src = HashMap::new();
+        for (i, p) in paths.iter().enumerate() { src.insert(i.to_string(), std::fs::read(p).unwrap()); }
+        let t0 = now_ms();
+        let mut state = pdf_export_begin_with_bytes(&doc, src, FontRegistry::new(), ExportTarget::All).unwrap();
+        let mut sum = SpreadTimes::default();
+        while state.next_job < state.jobs.len() {
+            let t = pdf_export_spread_one(&mut state, &doc);
+            sum.decode_ms += t.decode_ms; sum.crop_ms += t.crop_ms; sum.resample_ms += t.resample_ms;
+            sum.color_ms += t.color_ms; sum.encode_ms += t.encode_ms; sum.image_count += t.image_count;
+        }
+        let pdf = pdf_export_finish(state);
+        let total = now_ms() - t0;
+        let n = sum.image_count.max(1) as f64;
+        println!("{} photos, {:.0} ms total, {:.0} ms/photo: decode {:.0}, crop {:.0}, resample {:.0}, colour {:.0}, encode {:.0}; PDF {:.1} MB",
+            sum.image_count, total, total / n, sum.decode_ms / n, sum.crop_ms / n, sum.resample_ms / n,
+            sum.color_ms / n, sum.encode_ms / n, pdf.len() as f64 / 1048576.0);
     }
 }

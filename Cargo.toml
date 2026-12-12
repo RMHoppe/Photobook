@@ -9,3 +9,16 @@ printpdf = { path = "crates/printpdf-patched" }
 opt-level     = "z"
 lto           = true
 codegen-units = 1
+
+# Pixel crunching (decode, resample, colour, JPEG encode in the PDF export)
+# runs several times faster at full optimisation; the rest stays size-tuned.
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.jpeg-decoder]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.moxcms]
+opt-level = 3
