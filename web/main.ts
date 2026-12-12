@@ -904,7 +904,7 @@ function refreshBoxModel(): void {
   if (frameImageInfo) {
     frameImagePanel.show(frameImageInfo, (id, dims) => {
       editor.register_image_size(id, dims[0], dims[1]);
-      redraw();
+      commit(); // re-renders this panel with the size (and the effective DPI it enables)
     });
   } else {
     frameImagePanel.hide();
