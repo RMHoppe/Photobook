@@ -14,7 +14,7 @@ import type { InteractionMode, ModeState, InteractionContext } from './interacti
 import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, type PageLayoutRequest} from './wasm-bridge.js';
 import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets, ImageTarget } from './types.js';
 import { isSinglePageKind } from './types.js';
-import { getPrintShopSpec, PRINT_SHOP_SPECS, DEFAULT_PREFLIGHT_RULES } from './print-shop-specs.js';
+import { getPrintShopSpec, printShopOptionsHtml, DEFAULT_PREFLIGHT_RULES } from './print-shop-specs.js';
 import { OuterMarginDialog } from './outer-margin-dialog.js';
 import { InnerGapDialog } from './inner-gap-dialog.js';
 import type { InnerGaps } from './types.js';
@@ -2495,7 +2495,7 @@ refreshOrderButton();
 
   // Print-shop presets first ("None" = pick a size yourself).
   shopSel.innerHTML = '<option value="">None — choose page size</option>'
-    + PRINT_SHOP_SPECS.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+    + printShopOptionsHtml();
 
   // Page-format options (reused from Project Settings); default to the editor's
   // current size (A4 landscape, 297×210).

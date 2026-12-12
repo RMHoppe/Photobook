@@ -10,6 +10,7 @@
 // starting points to be replaced with real shop specs as shops are onboarded.
 
 import type { PrintShopSpec, PreflightRules } from './types.js';
+import { CEWE_FORMATS, CEWE_PRODUCTS } from './cewe-catalog.js';
 
 /** Rules used when no preset is selected: only warn about very low DPI. */
 export const DEFAULT_PREFLIGHT_RULES: PreflightRules = {
@@ -181,7 +182,55 @@ export const PRINT_SHOP_SPECS: PrintShopSpec[] = [
       check_gutter: true,
     },
   },
+  // CEWE photo books: one preset per format, 
+  // (Export… → CEWE project) rather than a PDF. Page size and bleed come from CEWE's
+  // catalogue; CEWE books start on a right-hand page opposite the inside
+  // cover and end on a left-hand one, which is the endpapers option. CEWE
+  // counts the pages between the inside covers: interior pages − 2 here
+  // (26 minimum; the export pads to CEWE's 4-page steps with blank pages).
+  ...CEWE_FORMATS.map((f): PrintShopSpec => {
+    const products = CEWE_PRODUCTS.filter(p => p.format === f.id);
+    const p = products[0];
+    return {
+      id: `cewe-${f.id}`,
+      name: `CEWE — Fotobuch ${f.name} (${f.pageW / 10}×${f.pageH / 10} cm)`,
+      cewe: { format: f.id },
+      settings: {
+        page_width_mm: f.pageW,
+        page_height_mm: f.pageH,
+        bleed_mm: p?.pageBleed ?? 3,
+        safe_zone_mm: p?.safe ?? 5,
+        print_dpi: 300,
+        endpapers: true,
+        export_crop_marks: false,
+        export_split_cover: false,
+        export_body_pages: false,
+        export_cover_pages: false,
+        cover_wrap_mm: 0,
+      },
+      rules: {
+        min_effective_dpi: 150,  // CEWE flags photos below ~120–210 dpi
+        min_interior_pages: Math.min(...products.map(q => q.minPages)) + 2,
+        max_interior_pages: Math.max(...products.map(q => q.maxPages)) + 2,
+        page_count_multiple_of: 2,
+        check_gutter: true,      // most CEWE formats are glued
+      },
+    };
+  }),
 ];
+
+/** `<option>`s for a preset `<select>`, grouped by shop ("Shop — Product"
+ *  names; names without a shop go under "Generic"). */
+export function printShopOptionsHtml(): string {
+  const groups = new Map<string, string[]>();
+  for (const s of PRINT_SHOP_SPECS) {
+    const i = s.name.indexOf(' — ');
+    const [shop, label] = i >= 0 ? [s.name.slice(0, i), s.name.slice(i + 3)] : ['Generic', s.name];
+    if (!groups.has(shop)) groups.set(shop, []);
+    groups.get(shop)!.push(`<option value="${s.id}">${label}</option>`);
+  }
+  return [...groups].map(([shop, opts]) => `<optgroup label="${shop}">${opts.join('')}</optgroup>`).join('');
+}
 
 export function getPrintShopSpec(id: string): PrintShopSpec | undefined {
   return PRINT_SHOP_SPECS.find(s => s.id === id);

@@ -3,7 +3,7 @@
 import type { ProjectSettingsData, PageNumbering } from './types.js';
 import { debounce } from './utils.js';
 import { numField, wrapField, bindInputs, fontFamilyOptions, setFontFamilySelect } from './ui-fields.js';
-import { PRINT_SHOP_SPECS, getPrintShopSpec } from './print-shop-specs.js';
+import { getPrintShopSpec, printShopOptionsHtml } from './print-shop-specs.js';
 export type { ProjectSettingsData };
 
 export type PageFormat = { value: string; label: string; w: number; h: number };
@@ -136,7 +136,7 @@ export class ProjectSettingsPanel {
     this._built = true;
     this.containerEl.dataset.panel = 'project';
     const specOptions = '<option value="">Custom settings</option>' +
-      PRINT_SHOP_SPECS.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+      printShopOptionsHtml();
     this.containerEl.innerHTML = `
       <div class="ps-two-col">
         <div class="ps-col">

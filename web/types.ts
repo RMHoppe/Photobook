@@ -658,6 +658,9 @@ export interface PrintShopSpec {
   /** Optional print-on-demand ordering hookup (see web/pod/registry.ts).
    *  Absent = the spec is download-only. */
   order?: { providerId: string; productId: string };
+  /** CEWE book format (cewe-catalog.ts): the CEWE export preselects its
+   *  products. Absent = not a CEWE preset. */
+  cewe?: { format: string };
 }
 
 /** Data exchanged between main.ts and SpreadSettingsPanel. */
@@ -798,4 +801,54 @@ export interface SpreadSpacing {
   margin_mm: number;
   gap_mm: number;
   has_images: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// CEWE export (export_cewe_mcf, cewe_export.rs)
+// ---------------------------------------------------------------------------
+
+/** A CEWE photo book article (see cewe-catalog.ts), sizes in mm. Rust reads
+ *  the geometry fields and ignores the descriptive ones. */
+export interface CeweProduct {
+  product: string;
+  artId: number;
+  name: string;
+  format: string;
+  cover: 'hard' | 'soft' | 'tacked';
+  material: string;
+  binding: string;
+  pageW: number;
+  pageH: number;
+  pageBleed: number;
+  safe: number;
+  coverW: number;
+  coverH: number;
+  coverBleedX: number;
+  coverBleedY: number;
+  spineBase: number;
+  spineBlock: number;
+  spinePerBlock: number;
+  minPages: number;
+  maxPages: number;
+  pageStep: number;
+}
+
+export interface CeweExportRequest {
+  product: CeweProduct;
+  /** Photo folder next to the .mcf, e.g. "Book_mcf-Dateien". */
+  imageDir: string;
+  folderId: string;
+  projectId: string;
+  /** "YYYY-MM-DD HH:MM" */
+  saveTime: string;
+  epochSecs: number;
+}
+
+export interface CeweExportResult {
+  mcf: string;
+  folderIdXml: string;
+  /** Photos to copy into imageDir, under these names. */
+  files: { imageId: string; name: string }[];
+  warnings: string[];
+  normalPages: number;
 }
