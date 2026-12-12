@@ -11,7 +11,13 @@
 
 ## Saving a project
 
-Click **Save** in the toolbar. You will be prompted for a filename; the file is saved as `<name>.photobook` to your Downloads folder (or wherever your browser saves files).
+Click **Save** in the toolbar or press **Cmd/Ctrl+S**. The first time, you choose a name and a place for the `<name>.photobook` file. After that, **Save** writes to the same file without asking. **Save As…** (**Cmd/Ctrl+Shift+S**) saves under a new file, which then becomes the project file.
+
+With **Save changes to this file automatically** ticked in the save dialog (the default), every change is written to the project file a couple of seconds after you make it. The label next to **Save** shows the state: *Saved*, *Saving…*, or *Unsaved changes*. After a reload the browser may need your permission again before the editor can write to the file. The label then reads *Autosave paused*, and one click on **Save** resumes it.
+
+Saving to a chosen file and saving automatically need Chrome or Edge. Other browsers download the file to your Downloads folder on every save, and keep your changes only in the [session autosave](#session-restore-autosave).
+
+If you close the tab with changes that are not in a project file, the browser asks you to confirm.
 
 The project file stores the complete layout, text, and styling. Images are stored as references to your local files — the actual image data is not bundled into the project file.
 
@@ -19,13 +25,13 @@ The project file stores the complete layout, text, and styling. Images are store
 
 ## Loading a project
 
-Click **Load** in the toolbar and select a `.photobook` file. The layout is restored immediately.
+Click **Load** in the toolbar and select a `.photobook` file. The layout is restored immediately, and **Save** then writes to that file.
 
 If images cannot be found at their original paths, a banner appears asking you to locate the folder. See [Re-linking missing images](#re-linking-missing-images) below.
 
 ## Session restore (autosave)
 
-While you work, the editor automatically keeps a snapshot of the current document in the browser's local storage (a couple of seconds after each change). If the tab is closed or crashes before you save, the next visit offers to **Restore your last session**. Restoring also tries to re-attach the last image folder you used — the browser may ask you to confirm folder access — so in most cases the book comes back complete without any file pickers.
+While you work, the editor automatically keeps a snapshot of the current document in the browser's local storage (a couple of seconds after each change, and when you switch tabs or close the window). If the tab is closed or crashes before you save, the next visit offers to **Restore your last session**. Restoring also tries to re-attach the last image folder you used — the browser may ask you to confirm folder access — so in most cases the book comes back complete without any file pickers. A restored session keeps saving to the project file it came from.
 
 The autosave lives only in this browser on this computer; it is not a substitute for saving your project to a `.photobook` file.
 

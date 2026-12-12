@@ -23,8 +23,8 @@ import { UndoManager } from './undo.js';
 import { InlineEditor } from './inline-editor.js';
 import { exportPdf } from './export.js';
 import { DocsPanel } from './docs-panel.js';
-import { saveProject, openProject } from './project-io.js';
-import { readAutosave, writeAutosave, clearAutosave, recentFolders, rememberFolder, folderPermission, readPrefs, writePrefs } from './persist.js';
+import { saveProject, openProject, writeProjectFile, serializeProject, filePermission, canWriteFiles } from './project-io.js';
+import { readAutosave, writeAutosave, clearAutosave, requestPersistentStorage, recentFolders, rememberFolder, folderPermission, readPrefs, writePrefs } from './persist.js';
 import { OrderDialog } from './pod/order-dialog.js';
 import { getOrderTarget } from './pod/registry.js';
 import { PAGE_FORMAT_GROUPS } from './sidebar-project-settings.js';
@@ -143,22 +143,144 @@ function commit(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Autosave — crash/close recovery. Debounced off redraw(): every edit ends in
-// a redraw, and the no-change guard makes navigation-only redraws free.
+// Autosave. Debounced off redraw(): every edit ends in a redraw, and the
+// no-change guards make navigation-only redraws free. Two targets:
+//  - IndexedDB, always: crash/close recovery offered on the start screen.
+//  - The open .photobook file, when the browser can write it again
+//    (File System Access API) and "save automatically" is on.
 // ---------------------------------------------------------------------------
 
 let _lastAutosaveJson = '';
 let _autosaveTimer: number | undefined;
+/** Project name: the last saved or opened file's name without extension. */
+let lastSaveName = 'project';
+/** The .photobook file Save writes to without a picker (null: none yet, or a
+ *  browser that can only download). */
+let projectFile: FileSystemFileHandle | null = null;
+/** The document as last written to a file or read from one. null = unknown
+ *  (a restored session), which counts as unsaved. */
+let savedJson: string | null = null;
+/** Set when the file can't be written without a user gesture (permission
+ *  lapsed after a reload) or the last write failed; Save resumes it. */
+let fileAutosavePaused = false;
+/** File writes run one after another (createWritable swap files). */
+let _fileWrites: Promise<unknown> = Promise.resolve();
+
+const saveStatusEl = document.getElementById('save-status')!;
+const startScreenEl = document.getElementById('start-screen')!;
+
+function autosaveToFileEnabled(): boolean {
+  return readPrefs().autosaveToFile !== false;
+}
 
 function scheduleAutosave(): void {
   clearTimeout(_autosaveTimer);
-  _autosaveTimer = window.setTimeout(() => {
-    const json = editor.save_state();
-    if (json === _lastAutosaveJson) return;
-    _lastAutosaveJson = json;
-    void writeAutosave(json, lastSaveName);
-  }, 2000);
+  _autosaveTimer = window.setTimeout(flushAutosave, 2000);
 }
+
+/** Write pending changes now (debounce end, tab hidden, page closing). */
+function flushAutosave(): void {
+  clearTimeout(_autosaveTimer);
+  const json = editor.save_state();
+  if (json !== _lastAutosaveJson) {
+    _lastAutosaveJson = json;
+    void writeAutosave(json, lastSaveName, projectFile);
+  }
+  if (projectFile && autosaveToFileEnabled() && !fileAutosavePaused && json !== savedJson) {
+    void autosaveFile(projectFile);
+  }
+  updateSaveStatus(json);
+}
+
+/** Autosave to the project file, if the permission is still granted (no
+ *  prompt: autosave runs outside user gestures). */
+async function autosaveFile(file: FileSystemFileHandle): Promise<void> {
+  if (!(await filePermission(file, false))) {
+    if (file === projectFile) { fileAutosavePaused = true; updateSaveStatus(); }
+    return;
+  }
+  await writeToFile(file, true);
+}
+
+/** Write the current document to `file` (queued behind earlier writes).
+ *  Returns false when the write failed or a different project was opened. */
+function writeToFile(file: FileSystemFileHandle, quiet: boolean): Promise<boolean> {
+  const run = _fileWrites.then(async () => {
+    if (file !== projectFile) return false;
+    const json = editor.save_state();
+    if (quiet && json === savedJson) return true; // an earlier queued write covered it
+    try {
+      await writeProjectFile(file, serializeProject(json));
+      if (file === projectFile) { savedJson = json; fileAutosavePaused = false; }
+      return true;
+    } catch (e) {
+      console.warn('Saving the project file failed:', e);
+      if (file === projectFile) {
+        fileAutosavePaused = true;
+        showToast(`Could not save “${file.name}”. Press Save to try again.`, 'error');
+      }
+      return false;
+    } finally {
+      updateSaveStatus();
+    }
+  });
+  _fileWrites = run;
+  return run;
+}
+
+/** Toolbar status next to Save: saved, saving, paused or unsaved. */
+function updateSaveStatus(json = editor.save_state()): void {
+  const dirty = json !== savedJson;
+  const fileName = projectFile?.name ?? '';
+  const auto = projectFile !== null && autosaveToFileEnabled();
+  let text = '';
+  let title = '';
+  if (projectFile && !dirty) {
+    text = 'Saved';
+    title = `All changes are saved to ${fileName}`;
+  } else if (dirty && auto && !fileAutosavePaused) {
+    text = 'Saving…';
+    title = `Changes are saved to ${fileName} automatically`;
+  } else if (dirty && auto) {
+    text = 'Autosave paused';
+    title = `Press Save (Ctrl+S) to save to ${fileName} and resume saving automatically`;
+  } else if (dirty) {
+    text = projectFile ? 'Unsaved changes' : 'Not saved to a file';
+    title = projectFile
+      ? `Press Save (Ctrl+S) to save to ${fileName}`
+      : 'Changes are kept in this browser for recovery. Press Save to save a project file.';
+  }
+  saveStatusEl.textContent = text;
+  saveStatusEl.title = title;
+  saveStatusEl.dataset.state = !dirty || (auto && !fileAutosavePaused) ? 'ok' : 'dirty';
+}
+
+/** The current document now belongs to `file` (after Save As, Open, New,
+ *  Restore). `json` is the document as in the file; null = unknown. */
+function setProjectFile(file: FileSystemFileHandle | null, json: string | null, name: string): void {
+  projectFile = file;
+  savedJson = json;
+  lastSaveName = name;
+  fileAutosavePaused = false;
+  // Store a new file handle with the recovery copy right away.
+  if (file) _lastAutosaveJson = '';
+  flushAutosave();
+}
+
+// Write pending changes when the tab is hidden or closed, and warn before
+// closing with changes not saved to a file.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushAutosave();
+});
+window.addEventListener('pagehide', () => flushAutosave());
+window.addEventListener('beforeunload', (e) => {
+  flushAutosave();
+  if (editor.save_state() !== savedJson) {
+    e.preventDefault();
+    e.returnValue = ''; // older Chromium needs this to show the dialog
+  }
+});
+requestPersistentStorage();
 
 // Coalesce high-frequency redraws (mousemove, resize) into one per animation
 // frame so we never render more than once per repaint.
@@ -1595,6 +1717,13 @@ document.getElementById('btn-randomize-layout')!.addEventListener('click', () =>
 // ---------------------------------------------------------------------------
 
 document.addEventListener('keydown', (e) => {
+  // Save / Save As work everywhere (and keep the browser's "Save page" away).
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    if (!startScreenEl.hidden || document.querySelector('dialog[open]')) return;
+    if (e.shiftKey) saveAsDialog.open(); else void saveInPlace();
+    return;
+  }
   if ((e.target as HTMLElement).tagName === 'INPUT'
     || (e.target as HTMLElement).tagName === 'TEXTAREA') return;
 
@@ -1772,38 +1901,58 @@ document.addEventListener('keydown', (e) => {
 // Toolbar
 // ---------------------------------------------------------------------------
 
-let lastSaveName = 'project';
-
-{
+const saveAsDialog = (() => {
   const dlg    = document.getElementById('save-name-dialog') as HTMLDialogElement;
   const input  = document.getElementById('save-name-input')  as HTMLInputElement;
+  const auto   = document.getElementById('save-autosave')    as HTMLInputElement;
   const btnOk  = document.getElementById('btn-save-name-ok')     as HTMLButtonElement;
   const btnCan = document.getElementById('btn-save-name-cancel') as HTMLButtonElement;
 
-  document.getElementById('btn-save-project')!.addEventListener('click', () => {
-    input.value = lastSaveName;
-    dlg.showModal();
-    input.select();
-  });
+  // Only browsers that can write a chosen file again can save to it automatically.
+  document.getElementById('save-autosave-row')!.hidden = !canWriteFiles();
 
   const doSave = async () => {
     const name = input.value.trim() || 'project';
-    lastSaveName = name;
+    writePrefs({ autosaveToFile: auto.checked });
     dlg.close();
-    await saveProject(editor, name);
+    const json = editor.save_state();
+    const res = await saveProject(json, name);
+    if (!res.ok) return;
+    setProjectFile(res.handle, json, res.name);
   };
 
-  btnOk.addEventListener('click', doSave);
+  btnOk.addEventListener('click', () => { void doSave(); });
   btnCan.addEventListener('click', () => dlg.close());
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); doSave(); }
+    if (e.key === 'Enter') { e.preventDefault(); void doSave(); }
   });
+
+  return {
+    open(): void {
+      input.value = lastSaveName;
+      auto.checked = autosaveToFileEnabled();
+      dlg.showModal();
+      input.select();
+    },
+  };
+})();
+
+/** Save (Ctrl+S): write the open project file in place, asking for write
+ *  permission again if a reload dropped it; without a file, Save As. */
+async function saveInPlace(): Promise<void> {
+  const file = projectFile;
+  if (!file || !(await filePermission(file, true))) { saveAsDialog.open(); return; }
+  if (await writeToFile(file, false)) showToast(`Saved to ${file.name}.`, 'info', 1500);
 }
+
+document.getElementById('btn-save-project')!.addEventListener('click', () => { void saveInPlace(); });
+document.getElementById('btn-save-as-project')!.addEventListener('click', () => saveAsDialog.open());
 
 /** Run the open-project picker + load flow. Returns true when a project was
  *  loaded, false on cancel or error (errors surface an alert). Shared by the
  *  toolbar Load button and the start screen. */
 async function runOpenProject(): Promise<boolean> {
+  flushAutosave(); // the current project's last edits reach its file first
   const result = await openProject(editor);
   if (!result.ok) {
     if (result.reason === 'cancelled') return false;
@@ -1816,6 +1965,7 @@ async function runOpenProject(): Promise<boolean> {
     }
     return false;
   }
+  setProjectFile(result.handle, editor.save_state(), result.name);
   await afterProjectLoaded();
   return true;
 }
@@ -2270,6 +2420,7 @@ canvasEl.addEventListener('wheel', (e) => {
 // session's autosave isn't overwritten with an empty book while the restore
 // prompt below is still open — only actual changes trigger a write.
 _lastAutosaveJson = editor.save_state();
+savedJson = _lastAutosaveJson;
 
 fitCanvas();
 refreshBoxModel();
@@ -2321,6 +2472,7 @@ refreshOrderButton();
       editor.set_page_count_rules(0, 0, 0);
     }
     _lastAutosaveJson = editor.save_state(); // re-baseline so the blank book isn't autosaved as a "change"
+    setProjectFile(null, _lastAutosaveJson, 'project');
     refreshBoxModel();
     refreshOrderButton();
     footer.update(editor, renderer);
@@ -2344,7 +2496,9 @@ refreshOrderButton();
         showToast('Could not restore the previous session.', 'error');
         return;
       }
-      lastSaveName = saved.name || 'project';
+      // Keep saving to the file the session was using; whether the file
+      // matches the restored state is unknown, so it starts as unsaved.
+      setProjectFile(saved.file ?? null, null, saved.name || 'project');
       void afterProjectLoaded(true);
       enterEditor();
     });

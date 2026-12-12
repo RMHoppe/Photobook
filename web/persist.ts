@@ -65,14 +65,28 @@ export interface Autosave {
   name: string;
   /** Epoch ms of the autosave. */
   saved: number;
+  /** The `.photobook` file the document was last saved to or opened from, so a
+   *  restored session keeps saving there. Absent for never-saved documents and
+   *  in browsers without the File System Access API. */
+  file?: FileSystemFileHandle | null;
 }
 
 export async function readAutosave(): Promise<Autosave | null> {
   return (await idbGet<Autosave>('autosave')) ?? null;
 }
 
-export function writeAutosave(json: string, name: string): Promise<void> {
-  return idbSet('autosave', { json, name, saved: Date.now() } satisfies Autosave);
+export function writeAutosave(json: string, name: string, file: FileSystemFileHandle | null): Promise<void> {
+  return idbSet('autosave', { json, name, saved: Date.now(), file } satisfies Autosave);
+}
+
+/** Ask the browser not to evict our IndexedDB under storage pressure (granted
+ *  silently by most browsers for an engaged site; never prompts in Chromium). */
+export function requestPersistentStorage(): void {
+  try {
+    void navigator.storage?.persist?.().catch(() => { /* best effort */ });
+  } catch {
+    /* best effort */
+  }
 }
 
 export async function clearAutosave(): Promise<void> {
@@ -190,6 +204,8 @@ export interface ViewPrefs {
   imageSort?: { key: ImageSortKey; desc: boolean };
   /** Image browser "Group similar" toggle and its level (sidebar-left.ts). */
   imageGroup?: { on: boolean; level: SimilarityLevel };
+  /** Write edits to the open `.photobook` file automatically (default on). */
+  autosaveToFile?: boolean;
 }
 
 export interface AutoLayoutPrefs {

@@ -78,7 +78,9 @@
       <span class="app-title"><img src="logo-mark.svg" alt="" class="app-mark" />Photobook</span>
       <div class="toolbar-actions">
         <button id="btn-open-project" title="Open project file">Load</button>
-        <button id="btn-save-project" title="Save project file">Save</button>
+        <button id="btn-save-project" title="Save project file (Ctrl+S)">Save</button>
+        <button id="btn-save-as-project" title="Save project under a new file (Ctrl+Shift+S)">Save As…</button>
+        <span id="save-status" class="save-status" aria-live="polite"></span>
         <button id="btn-export-pdf" title="Export PDF">Export PDF</button>
         <button id="btn-order-book" title="Select a print-on-demand preset in Project Settings to order" disabled>Order Book</button>
         <div id="export-progress" class="export-progress" hidden>
@@ -240,6 +242,10 @@
       <input type="text" id="save-name-input" placeholder="project name" autocomplete="off" spellcheck="false" />
       <span class="save-name-ext">.photobook</span>
     </div>
+    <label id="save-autosave-row" class="save-autosave-row">
+      <input type="checkbox" id="save-autosave" />
+      Save changes to this file automatically
+    </label>
     <div class="confirm-dialog-actions">
       <button id="btn-save-name-cancel">Cancel</button>
       <button id="btn-save-name-ok" class="btn-confirm">Save</button>

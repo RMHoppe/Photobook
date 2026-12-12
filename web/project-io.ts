@@ -15,24 +15,71 @@ export interface SaveFile {
   document: unknown;
 }
 
-type SaveResult = { ok: true } | { ok: false; reason: 'cancelled' | 'write_error' };
+/** A file the browser lets us write again without a picker (File System
+ *  Access API; Chromium only). */
+type WritableFileHandle = FileSystemFileHandle & {
+  createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>;
+  queryPermission?(desc: { mode: string }): Promise<string>;
+  requestPermission?(desc: { mode: string }): Promise<string>;
+};
+
+/** `handle` is set when the file can be written again in place (Save, autosave). */
+type SaveResult =
+  | { ok: true; handle: FileSystemFileHandle | null; name: string }
+  | { ok: false; reason: 'cancelled' | 'write_error' };
 type OpenResult =
-  | { ok: true; file: SaveFile }
+  | { ok: true; file: SaveFile; handle: FileSystemFileHandle | null; name: string }
   | { ok: false; reason: 'cancelled' | 'read_error' | 'invalid_json' | 'wrong_format' | 'version_too_new' | 'load_failed' };
 
-export async function saveProject(editor: PhotobookEditor, name = 'project'): Promise<SaveResult> {
-  const filename = name.trim() || 'project';
-  const doc = JSON.parse(editor.save_state());
+/** Project name from a file name ("Holiday.photobook" → "Holiday"). */
+function baseName(filename: string): string {
+  return filename.replace(/\.photobook$/i, '') || 'project';
+}
+
+/** The `.photobook` envelope around a document (`editor.save_state()` JSON). */
+export function serializeProject(documentJson: string): string {
   const envelope: SaveFile = {
     format: 'photobook',
     version: 1,
     saved: new Date().toISOString(),
-    document: doc,
+    document: JSON.parse(documentJson),
   };
-  const content = JSON.stringify(envelope, null, 2);
-  const blob = new Blob([content], { type: 'application/json' });
+  return JSON.stringify(envelope, null, 2);
+}
 
-  if ('showSaveFilePicker' in window) {
+/** Write `content` to a file handle. `createWritable` writes a swap file and
+ *  replaces the original on close, so an interrupted write leaves the old file. */
+export async function writeProjectFile(handle: FileSystemFileHandle, content: string): Promise<void> {
+  const writable = await (handle as WritableFileHandle).createWritable();
+  await writable.write(new Blob([content], { type: 'application/json' }));
+  await writable.close();
+}
+
+/** Read-write permission on a project file handle. With `ask` the browser may
+ *  prompt (needs a user gesture); without it only a granted permission counts. */
+export async function filePermission(handle: FileSystemFileHandle, ask: boolean): Promise<boolean> {
+  const h = handle as WritableFileHandle;
+  try {
+    if ((await h.queryPermission?.({ mode: 'readwrite' })) === 'granted') return true;
+    if (!ask) return false;
+    return (await h.requestPermission?.({ mode: 'readwrite' })) === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+/** True when the browser can save to a chosen file and write it again later. */
+export function canWriteFiles(): boolean {
+  return 'showSaveFilePicker' in window;
+}
+
+/** Save a document (`editor.save_state()` JSON) under a new file: the save
+ *  picker, or a download where the API is missing. */
+export async function saveProject(documentJson: string, name = 'project'): Promise<SaveResult> {
+  const filename = name.trim() || 'project';
+  const content = serializeProject(documentJson);
+
+  if (canWriteFiles()) {
     try {
       const handle = await (window as typeof window & {
         showSaveFilePicker(opts?: object): Promise<FileSystemFileHandle>;
@@ -40,12 +87,8 @@ export async function saveProject(editor: PhotobookEditor, name = 'project'): Pr
         suggestedName: `${filename}.photobook`,
         types: [{ description: 'Photobook project', accept: { 'application/json': ['.photobook'] } }],
       });
-      const writable = await (handle as FileSystemFileHandle & {
-        createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>;
-      }).createWritable();
-      await writable.write(blob);
-      await writable.close();
-      return { ok: true };
+      await writeProjectFile(handle, content);
+      return { ok: true, handle, name: baseName(handle.name) };
     } catch (e) {
       if ((e as DOMException).name === 'AbortError') return { ok: false, reason: 'cancelled' };
       // Fall through to download fallback on other errors.
@@ -53,25 +96,29 @@ export async function saveProject(editor: PhotobookEditor, name = 'project'): Pr
   }
 
   // Fallback: trigger a browser download.
+  const blob = new Blob([content], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = Object.assign(document.createElement('a'), { href: url, download: `${filename}.photobook` });
   a.click();
   URL.revokeObjectURL(url);
-  return { ok: true };
+  return { ok: true, handle: null, name: filename };
 }
 
 export async function openProject(editor: PhotobookEditor): Promise<OpenResult> {
   let text: string;
+  let handle: FileSystemFileHandle | null = null;
+  let name = 'project';
 
   if ('showOpenFilePicker' in window) {
     try {
-      const [handle] = await (window as typeof window & {
+      [handle] = await (window as typeof window & {
         showOpenFilePicker(opts?: object): Promise<FileSystemFileHandle[]>;
       }).showOpenFilePicker({
         types: [{ description: 'Photobook project', accept: { 'application/json': ['.photobook'] } }],
         multiple: false,
       });
       const file = await handle.getFile();
+      name = baseName(file.name);
       text = await file.text();
     } catch (e) {
       if ((e as DOMException).name === 'AbortError') return { ok: false, reason: 'cancelled' };
@@ -87,6 +134,7 @@ export async function openProject(editor: PhotobookEditor): Promise<OpenResult> 
         input.addEventListener('change', async () => {
           const file = input.files?.[0];
           if (!file) { reject(new Error('no_file')); return; }
+          name = baseName(file.name);
           resolve(await file.text());
         });
         // Some browsers don't fire 'cancel'; treat focus-return with no file as cancel.
@@ -125,5 +173,5 @@ export async function openProject(editor: PhotobookEditor): Promise<OpenResult> 
     return { ok: false, reason: 'load_failed' };
   }
 
-  return { ok: true, file: envelope as SaveFile };
+  return { ok: true, file: envelope as SaveFile, handle, name };
 }
