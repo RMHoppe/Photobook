@@ -154,6 +154,9 @@ let _lastAutosaveJson = '';
 let _autosaveTimer: number | undefined;
 /** Project name: the last saved or opened file's name without extension. */
 let lastSaveName = 'project';
+/** True once the project has a name of its own (opened from or saved to a
+ *  file): Save then saves straight away instead of asking for a name. */
+let projectNamed = false;
 /** The .photobook file Save writes to without a picker (null: none yet, or a
  *  browser that can only download). */
 let projectFile: FileSystemFileHandle | null = null;
@@ -184,7 +187,7 @@ function flushAutosave(): void {
   const json = editor.save_state();
   if (json !== _lastAutosaveJson) {
     _lastAutosaveJson = json;
-    void writeAutosave(json, lastSaveName, projectFile);
+    void writeAutosave(json, projectNamed ? lastSaveName : '', projectFile);
   }
   if (projectFile && autosaveToFileEnabled() && !fileAutosavePaused && json !== savedJson) {
     void autosaveFile(projectFile);
@@ -196,10 +199,38 @@ function flushAutosave(): void {
  *  prompt: autosave runs outside user gestures). */
 async function autosaveFile(file: FileSystemFileHandle): Promise<void> {
   if (!(await filePermission(file, false))) {
-    if (file === projectFile) { fileAutosavePaused = true; updateSaveStatus(); }
+    if (file === projectFile) {
+      fileAutosavePaused = true;
+      updateSaveStatus();
+      askWritePermissionOnNextGesture(file);
+    }
     return;
   }
   await writeToFile(file, true);
+}
+
+/** Files we already asked write permission for on a gesture (ask once per
+ *  file: a denial leaves autosave paused until Save, no nagging). */
+const _writePermissionAsked = new WeakSet<FileSystemFileHandle>();
+
+/** A file opened with the open picker is read-only, and a reload drops write
+ *  access too. The permission prompt needs a user gesture, which autosave
+ *  never runs in, so ask on the user's next click or key press and resume. */
+function askWritePermissionOnNextGesture(file: FileSystemFileHandle): void {
+  if (_writePermissionAsked.has(file)) return;
+  _writePermissionAsked.add(file);
+  const ask = (): void => {
+    document.removeEventListener('pointerup', ask, true);
+    document.removeEventListener('keyup', ask, true);
+    if (file !== projectFile) return;
+    void filePermission(file, true).then((granted) => {
+      if (!granted || file !== projectFile) return;
+      fileAutosavePaused = false;
+      flushAutosave();
+    });
+  };
+  document.addEventListener('pointerup', ask, true);
+  document.addEventListener('keyup', ask, true);
 }
 
 /** Write the current document to `file` (queued behind earlier writes).
@@ -256,11 +287,13 @@ function updateSaveStatus(json = editor.save_state()): void {
 }
 
 /** The current document now belongs to `file` (after Save As, Open, New,
- *  Restore). `json` is the document as in the file; null = unknown. */
-function setProjectFile(file: FileSystemFileHandle | null, json: string | null, name: string): void {
+ *  Restore). `json` is the document as in the file; null = unknown.
+ *  `name` null = an unnamed project (Save asks for a name). */
+function setProjectFile(file: FileSystemFileHandle | null, json: string | null, name: string | null): void {
   projectFile = file;
   savedJson = json;
-  lastSaveName = name;
+  lastSaveName = name ?? 'project';
+  projectNamed = name !== null;
   fileAutosavePaused = false;
   // Store a new file handle with the recovery copy right away.
   if (file) _lastAutosaveJson = '';
@@ -1946,11 +1979,22 @@ const saveAsDialog = (() => {
 })();
 
 /** Save (Ctrl+S): write the open project file in place, asking for write
- *  permission again if a reload dropped it; without a file, Save As. */
+ *  permission again if a reload dropped it. Without a writable file, a named
+ *  project saves straight away under its name (a download where the browser
+ *  can't write files, e.g. Firefox; else the save picker); an unnamed one
+ *  asks for a name first (Save As). */
 async function saveInPlace(): Promise<void> {
   const file = projectFile;
-  if (!file || !(await filePermission(file, true))) { saveAsDialog.open(); return; }
-  if (await writeToFile(file, false)) showToast(`Saved to ${file.name}.`, 'info', 1500);
+  if (file && await filePermission(file, true)) {
+    if (await writeToFile(file, false)) showToast(`Saved to ${file.name}.`, 'info', 1500);
+    return;
+  }
+  if (!projectNamed) { saveAsDialog.open(); return; }
+  const json = editor.save_state();
+  const res = await saveProject(json, lastSaveName);
+  if (!res.ok) return;
+  setProjectFile(res.handle, json, res.name);
+  if (!res.handle) showToast(`Downloaded ${res.name}.photobook.`, 'info', 2500);
 }
 
 document.getElementById('btn-save-project')!.addEventListener('click', () => { void saveInPlace(); });
@@ -2480,7 +2524,7 @@ refreshOrderButton();
       editor.set_page_count_rules(0, 0, 0);
     }
     _lastAutosaveJson = editor.save_state(); // re-baseline so the blank book isn't autosaved as a "change"
-    setProjectFile(null, _lastAutosaveJson, 'project');
+    setProjectFile(null, _lastAutosaveJson, null);
     refreshBoxModel();
     refreshOrderButton();
     footer.update(editor, renderer);
@@ -2506,7 +2550,7 @@ refreshOrderButton();
       }
       // Keep saving to the file the session was using; whether the file
       // matches the restored state is unknown, so it starts as unsaved.
-      setProjectFile(saved.file ?? null, null, saved.name || 'project');
+      setProjectFile(saved.file ?? null, null, saved.name || null);
       void afterProjectLoaded(true);
       enterEditor();
     });
