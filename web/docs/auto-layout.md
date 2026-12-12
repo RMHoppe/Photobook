@@ -40,6 +40,7 @@ Either way, the whole change is **one undo step**: press **Cmd/Ctrl+Z** to resto
 | **Gap** | Space between frames, in mm. |
 | **Page margin** | Space between the photos and the page edge (trim), in mm. **0** makes photos run off the page edge (full bleed). |
 | **Skip photos already in the book** | Shown when some dropped photos are already placed somewhere. Leaves them out. Photos already on a spread you re-lay out are always kept. |
+| **One photo per series** | Lays out only the best photo of each series of near-identical photos and leaves the others out. The menu below sets how alike they must be (**Identical**, **Very similar** or **Same scene**, as for [grouping in the image browser](images.md#grouping-similar-photos)). When a photo of the series is already in the book and skipped, or already on the spread you re-lay out, the whole series counts as placed. The summary line shows how many photos were left out. |
 
 The dialog remembers your settings for next time. Gap and margin are prefilled from the neighbouring spread when it has photos.
 

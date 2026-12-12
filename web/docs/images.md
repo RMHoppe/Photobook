@@ -5,6 +5,7 @@
 - [Opening a folder](#opening-a-folder)
 - [Browsing subfolders](#browsing-subfolders)
 - [Sorting images](#sorting-images)
+- [Grouping similar photos](#grouping-similar-photos)
 - [Selecting images](#selecting-images)
 - [Placing images](#placing-images)
 - [Replacing an image](#replacing-an-image)
@@ -25,6 +26,21 @@ Folders inside your selected directory appear as tiles at the top of the image b
 ## Sorting images
 
 The **Sort by** menu above the thumbnails orders the images by **Name**, **Date taken** or **File size**. The arrow button next to it reverses the order. Names sort the way you read them, so IMG_2 comes before IMG_10. Date taken is the capture time stored in the photo; photos without one use the file's modification time. Photos whose date or size cannot be read go last. Folder tiles always stay at the top in name order. The editor remembers your choice for the next visit.
+
+## Grouping similar photos
+
+Tick **Group similar** below the sort menu to stack photos that are near-identical, such as the shots of a burst, copies of the same picture, or several attempts at the same framing. Each stack shows its best photo, the sharpest and best exposed one, with a number in the bottom-right corner that counts the photos in the stack. Click the number to show the other photos of the stack right after it on a tinted band, and click it again to hide them.
+
+The menu next to the checkbox sets how alike photos must be.
+
+| Level | Stacks |
+|-------|--------|
+| **Identical** | Only copies of the same shot, such as a photo and its re-saved or lightly edited version. |
+| **Very similar** | Bursts and repeated shots of one framing, even when the camera moved slightly or someone walked through the picture. |
+| **Same scene** | The same scene shot again from about the same spot, with a different crop or pose. |
+
+Only photos taken within about ten minutes of each other are compared. The first time you turn grouping on in a folder, the editor reads the small preview stored in each photo, which takes about a second per hundred photos. Hidden photos of a collapsed stack are skipped by Shift-click range selection. A collapsed stack shows the used badge when any of its photos is in the book. The editor remembers the setting for the next visit.
+
 ## Selecting images
 
 Images in the sidebar can be selected independently of placing them on the canvas. This selection is used to show metadata in the right sidebar.

@@ -674,6 +674,36 @@ export interface AxisGaps { a: number | null; b: number | null; }
 export interface MultiDividerGaps { h: AxisGaps | null; v: AxisGaps | null; }
 
 // ---------------------------------------------------------------------------
+// Similar photos (image_fingerprint_rgba / group_similar_photos, similarity.rs)
+// ---------------------------------------------------------------------------
+
+/** How alike photos must be to count as one series: copies of one shot / a
+ *  burst or repeat of one framing / the same scene re-framed. */
+export type SimilarityLevel = 'identical' | 'similar' | 'series';
+
+/** A photo's visual signature (opaque to TS: hashes and a colour thumbnail as hex). */
+export interface PhotoFingerprint { p: string; c: string; a: number; }
+
+/** Sharpness and clipping of one rendition; only compared within a series. */
+export interface PhotoQuality { sharpness: number; clipped: number; }
+
+export interface SimilarItem {
+  id: string;
+  /** null = not fingerprinted (never grouped). */
+  fp: PhotoFingerprint | null;
+  /** Capture time, ms since the epoch. */
+  t: number | null;
+  q: PhotoQuality | null;
+  /** Detected faces (more wins a sharpness tie). */
+  faces?: number | null;
+}
+
+export interface GroupSimilarRequest { level: SimilarityLevel; items: SimilarItem[]; }
+
+/** One series of two or more photos, the best one first, then capture order. */
+export interface SimilarGroup { ids: string[]; }
+
+// ---------------------------------------------------------------------------
 // Auto layout (plan_auto_layout / insert_auto_layout_spreads, auto_layout.rs)
 // ---------------------------------------------------------------------------
 

@@ -5,7 +5,7 @@
 // Callers import from here instead of calling editor.get_xxx() + JSON.parse() directly,
 // so a Rust field rename produces a TypeScript compile error rather than a silent undefined.
 
-import { PhotobookEditor, compute_image_cover, page_layout_preview, tiling_from_steps, tiling_to_steps } from './pkg/photobook_core.js';
+import { PhotobookEditor, compute_image_cover, group_similar_photos, page_layout_preview, tiling_from_steps, tiling_to_steps } from './pkg/photobook_core.js';
 import type {
   SpreadInfo, SpreadSummary, PageSize, ExportSettings,
   PreflightRules, PreflightIssue,
@@ -19,6 +19,7 @@ import type {
   LayoutCopyResult,
   AutoLayoutRequest, AutoLayoutPlan, AutoLayoutInsertResult, SpreadSpacing, SpreadImage, PlanNode,
   LayoutCell, LayoutDropPreview, LayoutPageSide, ApplyPageLayoutResult, PageLayoutReadResult, LayoutOp, LayoutPreviewResult, TilingStep, TilingFromStepsResult, TilingToStepsResult,
+  GroupSimilarRequest, SimilarGroup,
 } from './types.js';
 
 // ---------------------------------------------------------------------------
@@ -423,4 +424,9 @@ export function applyFrameOps(editor: PhotobookEditor, ops: LayoutOp[]): boolean
 /** Read page `side` of the current spread back as a layout (cells + recipe). */
 export function getPageLayout(editor: PhotobookEditor, side: LayoutPageSide): PageLayoutReadResult {
   return JSON.parse(editor.get_page_layout(side)) as PageLayoutReadResult;
+}
+
+/** Series of near-identical photos (singletons left out), best one first. */
+export function groupSimilarPhotos(req: GroupSimilarRequest): SimilarGroup[] {
+  return JSON.parse(group_similar_photos(JSON.stringify(req))) as SimilarGroup[];
 }

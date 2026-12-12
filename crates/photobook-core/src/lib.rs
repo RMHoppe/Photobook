@@ -1,6 +1,7 @@
 mod auto_layout;
 mod face_detect;
 mod saliency;
+mod similarity;
 mod interaction;
 mod layout;
 mod page;

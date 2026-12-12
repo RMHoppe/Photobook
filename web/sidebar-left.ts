@@ -26,6 +26,14 @@
 //   - The <input> fallback path builds the full file index upfront from webkitRelativePath,
 //     then filters per level — navigation UX is identical to the handle path.
 //
+// Similar-photo stacks ("Group similar" in the sort bar):
+//   - Every photo at the level is signed (similarity.ts: EXIF preview, else
+//     proxy) and grouped in Rust; each series collapses behind its best photo,
+//     which carries a count badge. Clicking the badge expands the variations
+//     right after it on a tinted strip; hidden variations are skipped by
+//     shift-range selection and dropped from the selection on collapse.
+//   - A collapsed stack's tick shows when any of its photos is in the book.
+//
 // Selection model:
 //   - Click: select single image (clears previous selection).
 //   - Ctrl/Cmd+Click: toggle image into/out of the selection.
@@ -34,6 +42,8 @@
 //     the sidebar selection.
 
 import { readExif, readExifThumbnail, type ExifInfo } from './exif.js';
+import { ensureSignature, cachedSignature, groupSimilar, similarityAvailable, SIMILARITY_LEVELS } from './similarity.js';
+import type { SimilarityLevel } from './types.js';
 import { IMAGE_DRAG_MIME } from './image-drop.js';
 import { decodeProxy } from './proxy-decode.js';
 import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, IMAGE_EXTS, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
@@ -52,6 +62,8 @@ export type ImageSortKey = 'name' | 'date' | 'size';
 
 /** Concurrent file reads while gathering sort keys (EXIF heads, sizes). */
 const SORT_READ_CONCURRENCY = 8;
+/** Concurrent photo signatures for "Group similar" (file heads; one worker signs). */
+const SIGN_CONCURRENCY = 4;
 
 const naturalCompare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
 
@@ -129,6 +141,22 @@ export class ImageSidebar {
   /** Called when the user changes the order (main.ts persists it). */
   onSortChange: ((key: ImageSortKey, desc: boolean) => void) | null = null;
 
+  // Similar-photo stacks. `_groupSeq` cancels a regroup still signing photos.
+  private _groupOn = false;
+  private _groupLevel: SimilarityLevel = 'similar';
+  private _groupSeq = 0;
+  /** Stack lead → its photos, lead first. */
+  private _stacks = new Map<string, string[]>();
+  /** Photo → the lead of its stack (leads map to themselves). */
+  private _leadOf = new Map<string, string>();
+  /** Leads whose variations are shown. */
+  private _expanded = new Set<string>();
+  /** Variations hidden in a collapsed stack. */
+  private _hiddenIds = new Set<string>();
+  private _usedIds: ReadonlySet<string> = new Set();
+  /** Called when the user changes grouping (main.ts persists it). */
+  onGroupChange: ((on: boolean, level: SimilarityLevel) => void) | null = null;
+
   constructor(
     gridEl: HTMLElement,
     breadcrumbEl: HTMLElement,
@@ -151,6 +179,22 @@ export class ImageSidebar {
         this.setSort(this._sortKey, !this._sortDesc);
         this.onSortChange?.(this._sortKey, this._sortDesc);
       });
+
+    const groupToggle = this._sortBarEl?.querySelector<HTMLInputElement>('#image-group-toggle');
+    const groupLevel = this._sortBarEl?.querySelector<HTMLSelectElement>('#image-group-level');
+    if (groupLevel) {
+      groupLevel.innerHTML = SIMILARITY_LEVELS
+        .map(l => `<option value="${l.value}" title="${l.hint}">${l.label}</option>`).join('');
+      groupLevel.value = this._groupLevel;
+      groupLevel.addEventListener('change', () => {
+        this.setGrouping(this._groupOn, groupLevel.value as SimilarityLevel);
+        this.onGroupChange?.(this._groupOn, this._groupLevel);
+      });
+    }
+    groupToggle?.addEventListener('change', () => {
+      this.setGrouping(groupToggle.checked, this._groupLevel);
+      this.onGroupChange?.(this._groupOn, this._groupLevel);
+    });
 
     this._scrollEl = gridEl.parentElement;
     this._observer = new IntersectionObserver((entries) => {
@@ -483,6 +527,158 @@ export class ImageSidebar {
     }
     this._ids = ids;
     this._lastClickedIdx = lastClicked !== null && ids.includes(lastClicked) ? ids.indexOf(lastClicked) : null;
+    this._layoutStacks();
+    if (this._groupOn) void this._regroup();
+  }
+
+  // -------------------------------------------------------------------------
+  // Similar-photo stacks
+  // -------------------------------------------------------------------------
+
+  /** Turn grouping on/off or change its level (also restores the saved preference). */
+  setGrouping(on: boolean, level: SimilarityLevel): void {
+    const changed = on !== this._groupOn || level !== this._groupLevel;
+    this._groupOn = on;
+    this._groupLevel = level;
+    const toggle = this._sortBarEl?.querySelector<HTMLInputElement>('#image-group-toggle');
+    if (toggle) toggle.checked = on;
+    const select = this._sortBarEl?.querySelector<HTMLSelectElement>('#image-group-level');
+    if (select) { select.value = level; select.disabled = !on; }
+    if (!changed) return;
+    if (on) {
+      void this._regroup();
+    } else {
+      this._groupSeq++;
+      this._setGroupStatus('');
+      this._stacks.clear();
+      this._leadOf.clear();
+      this._expanded.clear();
+      void this._applySort(); // back to the plain order
+    }
+  }
+
+  private _setGroupStatus(text: string): void {
+    const el = this._sortBarEl?.querySelector<HTMLElement>('#image-group-status');
+    if (el) el.textContent = text;
+  }
+
+  /** The file behind `id`, or its bytes for a buffer-loaded image. */
+  private async _fileOrBlob(id: string): Promise<Blob | null> {
+    const file = await this._getFile(id);
+    if (file) return file;
+    if (!this._loadedIds.has(id)) return null;
+    const buf = await this.getBuffer(id);
+    return buf ? new Blob([buf]) : null;
+  }
+
+  /** Sign every photo at this level not yet signed, group, and lay out the stacks. */
+  private async _regroup(): Promise<void> {
+    const seq = ++this._groupSeq;
+    const ids = [...this._ids];
+    const todo = ids.filter(id => cachedSignature(id) === undefined);
+    if (todo.length > 0 && similarityAvailable()) {
+      let next = 0, done = 0;
+      this._setGroupStatus(`0 / ${todo.length}`);
+      await Promise.all(Array.from({ length: SIGN_CONCURRENCY }, async () => {
+        while (next < todo.length && seq === this._groupSeq) {
+          const id = todo[next++];
+          await ensureSignature(id, { file: () => this._fileOrBlob(id), proxy: () => this.ensureProxy(id) })
+            .catch(() => null);
+          done++;
+          if (seq === this._groupSeq && (done % 8 === 0 || done === todo.length)) {
+            this._setGroupStatus(`${done} / ${todo.length}`);
+          }
+        }
+      }));
+    }
+    if (seq !== this._groupSeq) return;
+    const items = await Promise.all(ids.map(async id => ({
+      id, t: (await this.ensureExif(id).catch(() => null))?.timestamp?.getTime() ?? null,
+    })));
+    if (seq !== this._groupSeq) return;
+    this._setGroupStatus(similarityAvailable() ? '' : 'unavailable');
+
+    this._stacks.clear();
+    this._leadOf.clear();
+    for (const { ids: members } of groupSimilar(this._groupLevel, items)) {
+      this._stacks.set(members[0], members);
+      for (const m of members) this._leadOf.set(m, members[0]);
+    }
+    for (const lead of [...this._expanded]) if (!this._stacks.has(lead)) this._expanded.delete(lead);
+    this._layoutStacks();
+  }
+
+  /** Order the tiles so each stack sits together where its first photo is in
+   *  the current sort, lead first, and show/hide variations and badges. */
+  private _layoutStacks(): void {
+    const tiles = new Map<string, HTMLElement>();
+    for (const el of this.gridEl.querySelectorAll<HTMLElement>('.image-thumb')) tiles.set(el.dataset.id!, el);
+
+    const order: string[] = [];
+    const placed = new Set<string>();
+    for (const id of this._ids) {
+      if (placed.has(id)) continue;
+      const lead = this._leadOf.get(id);
+      for (const m of lead !== undefined ? this._stacks.get(lead)! : [id]) {
+        if (!placed.has(m) && tiles.has(m)) { order.push(m); placed.add(m); }
+      }
+    }
+
+    this._hiddenIds.clear();
+    let deselected = false;
+    for (const id of order) {
+      const el = tiles.get(id)!;
+      const lead = this._leadOf.get(id);
+      const stack = lead !== undefined ? this._stacks.get(lead)!.filter(m => tiles.has(m)) : [];
+      const inStack = stack.length > 1;
+      const open = inStack && this._expanded.has(lead!);
+      const isLead = inStack && id === lead;
+      const hidden = inStack && !isLead && !open;
+      el.hidden = hidden;
+      el.classList.toggle('stack-open', open);
+      el.classList.toggle('stack-first', open && isLead);
+      el.classList.toggle('stack-last', open && id === stack[stack.length - 1]);
+      if (hidden) {
+        this._hiddenIds.add(id);
+        if (this._selectedIds.delete(id)) deselected = true;
+      }
+
+      let badge = el.querySelector<HTMLButtonElement>('.image-stack-badge');
+      if (isLead) {
+        if (!badge) {
+          badge = document.createElement('button');
+          badge.type = 'button';
+          badge.className = 'image-stack-badge';
+          badge.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const l = el.dataset.id!;
+            if (!this._expanded.delete(l)) this._expanded.add(l);
+            this._layoutStacks();
+          });
+          // A press on the badge must not start a tile drag.
+          badge.draggable = false;
+          badge.addEventListener('mousedown', (e) => e.stopPropagation());
+          el.appendChild(badge);
+        }
+        badge.textContent = String(stack.length);
+        badge.classList.toggle('open', open);
+        badge.title = open
+          ? `Hide the ${stack.length - 1} similar photo${stack.length === 2 ? '' : 's'}`
+          : `${stack.length - 1} similar photo${stack.length === 2 ? '' : 's'} — click to show`;
+      } else {
+        badge?.remove();
+      }
+      this.gridEl.appendChild(el); // moves it; folder tiles stay ahead
+    }
+
+    const lastClicked = this._lastClickedIdx !== null ? this._ids[this._lastClickedIdx] : null;
+    this._ids = order;
+    this._lastClickedIdx = lastClicked !== null && order.includes(lastClicked) ? order.indexOf(lastClicked) : null;
+    this._paintUsedBadges();
+    if (deselected) {
+      this._syncSelectedClass();
+      this.onPhotoSelect(this._selectedIds);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -589,7 +785,9 @@ export class ImageSidebar {
       // Extend selection range from last click to here.
       const lo = Math.min(this._lastClickedIdx, idx);
       const hi = Math.max(this._lastClickedIdx, idx);
-      for (let i = lo; i <= hi; i++) this._selectedIds.add(this._ids[i]);
+      for (let i = lo; i <= hi; i++) {
+        if (!this._hiddenIds.has(this._ids[i])) this._selectedIds.add(this._ids[i]);
+      }
       // Don't update _lastClickedIdx on shift-click.
     } else {
       // Plain click — select only this item.
@@ -613,9 +811,19 @@ export class ImageSidebar {
 
   /** Update the green tick badges to reflect which images are currently placed on any spread. */
   updateUsedBadges(usedIds: ReadonlySet<string>): void {
+    this._usedIds = usedIds;
+    this._paintUsedBadges();
+  }
+
+  /** A collapsed stack's lead shows the tick when any photo of the stack is used. */
+  private _paintUsedBadges(): void {
     for (const el of this.gridEl.querySelectorAll<HTMLElement>('.image-thumb')) {
       const badge = el.querySelector<HTMLElement>('.image-used-badge');
-      if (badge) badge.hidden = !usedIds.has(el.dataset.id!);
+      if (!badge) continue;
+      const id = el.dataset.id!;
+      const stack = this._stacks.get(id);
+      const collapsed = stack !== undefined && !this._expanded.has(id);
+      badge.hidden = !(collapsed ? stack.some(m => this._usedIds.has(m)) : this._usedIds.has(id));
     }
   }
 

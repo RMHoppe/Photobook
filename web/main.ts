@@ -247,6 +247,11 @@ sidebar.onBitmapEvicted = (id, bitmap) => {
   if (sort) sidebar.setSort(sort.key, sort.desc);
 }
 sidebar.onSortChange = (key, desc) => writePrefs({ imageSort: { key, desc } });
+{
+  const group = readPrefs().imageGroup;
+  if (group) sidebar.setGrouping(group.on, group.level);
+}
+sidebar.onGroupChange = (on, level) => writePrefs({ imageGroup: { on, level } });
 sidebar.onFolderOpened = (handle) => {
   void rememberFolder(handle).then(refreshReopenFolderButtons);
 };

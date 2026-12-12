@@ -12,10 +12,12 @@
 // detected faces plus the salient main subject, cached per photo for the
 // session — and the plan is redone with them; Create waits for the analysis.
 // Library page layouts (layout-library.ts) compete with generated ones.
+// "One photo per series" signs every photo while loading (similarity.ts) and
+// lays out only the best photo of each series of near-identical ones.
 // Create hands the plan to main.ts, which inserts it as one undo step.
 
 import type { PhotobookEditor } from './pkg/photobook_core.js';
-import type { AutoLayoutImage, AutoLayoutOptions, AutoLayoutPlan, PlanNode, SpreadImage } from './types.js';
+import type { AutoLayoutImage, AutoLayoutOptions, AutoLayoutPlan, PlanNode, SimilarGroup, SimilarityLevel, SpreadImage } from './types.js';
 import type { ImageDropTarget } from './image-drop.js';
 import type { ExifInfo } from './exif.js';
 import { planAutoLayout, getSpreadSpacing, getUsedImageIds, getSpreadImages } from './wasm-bridge.js';
@@ -23,6 +25,7 @@ import { numInput } from './ui-fields.js';
 import { readPrefs, writePrefs, type AutoLayoutPrefs } from './persist.js';
 import { cachedAnalysis, analyzePhoto, analysisAvailable } from './face-detect.js';
 import { allLayouts, isPlainLayout, onLayoutsChanged } from './layout-library.js';
+import { cachedSignature, signPhotoBitmap, groupSimilar, similarityAvailable, SIMILARITY_LEVELS } from './similarity.js';
 
 export interface AutoLayoutDialogDeps {
   editor: PhotobookEditor;
@@ -38,6 +41,8 @@ const DEFAULTS: AutoLayoutPrefs = {
   gapMm: 3,
   marginMm: 10,
   skipUsed: true,
+  onePerSeries: false,
+  seriesLevel: 'similar',
 };
 
 /** Event clustering sensitivity (0 fewer … 1 more events). 0.25 is the best
@@ -89,6 +94,8 @@ export class AutoLayoutDialog {
   /** Bumped on every open/close so stale async loads drop their results. */
   private session = 0;
   private replanTimer: number | undefined;
+  /** Last grouping, reused while its inputs (level, photos, faces) are unchanged. */
+  private seriesCache: { key: string; groups: SimilarGroup[] } | null = null;
 
   constructor(deps: AutoLayoutDialogDeps) {
     this.deps = deps;
@@ -115,6 +122,12 @@ export class AutoLayoutDialog {
           <p class="al-hint">Margin 0 = photos bleed off the page edge.</p>
 
           <label class="al-check al-skip"><input type="checkbox" data-field="skip-used" /> <span class="al-skip-label"></span></label>
+          <label class="al-check al-series" title="Of photos that are near-identical, lay out only the sharpest one">
+            <input type="checkbox" data-field="one-per-series" /> One photo per series
+          </label>
+          <select class="al-series-level" data-field="series-level" aria-label="How similar photos must be">
+            ${SIMILARITY_LEVELS.map(l => `<option value="${l.value}" title="${l.hint}">${l.label}</option>`).join('')}
+          </select>
         </div>
         <div class="al-preview-col">
           <div class="al-summary"></div>
@@ -149,7 +162,7 @@ export class AutoLayoutDialog {
       this._replan();
     });
     this.createBtn.addEventListener('click', () => this._create());
-    for (const el of this.dialog.querySelectorAll<HTMLInputElement>('.al-settings input')) {
+    for (const el of this.dialog.querySelectorAll<HTMLInputElement | HTMLSelectElement>('.al-settings input, .al-settings select')) {
       el.addEventListener('input', () => this._scheduleReplan());
       el.addEventListener('change', () => this._scheduleReplan());
     }
@@ -227,6 +240,8 @@ export class AutoLayoutDialog {
               resizeQuality: 'medium',
             });
             if (session !== this.session) { preview.close(); return; }
+            // Cheap (a 384 px copy in a worker); only used by "One photo per series".
+            if (cachedSignature(id) === undefined && similarityAvailable()) await signPhotoBitmap(id, proxy);
             this.meta.set(id, {
               width: proxy.width,
               height: proxy.height,
@@ -298,6 +313,7 @@ export class AutoLayoutDialog {
     clearTimeout(this.replanTimer);
     for (const m of this.meta.values()) m.preview?.close();
     this.meta.clear();
+    this.seriesCache = null;
     this.previewEl.innerHTML = '';
     this.plan = null;
   }
@@ -324,7 +340,13 @@ export class AutoLayoutDialog {
       gapMm: Math.max(0, this._num('gap', DEFAULTS.gapMm)),
       marginMm: Math.max(0, this._num('margin', DEFAULTS.marginMm)),
       skipUsed: this._input('skip-used').checked,
+      onePerSeries: this._input('one-per-series').checked,
+      seriesLevel: this._seriesSelect().value as SimilarityLevel,
     };
+  }
+
+  private _seriesSelect(): HTMLSelectElement {
+    return this.dialog.querySelector<HTMLSelectElement>('[data-field="series-level"]')!;
   }
 
   private _writeSettings(p: AutoLayoutPrefs): void {
@@ -333,6 +355,9 @@ export class AutoLayoutDialog {
     this._input('gap').value = String(p.gapMm);
     this._input('margin').value = String(p.marginMm);
     this._input('skip-used').checked = p.skipUsed;
+    this._input('one-per-series').checked = p.onePerSeries;
+    this._seriesSelect().value = p.seriesLevel;
+    this._seriesSelect().disabled = !p.onePerSeries;
   }
 
   /** Spacing to prefill: the re-flowed spread's own (else a neighbour's), or
@@ -363,11 +388,14 @@ export class AutoLayoutDialog {
   private _replan(): void {
     if (this.loading || !this.dialog.open) return;
     const s = this._readSettings();
+    this._seriesSelect().disabled = !s.onePerSeries;
+    const skipped = (id: string) => s.skipUsed && !this.fixed.has(id) && this.used.has(id);
+    const similar = s.onePerSeries ? this._similarToDrop(s.seriesLevel, skipped) : new Set<string>();
 
     const images: AutoLayoutImage[] = [];
     for (const id of this.ids) {
       const m = this.meta.get(id);
-      if (!m || (s.skipUsed && !this.fixed.has(id) && this.used.has(id))) continue;
+      if (!m || skipped(id) || similar.has(id)) continue;
       const a = cachedAnalysis(id);
       images.push({ id, width: m.width, height: m.height, timestamp_ms: m.timestamp, faces: a?.faces ?? [], subject: a?.subject ?? null });
     }
@@ -420,6 +448,7 @@ export class AutoLayoutDialog {
       summary += ` (${p.spread_count} spread${p.spread_count === 1 ? '' : 's'})`;
     }
     if (blank > 0) summary += ` · ${blank} blank`;
+    if (similar.size > 0) summary += ` · ${similar.size} similar left out`;
     if (unreadable > 0) summary += ` · ${unreadable} unreadable skipped`;
     if (!this.detecting && p.face_cut_count > 0) {
       summary += ` · ${p.face_cut_count} photo${p.face_cut_count === 1 ? '' : 's'} crop a face`;
@@ -430,6 +459,28 @@ export class AutoLayoutDialog {
       : 'This exceeds the print shop’s maximum page count. Allow more photos per page, or drop fewer photos.');
     this._renderPreview(p);
     this._updateButtons();
+  }
+
+  /** Photos to leave out as near-duplicates: each series keeps its best
+   *  photo, unless the series is already represented, by a photo of the
+   *  re-flowed spread or (when skipped) one already in the book. Spread
+   *  photos are never left out. Photos `skipped` anyway are not counted. */
+  private _similarToDrop(level: SimilarityLevel, skipped: (id: string) => boolean): Set<string> {
+    const items = this.ids.flatMap(id => {
+      const m = this.meta.get(id);
+      return m ? [{ id, t: m.timestamp, faces: cachedAnalysis(id)?.faces.length ?? null }] : [];
+    });
+    const key = `${level}|${items.map(it => `${it.id}:${it.faces ?? '-'}`).join('/')}`;
+    if (this.seriesCache?.key !== key) this.seriesCache = { key, groups: groupSimilar(level, items) };
+    const drop = new Set<string>();
+    for (const g of this.seriesCache.groups) {
+      const represented = g.ids.some(id => this.fixed.has(id) || skipped(id));
+      const keep = represented ? null : g.ids[0];
+      for (const id of g.ids) {
+        if (id !== keep && !this.fixed.has(id) && !skipped(id)) drop.add(id);
+      }
+    }
+    return drop;
   }
 
   private _setError(msg: string | null): void {

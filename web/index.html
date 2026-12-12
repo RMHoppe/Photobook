@@ -111,6 +111,13 @@
             <option value="size">File size</option>
           </select>
           <button id="image-sort-dir" type="button" title="Ascending — click to reverse" aria-label="Sort direction"><i class="ti ti-sort-ascending" aria-hidden="true"></i></button>
+          <div class="image-group-row">
+            <label title="Stack near-identical photos behind the best one; click a stack's number to show them">
+              <input type="checkbox" id="image-group-toggle" /> Group similar
+            </label>
+            <select id="image-group-level" aria-label="How similar photos must be" disabled></select>
+            <span id="image-group-status" aria-live="polite"></span>
+          </div>
         </div>
         <div id="sidebar-empty-state">
           <i class="ti ti-folder-open"></i>

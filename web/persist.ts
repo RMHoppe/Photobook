@@ -8,7 +8,7 @@
 // break the editor (private windows, denied quota, browsers without the
 // File System Access API…). Custom page layouts live in localStorage too.
 
-import type { PageLayout } from './types.js';
+import type { PageLayout, SimilarityLevel } from './types.js';
 import type { ImageSortKey } from './sidebar-left.js';
 
 const DB_NAME = 'photobook-persist';
@@ -188,6 +188,8 @@ export interface ViewPrefs {
   layoutStyleFilter?: string;
   /** Image browser order (sidebar-left.ts). */
   imageSort?: { key: ImageSortKey; desc: boolean };
+  /** Image browser "Group similar" toggle and its level (sidebar-left.ts). */
+  imageGroup?: { on: boolean; level: SimilarityLevel };
 }
 
 export interface AutoLayoutPrefs {
@@ -196,6 +198,9 @@ export interface AutoLayoutPrefs {
   gapMm: number;
   marginMm: number;
   skipUsed: boolean;
+  /** Lay out only the best photo of each series of near-identical ones. */
+  onePerSeries: boolean;
+  seriesLevel: SimilarityLevel;
 }
 
 export function readPrefs(): ViewPrefs {
