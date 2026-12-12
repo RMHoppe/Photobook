@@ -12,7 +12,7 @@
 
 ## Starting an export
 
-Click **Export PDF** in the toolbar. The export runs entirely in the browser — no server upload is needed.
+Click **Export…** in the toolbar, choose **Print-ready PDF** and click **Export PDF**. The dialog remembers your last choice; with a CEWE preset selected it offers the CEWE project first (see *Exporting to CEWE*). The export runs entirely in the browser — no server upload is needed.
 
 ## Export progress
 
@@ -56,7 +56,7 @@ The **Export** section in Project Settings controls how the PDF is produced. Che
 
 ## Preflight checks
 
-When you click **Export PDF**, the document is checked against the selected print-shop preset (or a default low-resolution rule). If issues are found, a dialog lists them before the export starts:
+When you start a PDF export, the document is checked against the selected print-shop preset (or a default low-resolution rule). If issues are found, a dialog lists them before the export starts:
 
 - **Page count** — too few/too many interior pages, or not a multiple the shop's binding requires (errors — shops reject these).
 - **Low resolution** — images that would print below the shop's minimum DPI.

@@ -1,0 +1,50 @@
+# Exporting to CEWE
+
+## Table of Contents
+
+- [What the export does](#what-the-export-does)
+- [Starting an export](#starting-an-export)
+- [Opening the project in CEWE](#opening-the-project-in-cewe)
+- [Designing for a CEWE book](#designing-for-a-cewe-book)
+- [What carries over](#what-carries-over)
+
+## What the export does
+
+Exporting a **CEWE project** turns the book into a project for the CEWE Fotowelt software (CEWE FOTOBUCH and its partner brands), so you can review and order it there. Nothing is uploaded: the browser downloads a ZIP containing
+
+- `<name>.mcf` — the CEWE project, and
+- `<name>_mcf-Dateien/` — your original photos.
+
+## Starting an export
+
+1. Click **Export…** in the toolbar and choose **CEWE project**.
+2. Choose the **Format** (page size) and the **Book** (cover, paper and binding). When a CEWE preset is selected in Project Settings, its format is preselected; otherwise the format closest to your page size is.
+3. Click **Export ZIP**.
+
+If your pages are not exactly the size of the CEWE book, the layouts are stretched to the CEWE page, margins and gaps included, and each photo is re-cropped to its new frame with the same focus and zoom. Text keeps its position, and its size is scaled with the page. Designing at the CEWE size from the start (see below) avoids this.
+
+## Opening the project in CEWE
+
+Unzip the download. In CEWE Fotowelt, choose **Open** and pick the `.mcf` file. Keep the `_mcf-Dateien` folder next to it, because CEWE reads the photos from there. CEWE then checks the project against the product, so review every page there before ordering.
+
+## Designing for a CEWE book
+
+In **Project Settings → Print shop preset**, choose one of the **CEWE** formats (for example *Fotobuch Groß Panorama*). This sets the exact page size, bleed and safe zone, and turns on **endpapers**: a CEWE book starts with a right-hand page opposite the inside cover and ends with a left-hand page. Without endpapers, the export leaves CEWE's first and last pages blank.
+
+CEWE books have at least 26 pages and grow in steps of 4. The export fills any shortfall with blank pages before the last spread.
+
+## What carries over
+
+| In Photobook | In CEWE |
+| --- | --- |
+| Frames and photos, including pan and zoom | Photo frames with the same crop |
+| Frame rotation, opacity | Rotation, transparency |
+| Borders (inner, centred, outer) | Border. CEWE has one width, so uneven borders use the widest side. |
+| Rounded corners | Round corners |
+| Drop shadows | Shadows, always black |
+| Text: font, size, colour, bold/italic/underline, alignment, line height | Text box. CEWE uses the font if it is installed. |
+| Page background colours | A coloured box behind the page |
+| Background photos | Background photos |
+| Wraparound cover, or front and back cover pages | Cover. CEWE sets the spine width. |
+
+Not carried over: photos rotated or mirrored inside their frame (placed upright and unmirrored), page numbers (turn them on in CEWE) and the colour of shadows. The export dialog lists anything that applies to your book.

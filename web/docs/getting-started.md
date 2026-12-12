@@ -32,7 +32,7 @@ Photobook is a browser-based editor for designing print-ready photo books. It ru
 5. **Place images** — drag thumbnails from the left sidebar onto frames. Drop on the centre to fill a frame; drop on an edge to split it and fill the new half simultaneously.
 6. **Add text** — press **T** (or click **+ Text**), then click on the canvas to place a text element. Select it to edit font, size, and colour in the right sidebar.
 7. **Navigate** — use the footer arrows or press **← →** to move between spreads.
-8. **Export** — click **Export PDF** in the toolbar when you are happy with the layout.
+8. **Export** — click **Export…** in the toolbar and choose a print-ready PDF or a CEWE project when you are happy with the layout.
 
 ## Undo and redo
 

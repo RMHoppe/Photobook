@@ -23,4 +23,4 @@ Order history is stored **on this device only** (in your browser). It is not par
 
 ## Ordering vs. exporting
 
-The **Export PDF** button is unaffected by ordering: it always downloads the print-ready files to your computer, for any preset, so you can order from a print shop of your choice manually.
+The PDF export (**Export…** → **Print-ready PDF**) is unaffected by ordering: it always downloads the print-ready files to your computer, for any preset, so you can order from a print shop of your choice manually.
