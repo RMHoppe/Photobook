@@ -8,8 +8,7 @@
 //                    (web/pod/) which uploads instead of downloading.
 
 import type { PhotobookEditor } from './pkg/photobook_core.js';
-import { getTextElements } from './wasm-bridge.js';
-import { getFontBytes } from './fonts.js';
+import { collectExportFonts } from './fonts.js';
 import { showToast } from './toast.js';
 import type { ExportedPdf, ExportWorkerTimings, SpreadPhases } from './export-worker.js';
 
@@ -120,17 +119,10 @@ export async function generatePdfs(
   }
   const collectImagesMs = performance.now() - tImagesStart;
 
-  type FontInput = { family: string; bold: boolean; italic: boolean; buffer: ArrayBuffer };
-  const fonts: FontInput[] = [];
-  const seenFontKeys = new Set<string>();
+  // The worker's editor needs the same registered fonts as this one (text
+  // layout must match the canvas); Noto Sans is always among them.
   const tFontsStart = performance.now();
-  for (const el of getTextElements(editor)) {
-    const key = `${el.font_family}:${el.bold}:${el.italic}`;
-    if (seenFontKeys.has(key)) continue;
-    seenFontKeys.add(key);
-    const buf = await getFontBytes(el.font_family, el.bold, el.italic);
-    if (buf) fonts.push({ family: el.font_family, bold: el.bold, italic: el.italic, buffer: buf });
-  }
+  const fonts = await collectExportFonts(editor);
   const collectFontsMs = performance.now() - tFontsStart;
 
   if (signal?.aborted) throw new Error('Export cancelled');

@@ -10,7 +10,7 @@ import { Footer } from './footer.js';
 import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
 import { idleMode, splitPreviewMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
-import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, type PageLayoutRequest} from './wasm-bridge.js';
+import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, type PageLayoutRequest} from './wasm-bridge.js';
 import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets, ImageTarget } from './types.js';
 import { isSinglePageKind } from './types.js';
 import { getPrintShopSpec, PRINT_SHOP_SPECS, DEFAULT_PREFLIGHT_RULES } from './print-shop-specs.js';
@@ -18,7 +18,7 @@ import { OuterMarginDialog } from './outer-margin-dialog.js';
 import { InnerGapDialog } from './inner-gap-dialog.js';
 import type { InnerGaps } from './types.js';
 import type { Sides } from './margin-mode-controller.js';
-import { loadLocalFonts, localFontsSupported, tryLoadLocalFonts } from './fonts.js';
+import { loadLocalFonts, localFontsSupported, tryLoadLocalFonts, loadBundledFonts, ensureDocumentFonts, DEFAULT_FONT_FAMILY } from './fonts.js';
 import { UndoManager } from './undo.js';
 import { InlineEditor } from './inline-editor.js';
 import { exportPdf } from './export.js';
@@ -105,6 +105,13 @@ window.addEventListener('unhandledrejection', (e) => reportUncaught(e.reason));
 
 const editor = new PhotobookEditor(297, 210, 3);
 
+// Text is laid out from registered font files; Noto Sans is the bundled
+// default and the fallback for every family without bytes. Load it before the
+// first draw so text doesn't re-flow once it arrives.
+if (!await loadBundledFonts(editor)) {
+  showToast(`The default font ${DEFAULT_FONT_FAMILY} failed to load; text may look wrong and PDF export will fail.`, 'error');
+}
+
 // ---------------------------------------------------------------------------
 // Canvas
 // ---------------------------------------------------------------------------
@@ -126,6 +133,8 @@ function redraw(): void {
   renderer.draw(editor, overlays);
   footer.update(editor, renderer);
   scheduleAutosave();
+  // Fetch local fonts the text uses lazily; registering one re-lays out text.
+  void ensureDocumentFonts(editor).then(changed => { if (changed) redraw(); });
 }
 
 function commit(): void {
@@ -403,12 +412,13 @@ async function checkMissingFonts(): Promise<void> {
   if (!localFontsSupported()) return;
   const textElements = getTextElements(editor);
   if (textElements.length === 0) return;
-  const usedFamilies = [...new Set(textElements.map(el => el.font_family))];
+  const usedFamilies = [...new Set(textElements.map(el => el.font_family))]
+    .filter(f => f !== DEFAULT_FONT_FAMILY);
   const availableFamilies = await loadLocalFonts();
   if (availableFamilies.length === 0) return; // permission denied or API unavailable
   const missing = usedFamilies.filter(f => !availableFamilies.includes(f));
   if (missing.length === 0) return;
-  fontToastText.textContent = `Font${missing.length === 1 ? '' : 's'} not installed: ${missing.join(', ')}. PDF export will use a fallback font.`;
+  fontToastText.textContent = `Font${missing.length === 1 ? '' : 's'} not installed: ${missing.join(', ')}. They are shown and exported in ${DEFAULT_FONT_FAMILY}.`;
   fontToast.hidden = false;
 }
 
@@ -584,6 +594,11 @@ function wireRightSidebar() {
     renderer.showSafeZone = show;
     writePrefs({ showSafeZone: show });
   }));
+  projectPanel.setPageNumbersHandler((pn) => {
+    undoManager.snapshot();
+    setPageNumbers(editor, pn);
+    redraw();
+  });
   projectPanel.setEndpapersToggleHandler((enabled: boolean) => {
     undoManager.snapshot();
     editor.set_endpapers(enabled);
@@ -593,6 +608,7 @@ function wireRightSidebar() {
   const projectSettingsModal = document.getElementById('project-settings-modal') as HTMLDialogElement;
   document.getElementById('btn-project-settings')!.addEventListener('click', () => {
     projectPanel.show(currentProjectSettings());
+    projectPanel.showPageNumbers(getPageNumbers(editor), getDefaultPageNumbers(editor));
     // View toggles aren't part of ProjectSettingsData — sync them with the
     // live renderer state (which includes restored preferences).
     projectPanel.setBleedVisible(renderer.showBleed);
@@ -626,6 +642,7 @@ function wireRightSidebar() {
             italic:       updatedEl.italic,
             color:        updatedEl.color,
             align:        updatedEl.align,
+            line_height:  updatedEl.line_height,
           });
         }
       }
@@ -2283,5 +2300,8 @@ textEditor.setLoadFontsHandler(async () => {
     showFontAccessWarning(result.error);
     return;
   }
-  if (result.families.length > 0) textEditor.setFontFamilies(result.families);
+  if (result.families.length > 0) {
+    textEditor.setFontFamilies(result.families);
+    projectPanel.setFontFamilies(result.families);
+  }
 });

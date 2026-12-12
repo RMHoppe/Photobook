@@ -30,6 +30,37 @@ impl SpreadKind {
 // Text elements — freely positioned, not part of the layout
 // ---------------------------------------------------------------------------
 
+/// How text looks: typeface, size, colour and style. Shared by text elements
+/// (flattened into `TextElement`, so their stored JSON stays flat) and the
+/// document's page numbers, so both are styled and laid out the same way.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TextStyle {
+    /// Font family name as chosen by the user (default "Noto Sans"). Stored
+    /// verbatim; a family without registered bytes is drawn in Noto Sans.
+    pub font_family: String,
+    /// Font size in typographic points (1 pt = 1/72 inch).
+    pub font_size_pt: f32,
+    /// Text colour as "#RRGGBB".
+    pub color: String,
+    pub bold: bool,
+    pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+}
+
+impl TextStyle {
+    pub fn with_size(font_size_pt: f32) -> Self {
+        TextStyle {
+            font_family: crate::font_registry::DEFAULT_FAMILY.into(),
+            font_size_pt,
+            color: "#000000".into(),
+            bold: false,
+            italic: false,
+            underline: false,
+        }
+    }
+}
+
 /// A free-floating text element on a spread.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TextElement {
@@ -41,21 +72,22 @@ pub struct TextElement {
     pub x_mm: f32,
     /// Y position of the bounding-box top-left corner in mm (from spread top).
     pub y_mm: f32,
-    /// Font family name: "Helvetica", "Times New Roman", or "Courier".
-    pub font_family: String,
-    /// Font size in typographic points (1 pt = 1/72 inch).
-    pub font_size_pt: f32,
-    /// Text colour as "#RRGGBB".
-    pub color: String,
+    #[serde(flatten)]
+    pub style: TextStyle,
     /// Rotation in degrees counter-clockwise.
     pub rotation_deg: f32,
-    pub bold: bool,
-    pub italic: bool,
-    #[serde(default)]
-    pub underline: bool,
     /// Text alignment: "left" | "center" | "right".
     pub align: String,
+    /// Box width in mm: lines wrap at it and align within it. 0 = auto width
+    /// (point text: the box is as wide as the longest line, no wrapping).
+    #[serde(default)]
+    pub width_mm: f32,
+    /// Line height as a multiple of the font size.
+    #[serde(default = "default_line_height")]
+    pub line_height: f32,
 }
+
+fn default_line_height() -> f32 { crate::text_layout::DEFAULT_LINE_HEIGHT }
 
 impl TextElement {
     pub fn new(id: u32, x_mm: f32, y_mm: f32) -> Self {
@@ -64,14 +96,11 @@ impl TextElement {
             content: "Text".into(),
             x_mm,
             y_mm,
-            font_family: "Helvetica".into(),
-            font_size_pt: 24.0,
-            color: "#000000".into(),
+            style: TextStyle::with_size(24.0),
             rotation_deg: 0.0,
-            bold: false,
-            italic: false,
-            underline: false,
             align: "left".into(),
+            width_mm: 0.0,
+            line_height: default_line_height(),
         }
     }
 }
@@ -276,6 +305,10 @@ pub struct PhotobookDocument {
     pub page_rule_max: u32,
     #[serde(default)]
     pub page_rule_multiple: u32,
+    /// Page numbers on the interior pages; None = off. Only the settings are
+    /// stored — the numbers themselves are derived (`page_numbers.rs`).
+    #[serde(default)]
+    pub page_numbers: Option<crate::page_numbers::PageNumbering>,
 }
 
 fn default_print_dpi() -> f32 { 300.0 }
@@ -310,6 +343,7 @@ impl PhotobookDocument {
             page_rule_min: 0,
             page_rule_max: 0,
             page_rule_multiple: 0,
+            page_numbers: None,
         }
     }
 

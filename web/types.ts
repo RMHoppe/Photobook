@@ -322,26 +322,93 @@ export interface ImageCoverResult {
 // Text elements
 // ---------------------------------------------------------------------------
 
+/** How text looks (Rust `TextStyle`): flattened into `TextElement`, nested
+ *  as `style` in `PageNumbering`. */
+export interface TextStyle {
+  font_family: string;
+  /** Font size in typographic points (1 pt = 1/72 inch). */
+  font_size_pt: number;
+  /** Text colour as "#RRGGBB". */
+  color: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+}
+
 /** A free-floating text element on the spread. */
-export interface TextElement {
+export interface TextElement extends TextStyle {
   id: number;
   content: string;
   /** X position of top-left corner in mm from spread left. */
   x_mm: number;
   /** Y position of top-left corner in mm from spread top. */
   y_mm: number;
-  font_family: string;
-  /** Font size in typographic points (1 pt = 1/72 inch). */
-  font_size_pt: number;
-  /** Text colour as "#RRGGBB". */
-  color: string;
   /** Rotation in degrees counter-clockwise. */
   rotation_deg: number;
+  /** "left" | "center" | "right" — within the box when `width_mm` is set. */
+  align: string;
+  /** Box width in mm; lines wrap at it. 0 = auto width (no wrapping). */
+  width_mm: number;
+  /** Line height as a multiple of the font size. */
+  line_height: number;
+}
+
+/** Document page-numbering settings (`page_numbers.rs`); null in the
+ *  document means off. */
+export interface PageNumbering {
+  style: TextStyle;
+  position: 'outer' | 'center' | 'inner';
+  vertical: 'bottom' | 'top';
+  /** Distance of the number's box from the trim edge (mm). */
+  margin_mm: number;
+  /** `{n}` is replaced by the page number. */
+  format: string;
+  /** Number of the first numbered interior page. */
+  start: number;
+}
+
+/** One laid-out line (mm, element-local unrotated frame, origin top-left). */
+export interface TextLayoutLine {
+  text: string;
+  /** Left edge of the line (alignment offset within the box). */
+  x_mm: number;
+  /** Baseline, from the top of the box. */
+  baseline_mm: number;
+  width_mm: number;
+}
+
+/** One underline stroke; `y_mm` is the centre of the stroke. */
+export interface TextUnderline {
+  x_mm: number;
+  y_mm: number;
+  w_mm: number;
+  thickness_mm: number;
+}
+
+/** Derived text layout computed in Rust (`text_layout.rs`); canvas and PDF
+ *  draw exactly these lines. Never stored. */
+export interface TextLayout {
+  /** Family to draw with: the element's own when its bytes are registered,
+   *  else the bundled Noto Sans fallback. */
+  font_family: string;
+  font_size_mm: number;
+  /** Selection box size. Rotation is about the box centre. */
+  w_mm: number;
+  h_mm: number;
+  lines: TextLayoutLine[];
+  underlines: TextUnderline[];
+}
+
+/** A text element as read from the editor: stored fields plus its layout. */
+export interface ResolvedTextElement extends TextElement {
+  layout: TextLayout;
+}
+
+/** A font face a text element uses (`get_missing_font_faces`). */
+export interface FontFaceRef {
+  family: string;
   bold: boolean;
   italic: boolean;
-  underline: boolean;
-  /** "left" | "center" | "right" */
-  align: string;
 }
 
 // ---------------------------------------------------------------------------

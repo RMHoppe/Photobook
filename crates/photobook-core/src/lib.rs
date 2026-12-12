@@ -6,6 +6,9 @@ mod layout;
 mod page;
 mod pdf;
 mod utils;
+mod font_registry;
+mod text_layout;
+mod page_numbers;
 
 pub mod grid_layout;
 pub mod grid_resolver;
@@ -103,7 +106,8 @@ pub struct PhotobookEditor {
     pub(crate) bleed_visible: bool,
     pub(crate) pdf_state: Option<Box<crate::pdf::PdfExportState>>,
     pub(crate) pdf_staged_images: HashMap<String, Vec<u8>>,
-    pub(crate) pdf_staged_fonts:  HashMap<String, Vec<u8>>,
+    /// Fonts registered by the frontend; text layout and PDF export share it.
+    pub(crate) fonts: font_registry::FontRegistry,
 
     // Undo/redo
     pub(crate) undo_stack: Vec<PhotobookDocument>,
@@ -141,7 +145,7 @@ impl PhotobookEditor {
             bleed_visible: true,
             pdf_state: None,
             pdf_staged_images: HashMap::new(),
-            pdf_staged_fonts:  HashMap::new(),
+            fonts: font_registry::FontRegistry::new(),
             undo_stack: Vec::with_capacity(UNDO_MAX),
             redo_stack: Vec::with_capacity(UNDO_MAX),
         }

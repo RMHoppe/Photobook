@@ -1,8 +1,8 @@
 // export-worker.ts — runs the PDF export off the main thread.
 //
 // The main thread stays responsive: this worker owns its own WASM instance,
-// rebuilds the document via `load_state`, then stages raw image/font bytes
-// (no base64 overhead) and runs PDF generation here. A Rust panic aborts only
+// rebuilds the document via `load_state`, stages raw image bytes and registers
+// the main thread's fonts (no base64 overhead), and runs PDF generation here. A Rust panic aborts only
 // this worker (the main editor survives); the orchestrator recreates the worker
 // on error.
 
@@ -89,7 +89,7 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
 
     t = performance.now();
     for (const f of msg.fonts) {
-      editor.pdf_stage_font(f.family, f.bold, f.italic, new Uint8Array(f.buffer));
+      editor.register_font(f.family, f.bold, f.italic, new Uint8Array(f.buffer));
     }
     const stageFontsMs = performance.now() - t;
 
@@ -97,8 +97,8 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
     ctx.postMessage({ type: 'progress', reqId, fraction: 0.15 });
 
     // A split export runs the staged pipeline twice (cover, then body); the
-    // staged image/font bytes are handed back by pdf_export_finish so the
-    // second pass needs no re-staging.
+    // staged image bytes are handed back by pdf_export_finish (fonts stay
+    // registered) so the second pass needs no re-staging.
     const settings = JSON.parse(editor.get_export_settings()) as { split_cover: boolean };
     const passes: { target: string; name: string }[] = settings.split_cover
       ? [{ target: 'cover', name: 'photobook-cover.pdf' },

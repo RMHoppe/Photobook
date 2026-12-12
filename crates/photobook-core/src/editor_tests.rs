@@ -722,7 +722,7 @@ pub(crate) mod test_impls {
         let mut ed = ed();
         enable_cover_pages(&mut ed);
         ed.add_page(); // 2 content spreads
-        let state = crate::pdf::pdf_export_begin(&ed.doc, "[]", "[]").expect("export should start");
+        let state = crate::pdf::pdf_export_begin(&ed.doc, "[]", &ed.fonts).expect("export should start");
         // front cover + 2 content spreads + back cover
         assert_eq!(state.jobs.len(), 4);
         assert_eq!(state.jobs[0].spread_idx, 0);

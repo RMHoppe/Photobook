@@ -38,6 +38,9 @@ crates/
     auto_layout.rs              # Auto-layout planner: events → pages → aspect/face-aware slicing layouts (pure)
     interaction.rs              # Hit-testing helpers shared with Rust tests
     utils.rs                    # Shared utilities
+    font_registry.rs            # FontRegistry: font bytes keyed family:bold:italic, Noto Sans fallback; glyph advances + GPOS pair kerning
+    text_layout.rs              # layout_text: TextElement → lines, x offsets, baselines, box, underlines (pure; canvas + PDF share it)
+    page_numbers.rs             # PageNumbering setting + derived page numbers: numbering rule, page_number_elements (both renderers)
     editor_box_model.rs         # WASM exports: margins, border, radius, z-order
     editor_image_ops.rs         # WASM exports: image place/pan/scale/rotate/swap
     editor_layout.rs            # WASM exports: split, delete, divider drag
@@ -101,12 +104,13 @@ web/
   undo.ts                       # UndoManager — JSON snapshots via Rust serialisation
   image-loader-modal.ts         # Missing-image re-link dialog
   docs-panel.ts                 # In-app documentation modal (fetches web/docs/*.md)
-  fonts.ts                      # Font loading via Font Loading API + fallback list
+  fonts.ts                      # Bundled Noto Sans + local fonts: FontFace registration and font bytes into the Rust registry
   lru.ts                        # Generic LRU cache used for image proxies and buffers
   margin-mode-controller.ts     # Linked/per-side margin mode toggle UI
   randomize-dialog.ts           # Per-field min/max randomize dialog
   auto-layout-dialog.ts         # Footer photo drop → settings, live plan preview, insert spreads / re-flow a spread
   image-drop.ts                 # Reads image drags (sidebar tiles / OS files) from a DataTransfer
+  fonts/                        # Bundled Noto Sans (4 styles, subset, OFL; see fonts/README.md), default text font
   models/                       # SeetaFace face model (~1.2 MB, BSD-2; see models/README.md)
   toast.ts                      # Toast notification display
   ui-fields.ts                  # Reusable numeric field + toggle components
@@ -138,7 +142,11 @@ tools/
 
 **LRU image caches** — `lru.ts` backs two caches: 800 px proxy thumbnails (sidebar) and full-resolution buffers (export). A 192 MB canvas image cache (`CANVAS_IMAGE_BUDGET_BYTES`) with automatic eviction prevents memory exhaustion on large books.
 
-**PDF export** — produces **PDF/X-4** with an embedded sRGB output intent (compact CC0 profile in `crates/photobook-core/assets/`); embeds fonts loaded via the browser Font Loading API; uses the patched `printpdf` crate; handles image rotation, margin, border, corner radius. Export is job-based (`PageJob` in `pdf.rs`): a job is a full spread or one half of a spread, enabling cover/body split files, interior-as-single-pages mode (endpaper blanks skipped), cover wrap allowance, and an opt-in crop-marks toggle (all stored on the document, edited in Project Settings → Export). Print-shop presets (`web/print-shop-specs.ts`) prefill these settings and install page-count rules enforced by `add_page`/`remove_page`. Performance metrics are logged to the browser console.
+**Page numbers** (`page_numbers.rs`) — a document setting, `PhotobookDocument::page_numbers: Option<PageNumbering>` (None = off; `TextStyle` + position outer/center/inner, vertical bottom/top, `margin_mm` from the trim edge, `format` with `{n}`, `start`). The numbers are derived, never stored on spreads: printed interior pages are counted in reading order from `start`; covers and endpaper halves (`endpaper_side`) are neither numbered nor counted, so reordering/inserting renumbers by itself. One function, `page_number_elements(doc, spread_idx, fonts)`, builds positioned `TextElement`s (id 0) from their `layout_text` boxes; the canvas gets them via `get_page_number_elements` and draws them with the normal text path as non-interactive items (not in `text_elements`, not hit-tested), pdf.rs appends them to the job's texts for `draw_text_elements` (single-page jobs take only their own page's number). Their face is included in `get_missing_font_faces`, and preflight warns (`page-numbers-safe-zone`) when a laid-out number box reaches into the safe zone. Edited in Project Settings → Page numbers (undoable snapshot like other settings).
+
+**PDF export** — produces **PDF/X-4** with an embedded sRGB output intent (compact CC0 profile in `crates/photobook-core/assets/`); embeds and subsets every font (printpdf `font_subsetting`, ~+0.5 MB WASM; no base-14 fonts) and draws text from the shared `text_layout` lines; uses the patched `printpdf` crate; handles image rotation, margin, border, corner radius. Export is job-based (`PageJob` in `pdf.rs`): a job is a full spread or one half of a spread, enabling cover/body split files, interior-as-single-pages mode (endpaper blanks skipped), cover wrap allowance, and an opt-in crop-marks toggle (all stored on the document, edited in Project Settings → Export). Print-shop presets (`web/print-shop-specs.ts`) prefill these settings and install page-count rules enforced by `add_page`/`remove_page`. Performance metrics are logged to the browser console.
+
+**Text layout + font registry** (`text_layout.rs`, `font_registry.rs`) — Rust lays out text once and both renderers draw the result. The frontend registers font bytes in `PhotobookEditor.fonts` (bundled Noto Sans at startup, local fonts lazily when a document names them; `fonts.ts`), and the export worker receives the same set. `layout_text` measures with the registered face (advances + GPOS `kern` pairs, no GSUB), and uses CSS half-leading baselines. Text-box fields on `TextElement`: `width_mm` (0 = auto width, i.e. point text; > 0 = greedy wrapping at that width, explicit `\n` always breaks, alignment relative to the box) and `line_height` (multiple of the font size, default `DEFAULT_LINE_HEIGHT` 1.2). The look (`font_family`, size, colour, bold/italic/underline) is `TextStyle`, flattened into `TextElement` (stored JSON stays flat) and shared with page numbers. Canvas side handles set `width_mm` through `resize_text_width` (Rust keeps the opposite edge's top corner fixed, rotation included); corner handles scale the font (and a fixed width with it). The inline editor's textarea wraps at the box width when one is set. `get_text_elements` carries each element's `layout`; canvas.ts draws it with `fillText` (left/alphabetic) and hit-tests/snaps on its box, and the PDF writes the same glyph ids + kerning with `TJ`. A family without bytes resolves to Noto Sans for display and export while the stored name is kept (old Helvetica/Times/Courier projects). The bundled subset keeps only `kern`, so the browser applies no substitutions Rust doesn't know about.
 
 **Cover as front & back pages** — `export_cover_pages` is a *structural* mode (Peecho-style: the shop generates the spine). Toggling it converts the document via `PhotobookDocument::set_cover_pages_mode`: the wraparound `Cover` spread becomes standalone single-page `CoverFront` (first spread) and `CoverBack` (always last spread) — edited like normal pages, no spine — and back again. Conversion carries background colours and text elements but resets the cover frame layout (undoable). `load_state` normalizes old projects saved with the flag; `build_jobs` keeps a legacy split path for unconverted documents. Single-page spreads maintain `left_bg == right_bg` so both renderers fill the whole page without special-casing.
 

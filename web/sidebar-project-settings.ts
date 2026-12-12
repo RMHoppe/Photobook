@@ -1,8 +1,8 @@
 // sidebar-project-settings.ts — ProjectSettingsPanel (rendered inside the project settings modal).
 
-import type { ProjectSettingsData } from './types.js';
+import type { ProjectSettingsData, PageNumbering } from './types.js';
 import { debounce } from './utils.js';
-import { numField, wrapField, bindInputs } from './ui-fields.js';
+import { numField, wrapField, bindInputs, fontFamilyOptions, setFontFamilySelect } from './ui-fields.js';
 import { PRINT_SHOP_SPECS, getPrintShopSpec } from './print-shop-specs.js';
 export type { ProjectSettingsData };
 
@@ -45,6 +45,11 @@ export class ProjectSettingsPanel {
   private onToggleBleed:    ((show: boolean) => void) | null = null;
   private onToggleSafeZone: ((show: boolean) => void) | null = null;
   private onToggleEndpapers: ((enabled: boolean) => void) | null = null;
+  private onPageNumbers: ((pn: PageNumbering | null) => void) | null = null;
+  /** Settings the page-number fields edit: the document's, or the defaults
+   *  while numbering is off (the switch maps to Some/None in Rust). */
+  private _pn: PageNumbering | null = null;
+  private _fontFamilies: string[] = [];
   private _built = false;
 
   constructor(containerEl: HTMLElement, onChange: (data: ProjectSettingsData) => void) {
@@ -62,6 +67,45 @@ export class ProjectSettingsPanel {
 
   setEndpapersToggleHandler(handler: (enabled: boolean) => void): void {
     this.onToggleEndpapers = handler;
+  }
+
+  setPageNumbersHandler(handler: (pn: PageNumbering | null) => void): void {
+    this.onPageNumbers = handler;
+  }
+
+  /** Discovered system fonts for the page-number font picker. */
+  setFontFamilies(families: string[]): void {
+    this._fontFamilies = families;
+    const sel = this.containerEl.querySelector<HTMLSelectElement>('#ps-pn-family');
+    if (!sel) return;
+    const current = sel.value;
+    sel.innerHTML = fontFamilyOptions(families);
+    setFontFamilySelect(sel, current);
+  }
+
+  /** Show the document's numbering (`pn`, null = off); `defaults` fill the
+   *  fields while it is off. */
+  showPageNumbers(pn: PageNumbering | null, defaults: PageNumbering): void {
+    this._pn = pn ?? defaults;
+    this._setChecked('ps-pn-on', pn !== null);
+    const fields = this.containerEl.querySelector<HTMLElement>('#ps-pn-fields');
+    if (fields) fields.hidden = pn === null;
+    const p = this._pn;
+    const sel = this.containerEl.querySelector<HTMLSelectElement>('#ps-pn-family');
+    if (sel) setFontFamilySelect(sel, p.style.font_family);
+    this._set('pn-size', p.style.font_size_pt);
+    this._set('pn-margin', p.margin_mm);
+    this._set('pn-start', p.start);
+    const val = (id: string, v: string) => {
+      const el = this.containerEl.querySelector<HTMLInputElement | HTMLSelectElement>(`#${id}`);
+      if (el) el.value = v;
+    };
+    val('ps-pn-color', p.style.color);
+    val('ps-pn-position', p.position);
+    val('ps-pn-vertical', p.vertical);
+    val('ps-pn-format', p.format);
+    this.containerEl.querySelector('[data-pn-toggle="bold"]')?.classList.toggle('active', p.style.bold);
+    this.containerEl.querySelector('[data-pn-toggle="italic"]')?.classList.toggle('active', p.style.italic);
   }
 
   setBleedVisible(visible: boolean): void {
@@ -159,6 +203,37 @@ export class ProjectSettingsPanel {
             </div>
           </div>
           <div class="bm-section">
+            <h4>Page numbers</h4>
+            <label class="ps-toggle-row">
+              <input type="checkbox" id="ps-pn-on" />
+              Number the interior pages
+            </label>
+            <div id="ps-pn-fields" hidden>
+              <div class="bm-grid">
+                ${wrapField('Font', `<select id="ps-pn-family">${fontFamilyOptions(this._fontFamilies)}</select>`, true)}
+                ${numField('pn-size', 'Size (pt)', { min: 4, max: 72, step: 0.5 })}
+                <div class="bm-field">
+                  <label>Style</label>
+                  <div class="te-style-row">
+                    <button class="te-toggle-btn" data-pn-toggle="bold" title="Bold"><b>B</b></button>
+                    <button class="te-toggle-btn" data-pn-toggle="italic" title="Italic"><i>I</i></button>
+                    <input type="color" id="ps-pn-color" value="#000000" title="Colour" />
+                  </div>
+                </div>
+                ${wrapField('Position', `<select id="ps-pn-position">
+                  <option value="outer">Outer edge</option>
+                  <option value="center">Centre</option>
+                  <option value="inner">Inner edge</option></select>`)}
+                ${wrapField('Vertical', `<select id="ps-pn-vertical">
+                  <option value="bottom">Bottom</option>
+                  <option value="top">Top</option></select>`)}
+                ${numField('pn-margin', 'Margin (mm)', { min: 0, max: 50, step: 0.5 })}
+                ${numField('pn-start', 'First number', { min: null, max: 9999, step: 1 })}
+                ${wrapField('Format ({n} = number)', '<input type="text" id="ps-pn-format" value="{n}" />', true)}
+              </div>
+            </div>
+          </div>
+          <div class="bm-section">
             <h4>View</h4>
             <label class="ps-toggle-row">
               <input type="checkbox" id="ps-show-bleed" checked />
@@ -173,7 +248,8 @@ export class ProjectSettingsPanel {
       </div>
     `;
 
-    bindInputs(this.containerEl, () => this._emit(), 'input[type="number"]');
+    bindInputs(this.containerEl, () => this._emit(), 'input[type="number"]:not([data-field^="pn-"])');
+    this._wirePageNumbers();
 
     const formatSel  = this.containerEl.querySelector<HTMLSelectElement>('#ps-format')!;
     const customSize = this.containerEl.querySelector<HTMLElement>('#ps-custom-size')!;
@@ -230,6 +306,55 @@ export class ProjectSettingsPanel {
       this._emit();
     });
   }
+
+  private _wirePageNumbers(): void {
+    const on = this.containerEl.querySelector<HTMLInputElement>('#ps-pn-on')!;
+    const fields = this.containerEl.querySelector<HTMLElement>('#ps-pn-fields')!;
+    on.addEventListener('change', () => {
+      fields.hidden = !on.checked;
+      this._emitPageNumbers();
+    });
+    bindInputs(fields, () => this._emitPageNumbers(),
+      'input[type="number"], input[type="text"], input[type="color"], select');
+    fields.querySelectorAll<HTMLButtonElement>('[data-pn-toggle]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        btn.classList.toggle('active');
+        this._emitPageNumbers();
+      });
+    });
+  }
+
+  private _emitPageNumbers = debounce(() => {
+    if (!this._pn || !this.onPageNumbers) return;
+    const on = this.containerEl.querySelector<HTMLInputElement>('#ps-pn-on')?.checked ?? false;
+    if (!on) { this.onPageNumbers(null); return; }
+    const str = (id: string): string =>
+      this.containerEl.querySelector<HTMLInputElement | HTMLSelectElement>(`#${id}`)?.value ?? '';
+    const num = (name: string, fallback: number): number => {
+      const v = parseFloat(this.containerEl.querySelector<HTMLInputElement>(`[data-field="${name}"]`)?.value ?? '');
+      return isNaN(v) ? fallback : v;
+    };
+    const active = (name: string): boolean =>
+      !!this.containerEl.querySelector(`[data-pn-toggle="${name}"].active`);
+    const p = this._pn;
+    this._pn = {
+      ...p,
+      style: {
+        ...p.style,
+        font_family:  str('ps-pn-family') || p.style.font_family,
+        font_size_pt: Math.max(1, num('pn-size', p.style.font_size_pt)),
+        color:        str('ps-pn-color') || p.style.color,
+        bold:         active('bold'),
+        italic:       active('italic'),
+      },
+      position:  str('ps-pn-position') as PageNumbering['position'],
+      vertical:  str('ps-pn-vertical') as PageNumbering['vertical'],
+      margin_mm: Math.max(0, num('pn-margin', p.margin_mm)),
+      format:    str('ps-pn-format'),
+      start:     Math.round(num('pn-start', p.start)),
+    };
+    this.onPageNumbers(this._pn);
+  }, 150);
 
   private _applySpecSettings(s: Partial<ProjectSettingsData>): void {
     const num: [keyof ProjectSettingsData, string][] = [

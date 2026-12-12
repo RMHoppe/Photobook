@@ -363,20 +363,15 @@ impl PhotobookEditor {
     // PDF export + state serialization
     // -----------------------------------------------------------------------
 
-    pub fn export_pdf(&self, images_json: &str, fonts_json: &str) -> Vec<u8> {
-        crate::pdf::export_pdf(&self.doc, images_json, fonts_json)
+    /// Single-call export (tests/tools); text uses the registered fonts.
+    pub fn export_pdf(&self, images_json: &str) -> Vec<u8> {
+        crate::pdf::export_pdf(&self.doc, images_json, &self.fonts)
     }
 
     /// Stage raw image bytes for the next `pdf_export_begin_v2` call.
     /// The bytes are the original encoded file (JPEG, PNG, …); no base64 needed.
     pub fn pdf_stage_image(&mut self, id: &str, bytes: Vec<u8>) {
         self.pdf_staged_images.insert(id.to_string(), bytes);
-    }
-
-    /// Stage raw font bytes for the next `pdf_export_begin_v2` call.
-    pub fn pdf_stage_font(&mut self, family: &str, bold: bool, italic: bool, bytes: Vec<u8>) {
-        let key = format!("{}:{}:{}", family, bold as u8, italic as u8);
-        self.pdf_staged_fonts.insert(key, bytes);
     }
 
     /// Phase 1 of the staged export using pre-staged raw bytes (no base64/JSON overhead).
@@ -387,8 +382,9 @@ impl PhotobookEditor {
 
     /// Phase 1 of the staged export for one output file. `target` selects which
     /// spreads are included: "all" (single PDF), "cover", or "body". Consumes the
-    /// staging buffers; `pdf_export_finish` hands them back so a second target
-    /// can be exported without re-staging. Returns the output page count, 0 on failure.
+    /// staged images; `pdf_export_finish` hands them back so a second target
+    /// can be exported without re-staging. Fonts come from the registry
+    /// (`register_font`). Returns the output page count, 0 on failure.
     pub fn pdf_export_begin_target(&mut self, target: &str) -> u32 {
         let target = match target {
             "cover" => crate::pdf::ExportTarget::Cover,
@@ -396,18 +392,17 @@ impl PhotobookEditor {
             _       => crate::pdf::ExportTarget::All,
         };
         let images = std::mem::take(&mut self.pdf_staged_images);
-        let fonts  = std::mem::take(&mut self.pdf_staged_fonts);
-        let state  = crate::pdf::pdf_export_begin_with_bytes(&self.doc, images, fonts, target);
+        let state  = crate::pdf::pdf_export_begin_with_bytes(&self.doc, images, self.fonts.clone(), target);
         let total  = state.as_ref().map_or(0, |s| s.jobs.len() as u32);
         self.pdf_state = state.map(Box::new);
         total
     }
 
-    /// Phase 1 of the staged export. Decodes images/fonts and pre-allocates
-    /// one PDF page per spread. Returns the total spread count so the caller
-    /// can loop over `pdf_export_spread`. Returns 0 on failure.
-    pub fn pdf_export_begin(&mut self, images_json: &str, fonts_json: &str) -> u32 {
-        let state = crate::pdf::pdf_export_begin(&self.doc, images_json, fonts_json);
+    /// Phase 1 of the staged export. Decodes images and pre-allocates one PDF
+    /// page per spread. Returns the total spread count so the caller can loop
+    /// over `pdf_export_spread`. Returns 0 on failure.
+    pub fn pdf_export_begin(&mut self, images_json: &str) -> u32 {
+        let state = crate::pdf::pdf_export_begin(&self.doc, images_json, &self.fonts);
         let total = state.as_ref().map_or(0, |s| s.jobs.len() as u32);
         self.pdf_state = state.map(Box::new);
         total
@@ -426,14 +421,13 @@ impl PhotobookEditor {
     }
 
     /// Phase 3 of the staged export. Serialises and returns the finished PDF,
-    /// then clears the internal state. The staged image/font source bytes are
+    /// then clears the internal state. The staged image source bytes are
     /// returned to the staging buffers so a follow-up `pdf_export_begin_target`
     /// (cover/body split) can run without the caller re-staging them.
     pub fn pdf_export_finish(&mut self) -> Vec<u8> {
         match self.pdf_state.take() {
             Some(mut state) => {
                 self.pdf_staged_images = std::mem::take(&mut state.image_src);
-                self.pdf_staged_fonts  = std::mem::take(&mut state.font_bytes_map);
                 crate::pdf::pdf_export_finish(*state)
             }
             None => Vec::new(),

@@ -11,7 +11,7 @@ import type {
   PreflightRules, PreflightIssue,
   RenderFrame, Divider, LowDpiFrame, FrameImageInfo,
   BoxModel, FrameTransform, BackgroundImage, ResolvedBackground, ImageTarget,
-  ImageCoverResult, TextElement,
+  ImageCoverResult, TextElement, ResolvedTextElement, FontFaceRef, PageNumbering,
   ResolvedSpread, SpreadDelta, XJunction, ChainHalfGaps, MultiDividerGaps,
   MarginInsets,
   InnerGaps,
@@ -200,8 +200,20 @@ export function selectionHasTransformations(editor: PhotobookEditor): boolean {
 // Text elements
 // ---------------------------------------------------------------------------
 
-export function getTextElements(editor: PhotobookEditor): TextElement[] {
-  return JSON.parse(editor.get_text_elements()) as TextElement[];
+export function getTextElements(editor: PhotobookEditor): ResolvedTextElement[] {
+  return JSON.parse(editor.get_text_elements()) as ResolvedTextElement[];
+}
+
+/** Faces used by text anywhere in the document that have no registered bytes. */
+export function getMissingFontFaces(editor: PhotobookEditor): FontFaceRef[] {
+  return JSON.parse(editor.get_missing_font_faces()) as FontFaceRef[];
+}
+
+/** Register a TTF/OTF for text layout and PDF export. False if unreadable. */
+export function registerFont(
+  editor: PhotobookEditor, family: string, bold: boolean, italic: boolean, bytes: Uint8Array,
+): boolean {
+  return editor.register_font(family, bold, italic, bytes);
 }
 
 export function addTextElement(editor: PhotobookEditor, x_mm: number, y_mm: number): number {
@@ -218,6 +230,35 @@ export function deleteTextElement(editor: PhotobookEditor, id: number): void {
 
 export function moveTextElement(editor: PhotobookEditor, id: number, x_mm: number, y_mm: number): void {
   editor.move_text_element(id, x_mm, y_mm);
+}
+
+/** Side-handle drag: fixed box width for text `id`; the opposite edge stays
+ *  put (`keepRight` for the left handle). */
+export function resizeTextWidth(editor: PhotobookEditor, id: number, width_mm: number, keepRight: boolean): void {
+  editor.resize_text_width(id, width_mm, keepRight);
+}
+
+// ---------------------------------------------------------------------------
+// Page numbers (document setting; the numbers themselves are derived)
+// ---------------------------------------------------------------------------
+
+/** The current spread's page numbers, drawn like text but not selectable. */
+export function getPageNumberElements(editor: PhotobookEditor): ResolvedTextElement[] {
+  return JSON.parse(editor.get_page_number_elements()) as ResolvedTextElement[];
+}
+
+/** Numbering settings, or null when page numbers are off. */
+export function getPageNumbers(editor: PhotobookEditor): PageNumbering | null {
+  return JSON.parse(editor.get_page_numbers()) as PageNumbering | null;
+}
+
+export function getDefaultPageNumbers(editor: PhotobookEditor): PageNumbering {
+  return JSON.parse(editor.get_default_page_numbers()) as PageNumbering;
+}
+
+/** Install numbering settings (null = off). */
+export function setPageNumbers(editor: PhotobookEditor, pn: PageNumbering | null): boolean {
+  return editor.set_page_numbers(JSON.stringify(pn));
 }
 
 // ---------------------------------------------------------------------------

@@ -36,7 +36,7 @@ The exported PDF:
 - Resizes images to the configured print DPI without upscaling
 - Converts images with supported embedded RGB or greyscale ICC profiles (including Adobe RGB and Display P3) to sRGB after cropping and resizing, leaving the original files unchanged
 - Includes bleed area if configured in Project Settings
-- Embeds fonts used in text elements
+- Embeds fonts used in text elements and page numbers
 - Applies corner radius and border styling at pixel level
 
 > Only JPEG and PNG images are embedded in the PDF; WebP, GIF, and AVIF frames export empty. For best print quality, use JPEG or PNG images at a minimum of 300 DPI at their intended print size. You can adjust the target DPI in **Project Settings → Print DPI**.
@@ -62,6 +62,7 @@ When you click **Export PDF**, the document is checked against the selected prin
 - **Low resolution** — images that would print below the shop's minimum DPI.
 - **Empty frames** — frames without an image.
 - **Text in the safe zone** — text close to a trim edge or the spine that may be cut off.
+- **Page numbers in the safe zone** — the page-number margin is smaller than the safe zone, so the numbers may be cut off.
 
 You can cancel to fix the issues, or choose **Export anyway**.
 

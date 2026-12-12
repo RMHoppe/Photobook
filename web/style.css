@@ -1530,6 +1530,9 @@ button.primary:hover { background: #5a9fe8; }
   min-width: 20px;
   min-height: 1em;
   caret-color: #34c9a0;
+  /* Fixed-width boxes wrap (wrap="soft"); a word wider than the box breaks
+     between characters, as the Rust layout does. */
+  overflow-wrap: anywhere;
   /* The font/size/transform are set dynamically from JS to match the canvas element. */
 }
 

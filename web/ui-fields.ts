@@ -1,5 +1,7 @@
 // ui-fields.ts — Shared HTML builders for labeled form fields.
 
+import { DEFAULT_FONT_FAMILY } from './fonts.js';
+
 export type NumFieldOpts = {
   min?: number | null; // null → no min attribute (allows negative values)
   max?: number;
@@ -57,6 +59,16 @@ export function setNumField(container: HTMLElement, name: string, value: number 
   }
 }
 
+/** Write a value where 0 means "auto": shown as an empty field with an
+ *  "Auto" placeholder (reading an empty field gives 0 again). */
+export function setAutoNumField(container: HTMLElement, name: string, value: number): void {
+  const el = container.querySelector<HTMLInputElement>(`[data-field="${name}"]`);
+  if (!el) return;
+  delete el.dataset.mixed;
+  el.placeholder = 'Auto';
+  el.value = value > 0 ? value.toFixed(2) : '';
+}
+
 /** Read a numeric value from a [data-field] input. Returns null if mixed; 0 if empty (not mixed). */
 export function readNumField(container: HTMLElement, name: string): number | null {
   const el = container.querySelector<HTMLInputElement>(`[data-field="${name}"]`);
@@ -85,4 +97,27 @@ export function selectField(
     `<select data-field="${name}"><option value="" hidden>—</option>${opts}</select>`,
     fullWidth,
   );
+}
+
+/** `<option>`s of the font-family picker: the bundled default first, then
+ *  the discovered system fonts. Only these have font files, so only these
+ *  render as themselves. */
+export function fontFamilyOptions(families: string[]): string {
+  return [DEFAULT_FONT_FAMILY, ...families.filter(f => f !== DEFAULT_FONT_FAMILY)]
+    .map(f => `<option value="${f}">${f}</option>`).join('');
+}
+
+/** Select `family` in a font-family picker. A stored family that isn't
+ *  offered (e.g. "Helvetica" from an older project) stays selectable as
+ *  itself, marked as shown in the fallback. */
+export function setFontFamilySelect(sel: HTMLSelectElement, family: string): void {
+  if (family && ![...sel.options].some(o => o.value === family)) {
+    sel.querySelector('option[data-unavailable]')?.remove();
+    const opt = document.createElement('option');
+    opt.value = family;
+    opt.textContent = `${family} (shown in ${DEFAULT_FONT_FAMILY})`;
+    opt.dataset.unavailable = '';
+    sel.appendChild(opt);
+  }
+  sel.value = family;
 }

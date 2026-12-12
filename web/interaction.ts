@@ -15,11 +15,11 @@
 
 import { NULL_ID } from './constants.js';
 import { computeImageCover, getRenderList, getDividers, getFrameTransform, getSpreadInfo,
-         addTextElement, moveTextElement, updateTextElement, getTextElements,
+         addTextElement, moveTextElement, updateTextElement, getTextElements, resizeTextWidth,
          getImageTransform, setImageTransform } from './wasm-bridge.js';
 import type { PhotobookEditor } from './pkg/photobook_core.js';
-import type { SpreadRect, Overlays, TextElement, TwinHandle, XJunction, SpreadInfo, ImageTarget } from './types.js';
-import type { CanvasRenderer, TextHitInfo } from './canvas.js';
+import type { SpreadRect, Overlays, TextElement, ResolvedTextElement, TwinHandle, XJunction, SpreadInfo, ImageTarget } from './types.js';
+import type { CanvasRenderer } from './canvas.js';
 
 // ---------------------------------------------------------------------------
 // Context types
@@ -104,6 +104,16 @@ interface TextResizeState {
   startFontSize: number;
   mmToPx: number;
   spreadOriginX: number; srY: number; // full spread's canvas origin at drag start
+  hasMoved: boolean;
+}
+interface TextWidthState {
+  el: TextElement;
+  /** -1 = left handle (right edge stays), +1 = right handle (left edge stays). */
+  sign: number;
+  startMouseX: number; startMouseY: number; // canvas CSS px
+  startWidth: number;  // laid-out box width (mm) at drag start
+  ux: number; uy: number; // the element's local x axis in canvas space
+  mmToPx: number;
   hasMoved: boolean;
 }
 interface TextRotateState {
@@ -287,6 +297,9 @@ function idleHandleTextHit(e: MouseEvent, ctx: InteractionContext, geo: IdleGeo)
     commit(); e.preventDefault(); return true;
   }
 
+  // Side handles are only drawn (and only grabbable) on a selected element;
+  // elsewhere a hit near the edge just moves the text.
+  const sideActive = textHit.part === 'side' && renderer.selectedTextIds.has(textHit.id);
   editor.select_face(NULL_ID);
   renderer.selectedTextIds = new Set([textHit.id]);
   ctx.onTextSelected?.(textHit.id);
@@ -301,6 +314,15 @@ function idleHandleTextHit(e: MouseEvent, ctx: InteractionContext, geo: IdleGeo)
       startAngle: Math.atan2(canvasY - hit.cy, canvasX - hit.cx),
       startRot: el.rotation_deg, hasMoved: false,
     });
+  } else if (sideActive) {
+    const θ = el.rotation_deg * Math.PI / 180;
+    setMode(textWidthMode, {
+      el, sign: textHit.sideIndex === 0 ? -1 : 1,
+      startMouseX: canvasX, startMouseY: canvasY,
+      startWidth: el.layout.w_mm,
+      ux: Math.cos(θ), uy: -Math.sin(θ),
+      mmToPx, hasMoved: false,
+    } as TextWidthState);
   } else if (textHit.part === 'corner') {
     const hit2 = renderer._textHits.find(h => h.id === textHit.id)!;
     const ci = textHit.cornerIndex!;
@@ -510,6 +532,9 @@ export const idleMode: InteractionMode = {
         canvasEl.style.cursor = _swapToolActive ? 'grab' : 'default';
       } else if (renderer.selectedTextIds.has(textHit.id) && textHit.part === 'rotate') {
         canvasEl.style.cursor = 'grab';
+      } else if (renderer.selectedTextIds.has(textHit.id) && textHit.part === 'side') {
+        const rad = renderer._textHits.find(h => h.id === textHit.id)?.rad ?? 0;
+        canvasEl.style.cursor = axisCursor(rad * 180 / Math.PI);
       } else if (renderer.selectedTextIds.has(textHit.id) && textHit.part === 'corner') {
         const CORNER_CURSORS = ['nwse-resize', 'nesw-resize', 'nwse-resize', 'nesw-resize'];
         canvasEl.style.cursor = CORNER_CURSORS[textHit.cornerIndex!] ?? 'nwse-resize';
@@ -792,14 +817,13 @@ function computeTextSnap(
   draggingId: number,
   mmToPx: number,
   spreadInfo: SpreadInfo,
-  textElements: TextElement[],
-  textHits: TextHitInfo[],
+  textElements: ResolvedTextElement[],
 ): { x_mm: number; y_mm: number; snapLines: Array<{ axis: 'x' | 'y'; mm: number }> } {
   const threshold = SNAP_THRESHOLD_PX / mmToPx;
 
-  const draggedHit = textHits.find(h => h.id === draggingId);
-  const elW_mm = draggedHit ? (draggedHit.hw * 2) / mmToPx : 0;
-  const elH_mm = draggedHit ? (draggedHit.hh * 2) / mmToPx : 0;
+  const dragged = textElements.find(t => t.id === draggingId);
+  const elW_mm = dragged?.layout.w_mm ?? 0;
+  const elH_mm = dragged?.layout.h_mm ?? 0;
 
   const layoutOffsetMm = spreadInfo.endpaper_side === 'left' ? spreadInfo.page_width_mm : 0;
   const layoutW_mm = spreadInfo.endpaper_side ? spreadInfo.page_width_mm : spreadInfo.width_mm;
@@ -814,9 +838,8 @@ function computeTextSnap(
 
   for (const t of textElements) {
     if (t.id === draggingId) continue;
-    const otherHit = textHits.find(h => h.id === t.id);
-    const otherW = otherHit ? (otherHit.hw * 2) / mmToPx : 0;
-    const otherH = otherHit ? (otherHit.hh * 2) / mmToPx : 0;
+    const otherW = t.layout.w_mm;
+    const otherH = t.layout.h_mm;
     xCandidates.push(t.x_mm, t.x_mm + otherW / 2, t.x_mm + otherW);
     yCandidates.push(t.y_mm, t.y_mm + otherH / 2, t.y_mm + otherH);
   }
@@ -890,7 +913,7 @@ export const textDragMode: InteractionMode = {
     if (!e.altKey) {
       const snap = computeTextSnap(
         newX, newY, state.el.id, state.mmToPx,
-        getSpreadInfo(editor), getTextElements(editor), renderer._textHits,
+        getSpreadInfo(editor), getTextElements(editor),
       );
       newX = snap.x_mm;
       newY = snap.y_mm;
@@ -954,7 +977,10 @@ export const textResizeMode: InteractionMode = {
     const y_mm_new = (cy_new - hh_new - state.srY) / state.mmToPx;
 
     const newFontSize = Math.max(1, state.startFontSize * sActual);
-    const updated = { ...state.el, font_size_pt: newFontSize, x_mm: x_mm_new, y_mm: y_mm_new };
+    // A fixed box width scales with the font, so the lines wrap the same and
+    // the box scales uniformly (the anchor math above assumes that).
+    const width_mm = state.el.width_mm > 0 ? state.el.width_mm * (newFontSize / state.startFontSize) : 0;
+    const updated = { ...state.el, font_size_pt: newFontSize, width_mm, x_mm: x_mm_new, y_mm: y_mm_new };
     updateTextElement(editor, updated);
     canvasEl.style.cursor = state.cornerIndex === 0 || state.cornerIndex === 2 ? 'nwse-resize' : 'nesw-resize';
     redraw();
@@ -967,6 +993,49 @@ export const textResizeMode: InteractionMode = {
   },
 
   onMouseLeave(e, ctx) { textResizeMode.onMouseUp(e, ctx); },
+};
+
+// ---------------------------------------------------------------------------
+// Text width mode — drag a side handle to set the box width (text wraps)
+// ---------------------------------------------------------------------------
+
+/** Resize cursor for a drag along a text element's local x axis. */
+function axisCursor(rotationDeg: number): string {
+  const a = ((rotationDeg % 180) + 180) % 180; // CCW, 0–180
+  if (a < 22.5 || a >= 157.5) return 'ew-resize';
+  if (a < 67.5) return 'nesw-resize';
+  if (a < 112.5) return 'ns-resize';
+  return 'nwse-resize';
+}
+
+export const textWidthMode: InteractionMode = {
+  onMouseDown(_e, _ctx) {},
+
+  onMouseMove(e, ctx) {
+    const { editor, toSpread, redraw, canvasEl, modeState, snapshot } = ctx;
+    const state = modeState as TextWidthState;
+    const { canvasX, canvasY } = toSpread(e);
+    // Mouse travel along the element's local x axis; Rust keeps the
+    // opposite edge fixed and re-wraps.
+    const along = (canvasX - state.startMouseX) * state.ux + (canvasY - state.startMouseY) * state.uy;
+    if (!state.hasMoved) {
+      if (Math.abs(along) < 2) return;
+      snapshot();
+      state.hasMoved = true;
+    }
+    const width = state.startWidth + state.sign * along / state.mmToPx;
+    resizeTextWidth(editor, state.el.id, width, state.sign < 0);
+    canvasEl.style.cursor = axisCursor(state.el.rotation_deg);
+    redraw();
+    ctx.onTextChanged?.();
+  },
+
+  onMouseUp(_e, ctx) {
+    ctx.canvasEl.style.cursor = 'default';
+    ctx.setMode(idleMode, {});
+  },
+
+  onMouseLeave(e, ctx) { textWidthMode.onMouseUp(e, ctx); },
 };
 
 // ---------------------------------------------------------------------------

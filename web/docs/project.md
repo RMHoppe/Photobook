@@ -7,6 +7,7 @@
 - [Session restore (autosave)](#session-restore-autosave)
 - [Re-linking missing images](#re-linking-missing-images)
 - [Project Settings](#project-settings)
+- [Page numbers](#page-numbers)
 
 ## Saving a project
 
@@ -69,3 +70,21 @@ Choose from common presets or enter a custom size in millimetres:
 ### Endpapers
 
 Toggle **Endpapers** on or off. When enabled, the first and last spreads become cover / endpaper pages and are styled differently from content spreads. Endpapers need at least two content spreads in addition to the cover; a spread is added automatically if the book is too short.
+
+## Page numbers
+
+Turn on **Number the interior pages** in the **Page numbers** section of Project Settings. The editor then numbers every printed interior page and draws the numbers on the canvas and in the exported PDF. You cannot select or move a number on the canvas; change it in Project Settings.
+
+| Setting | Description |
+|---------|-------------|
+| **Font**, **Size**, **Style**, colour | How the numbers look, as for text elements. Installed fonts appear in the list after **Load System Fonts** in the text panel. |
+| **Position** | **Outer edge** (left on a left page, right on a right page), **Centre**, or **Inner edge** (next to the fold) |
+| **Vertical** | Bottom or top of the page |
+| **Margin** | Distance of the number from the trim edge in mm: from the top or bottom edge, and from the side edge unless centred |
+| **First number** | Number of the first numbered page (default 1) |
+| **Format** | Text of each number; `{n}` stands for the page number, for example `– {n} –` or `Page {n}` |
+
+The numbering follows the book. Covers are never numbered. With endpapers on, the non-printable endpaper pages are skipped and not counted, so the first printed interior page carries the first number. Adding, removing, or reordering spreads renumbers the pages automatically.
+
+Export checks warn when the numbers reach into the safe zone. Increase the margin until the warning goes away.
+

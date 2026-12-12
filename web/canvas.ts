@@ -5,7 +5,7 @@ import { PAD, RULER_SIZE, NULL_ID, CANVAS_IMAGE_BUDGET_BYTES } from './constants
 import { LruCache, rasterBytes } from './lru.js';
 import {
   getSpreadInfo, getLowDpiFrames,
-  computeImageCover, getTextElements,
+  computeImageCover, getTextElements, getPageNumberElements,
   getResolvedSpreadDelta, getXJunctions,
 } from './wasm-bridge.js';
 import { drawRulers } from './canvas-draw-rulers.js';
@@ -13,7 +13,7 @@ import type { PhotobookEditor } from './pkg/photobook_core.js';
 import { isSinglePageKind } from './types.js';
 import type {
   SpreadInfo, SpreadRect, RenderFrame, RRect,
-  DpiBadge, Overlays, ObjectFit, TextElement, TwinHandle, LayoutDropTarget,
+  DpiBadge, Overlays, ObjectFit, ResolvedTextElement, TwinHandle, LayoutDropTarget,
   Divider, SpreadDelta, XJunction, ImageDropPreview, ResolvedBackground, BgSpan,
 } from './types.js';
 
@@ -64,57 +64,9 @@ const DIVIDER_HOVER_COLOR = '#aaa';
 const SELECTED_COLOR = '#4a90e2';
 const TEXT_HANDLE_RADIUS = 6;
 const TEXT_SELECTED_COLOR = '#34c9a0';
+const TEXT_SIDE_HANDLE_W = 6;  // px, across the edge
+const TEXT_SIDE_HANDLE_H = 16; // px, along the edge
 const ROTATION_HANDLE_DIST = 22; // px from top-center to rotation handle
-
-// ---------------------------------------------------------------------------
-// CSS baseline probe
-//
-// The inline text editor is a <textarea> laid out by the browser's CSS engine,
-// which rounds font ascent/descent to whole pixels before centring the content
-// area in the line box. Reproducing that rounding from canvas font metrics is
-// engine-specific, so instead we measure it: a hidden block with the same font
-// and line-height contains a zero-size inline-block, whose bottom sits on the
-// baseline. Its offsetTop is exactly where CSS puts the first baseline.
-// Results are cached per font/size/line-height so redraws don't force layout.
-// ---------------------------------------------------------------------------
-let baselineProbe: HTMLDivElement | null = null;
-let baselineMarker: HTMLSpanElement | null = null;
-const baselineCache = new Map<string, number>();
-// A font that finishes loading after we measured with its fallback changes the
-// answer, so drop the cache whenever the document's font set changes.
-document.fonts?.addEventListener('loadingdone', () => baselineCache.clear());
-
-function cssFirstBaselineOffset(
-  fontFamily: string, fontPx: number, lineH: number, bold: boolean, italic: boolean,
-): number {
-  const key = `${fontFamily}|${fontPx}|${lineH}|${bold}|${italic}`;
-  const cached = baselineCache.get(key);
-  if (cached !== undefined) return cached;
-
-  if (!baselineProbe) {
-    baselineProbe = document.createElement('div');
-    baselineProbe.style.cssText =
-      'position:fixed;top:-9999px;left:-9999px;visibility:hidden;' +
-      'pointer-events:none;white-space:pre;margin:0;padding:0;border:none;';
-    baselineMarker = document.createElement('span');
-    baselineMarker.style.cssText = 'display:inline-block;width:0;height:0;';
-    baselineProbe.appendChild(document.createTextNode('Hg'));
-    baselineProbe.appendChild(baselineMarker);
-    document.body.appendChild(baselineProbe);
-  }
-  baselineProbe.style.fontFamily = `"${fontFamily}", sans-serif`;
-  baselineProbe.style.fontSize   = `${fontPx}px`;
-  baselineProbe.style.lineHeight = `${lineH}px`;
-  baselineProbe.style.fontWeight = bold   ? 'bold'   : 'normal';
-  baselineProbe.style.fontStyle  = italic ? 'italic' : 'normal';
-
-  // offsetTop is integer; getBoundingClientRect keeps the fractional part.
-  const offset = baselineMarker!.getBoundingClientRect().bottom
-               - baselineProbe.getBoundingClientRect().top;
-  baselineCache.set(key, offset);
-  return offset;
-}
-
 
 interface DrawMetrics {
   mmToPx: number;
@@ -141,6 +93,8 @@ export interface TextHitInfo {
   corners: Array<{ x: number; y: number }>;
   /** Rotation handle position (canvas pixels). */
   rotHandle: { x: number; y: number };
+  /** Side (box-width) handles at the middle of the left and right edges. */
+  sides: Array<{ x: number; y: number }>;
 }
 
 export class CanvasRenderer {
@@ -358,7 +312,11 @@ export class CanvasRenderer {
       }
     }
 
-    // Text elements — drawn after frames but before transform handles.
+    // Page numbers (derived, read-only), then text elements — drawn after
+    // frames but before transform handles.
+    for (const el of getPageNumberElements(editor)) {
+      this._drawTextElement(ctx, el, spreadRect, metrics.mmToPx, false, false);
+    }
     const textElements = getTextElements(editor);
     this._textHits = [];
     for (const el of textElements) {
@@ -1200,30 +1158,22 @@ export class CanvasRenderer {
     };
   }
 
+  /** Draw a text element from its Rust layout (the PDF draws the same
+   *  lines) and, when `interactive`, record its hit-test geometry. Nothing
+   *  is measured here. Page numbers are drawn non-interactive. */
   _drawTextElement(
     ctx: CanvasRenderingContext2D,
-    el: TextElement,
+    el: ResolvedTextElement,
     spreadRect: SpreadRect,
     mmToPx: number,
     isSelected: boolean,
+    interactive = true,
   ): void {
-    const isInlineEditing = el.id === this.editingTextId;
+    const isInlineEditing = interactive && el.id === this.editingTextId;
+    const { layout } = el;
     const rad = (el.rotation_deg * Math.PI) / 180;
-    // 1 pt = 1/72 inch = 25.4/72 mm
-    const fontPx = el.font_size_pt * (25.4 / 72) * mmToPx;
-    const lineH  = fontPx * 1.2;
-
-    const lines = (el.content || '').split('\n');
-    const fontStyle = (el.italic ? 'italic ' : '') + (el.bold ? 'bold ' : '');
-    ctx.font = `${fontStyle}${fontPx}px "${el.font_family}", sans-serif`;
-
-    // Measure actual text extent so the handles match what the user sees.
-    const lineWidths = lines.map(l => ctx.measureText(l || ' ').width);
-    const textW = Math.max(...lineWidths, 1);  // canvas px
-    const textH = lines.length * lineH;         // canvas px
-
-    const hw = textW / 2;
-    const hh = textH / 2;
+    const hw = Math.max(layout.w_mm * mmToPx, 1) / 2;
+    const hh = layout.h_mm * mmToPx / 2;
 
     // Top-left origin and centre in canvas space (unrotated).
     const ox = spreadRect.x + el.x_mm * mmToPx;
@@ -1239,47 +1189,28 @@ export class CanvasRenderer {
       ctx.rotate(-rad);
       ctx.translate(-cx, -cy);
 
+      const fontStyle = (el.italic ? 'italic ' : '') + (el.bold ? 'bold ' : '');
+      ctx.font = `${fontStyle}${layout.font_size_mm * mmToPx}px "${layout.font_family}", sans-serif`;
       ctx.fillStyle = el.color || '#000';
-      ctx.textAlign = (el.align || 'left') as CanvasTextAlign;
-
-      // Place the baseline exactly where the CSS engine puts it for the
-      // inline-editor textarea (same font, `line-height: 1.2`), so the text
-      // doesn't jump when editing starts or ends. `textBaseline = 'top'` would
-      // put the em-box top at `oy` and ignore CSS half-leading and rounding.
-      const firstBaseline = oy + cssFirstBaselineOffset(
-        el.font_family, fontPx, lineH, !!el.bold, !!el.italic);
+      ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
-
-      let textX: number;
-      if (el.align === 'center')      textX = ox + hw;
-      else if (el.align === 'right')  textX = ox + textW;
-      else                             textX = ox;
-
-      for (let i = 0; i < lines.length; i++) {
-        ctx.fillText(lines[i], textX, firstBaseline + i * lineH);
+      for (const line of layout.lines) {
+        ctx.fillText(line.text, ox + line.x_mm * mmToPx, oy + line.baseline_mm * mmToPx);
       }
 
-      if (el.underline) {
-        // Mirror the PDF export: ~15% of the font size below the baseline.
-        const ulY = firstBaseline + fontPx * 0.15;
-        const thickness = Math.max(1, fontPx * 0.07);
-        ctx.strokeStyle = el.color || '#000';
-        ctx.lineWidth = thickness;
-        for (let i = 0; i < lines.length; i++) {
-          const lw = lineWidths[i];
-          let x0: number, x1: number;
-          if (el.align === 'center')     { x0 = textX - lw / 2; x1 = textX + lw / 2; }
-          else if (el.align === 'right') { x0 = textX - lw;     x1 = textX; }
-          else                           { x0 = textX;           x1 = textX + lw; }
-          ctx.beginPath();
-          ctx.moveTo(x0, ulY + i * lineH);
-          ctx.lineTo(x1, ulY + i * lineH);
-          ctx.stroke();
-        }
+      ctx.strokeStyle = el.color || '#000';
+      for (const u of layout.underlines) {
+        const y = oy + u.y_mm * mmToPx;
+        ctx.lineWidth = Math.max(1, u.thickness_mm * mmToPx);
+        ctx.beginPath();
+        ctx.moveTo(ox + u.x_mm * mmToPx, y);
+        ctx.lineTo(ox + (u.x_mm + u.w_mm) * mmToPx, y);
+        ctx.stroke();
       }
 
       ctx.restore();
     }
+    if (!interactive) return;
 
     // Always build hit-test geometry so the element remains selectable.
     const rawCorners = [
@@ -1290,14 +1221,15 @@ export class CanvasRenderer {
     ];
     const corners  = rawCorners.map(c => this._rotatePoint(c.x, c.y, cx, cy, rad));
     const rotHandle = this._rotatePoint(cx, cy - hh - ROTATION_HANDLE_DIST, cx, cy, rad);
-    const hit: TextHitInfo = { id: el.id, cx, cy, hw, hh, rad, corners, rotHandle };
+    const sides = [cx - hw, cx + hw].map(x => this._rotatePoint(x, cy, cx, cy, rad));
+    const hit: TextHitInfo = { id: el.id, cx, cy, hw, hh, rad, corners, rotHandle, sides };
     this._textHits.push(hit);
 
     if (isSelected && !isInlineEditing) this._drawTextHandles(ctx, hit);
   }
 
   private _drawTextHandles(ctx: CanvasRenderingContext2D, hit: TextHitInfo): void {
-    const { cx, cy, hw, hh, rad, corners, rotHandle } = hit;
+    const { cx, cy, hw, hh, rad, corners, rotHandle, sides } = hit;
 
     // Dashed bounding box.
     ctx.save();
@@ -1335,6 +1267,22 @@ export class CanvasRenderer {
       ctx.stroke();
     }
 
+    // Side handles: bars along the edge (they set the box width).
+    for (const sd of sides) {
+      ctx.save();
+      ctx.translate(sd.x, sd.y);
+      ctx.rotate(-rad);
+      ctx.beginPath();
+      ctx.roundRect(-TEXT_SIDE_HANDLE_W / 2, -TEXT_SIDE_HANDLE_H / 2,
+        TEXT_SIDE_HANDLE_W, TEXT_SIDE_HANDLE_H, TEXT_SIDE_HANDLE_W / 2);
+      ctx.fillStyle = TEXT_SELECTED_COLOR;
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Rotation handle (circle).
     ctx.beginPath();
     ctx.arc(rotHandle.x, rotHandle.y, TEXT_HANDLE_RADIUS, 0, Math.PI * 2);
@@ -1355,7 +1303,7 @@ export class CanvasRenderer {
    * Given a canvas-space point, return info about which text element / handle was hit.
    * Returns null if nothing was hit.
    */
-  hitTestText(cx: number, cy: number): { id: number; part: 'body' | 'corner' | 'rotate'; cornerIndex?: number } | null {
+  hitTestText(cx: number, cy: number): { id: number; part: 'body' | 'corner' | 'side' | 'rotate'; cornerIndex?: number; sideIndex?: number } | null {
     for (const hit of this._textHits) {
       // Check rotation handle first (highest priority).
       const rdx = cx - hit.rotHandle.x, rdy = cy - hit.rotHandle.y;
@@ -1368,6 +1316,15 @@ export class CanvasRenderer {
         const dx = cx - c.x, dy = cy - c.y;
         if (dx * dx + dy * dy <= (TEXT_HANDLE_RADIUS + 3) ** 2) {
           return { id: hit.id, part: 'corner', cornerIndex: i };
+        }
+      }
+      // Side handles (0 = left, 1 = right), tested in the box's local frame.
+      for (let i = 0; i < hit.sides.length; i++) {
+        const sdx = cx - hit.sides[i].x, sdy = cy - hit.sides[i].y;
+        const lx = sdx * Math.cos(hit.rad) - sdy * Math.sin(hit.rad);
+        const ly = sdx * Math.sin(hit.rad) + sdy * Math.cos(hit.rad);
+        if (Math.abs(lx) <= TEXT_SIDE_HANDLE_W / 2 + 3 && Math.abs(ly) <= TEXT_SIDE_HANDLE_H / 2 + 3) {
+          return { id: hit.id, part: 'side', sideIndex: i };
         }
       }
       // Check interior: inverse-rotate mouse point and test AABB.

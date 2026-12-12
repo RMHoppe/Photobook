@@ -1,5 +1,5 @@
 use printpdf::{
-    BuiltinFont, Color, IccProfile, IccProfileType, Image, ImageFilter, ImageRotation,
+    Color, IccProfile, IccProfileType, Image, ImageFilter, ImageRotation,
     ImageXObject, IndirectFontRef, Line, Mm, OutputIntentDescription, PdfConformance,
     Px, PdfDocument, PdfDocumentReference, PdfLayerReference, Point, Rgb,
     ColorBits, ColorSpace, CurTransMat, Pt, XObjectRef,
@@ -7,6 +7,9 @@ use printpdf::{
 };
 use crate::layout::{BoxModel, RRect, Rect, Ring};
 use crate::page::{BgSpan, PhotobookDocument, SpreadKind, TextElement};
+use crate::font_registry::{font_key, FontRegistry};
+use crate::text_layout::layout_text;
+use crate::page_numbers::page_number_elements;
 use crate::grid_resolver::resolve_frames_mm;
 use crate::utils::image_cover_factors;
 use serde::{Deserialize, Serialize};
@@ -52,14 +55,6 @@ pub struct ImageEntry {
     pub data_base64: String,
     pub width_px: u32,
     pub height_px: u32,
-}
-
-#[derive(Deserialize)]
-pub struct FontEntry {
-    pub family: String,
-    pub bold: bool,
-    pub italic: bool,
-    pub data_base64: String,
 }
 
 /// Decoded image ready for cropping.
@@ -167,7 +162,10 @@ pub(crate) struct PdfExportState {
     decoded:           HashMap<String, DecodedImage>,
     decoded_order:     std::collections::VecDeque<String>,
     decoded_bytes:     usize,
-    pub font_bytes_map: HashMap<String, Vec<u8>>,
+    /// The editor's font registry (shared faces): text is laid out and
+    /// embedded from the same bytes the canvas measured with.
+    pub fonts:         FontRegistry,
+    /// Faces already embedded in this PDF, by registry key.
     pub font_cache:    HashMap<String, IndirectFontRef>,
     pub bleed:         f32,
     pub ph:            f32,
@@ -237,7 +235,7 @@ impl PdfExportState {
 pub(crate) fn pdf_export_begin_with_bytes(
     doc: &PhotobookDocument,
     image_src: HashMap<String, Vec<u8>>,
-    font_bytes_map: HashMap<String, Vec<u8>>,
+    fonts: FontRegistry,
     target: ExportTarget,
 ) -> Option<PdfExportState> {
     let jobs = build_jobs(doc, target);
@@ -295,7 +293,7 @@ pub(crate) fn pdf_export_begin_with_bytes(
         decoded: HashMap::new(),
         decoded_order: std::collections::VecDeque::new(),
         decoded_bytes: 0,
-        font_bytes_map,
+        fonts,
         font_cache: HashMap::new(),
         bleed,
         ph,
@@ -305,23 +303,14 @@ pub(crate) fn pdf_export_begin_with_bytes(
     })
 }
 
-/// Phase 1 — decode images/fonts from base64 JSON, allocate one PDF page per spread.
+/// Phase 1 — decode images from base64 JSON, allocate one PDF page per spread.
 /// Returns `None` only if the document has no spreads.
 pub(crate) fn pdf_export_begin(
     doc: &PhotobookDocument,
     images_json: &str,
-    fonts_json: &str,
+    fonts: &FontRegistry,
 ) -> Option<PdfExportState> {
     use base64::Engine;
-
-    let font_entries: Vec<FontEntry> = serde_json::from_str(fonts_json).unwrap_or_default();
-    let mut font_bytes_map: HashMap<String, Vec<u8>> = HashMap::new();
-    for fe in font_entries {
-        let key = format!("{}:{}:{}", fe.family, fe.bold as u8, fe.italic as u8);
-        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&fe.data_base64) {
-            font_bytes_map.insert(key, bytes);
-        }
-    }
 
     let image_entries: Vec<ImageEntry> = serde_json::from_str(images_json).unwrap_or_default();
     // Base64-decode (cheap) up front; full image decode is deferred to the
@@ -333,7 +322,7 @@ pub(crate) fn pdf_export_begin(
         }
     }
 
-    pdf_export_begin_with_bytes(doc, image_src, font_bytes_map, ExportTarget::All)
+    pdf_export_begin_with_bytes(doc, image_src, fonts.clone(), ExportTarget::All)
 }
 
 /// Phase 2 — render the next pending page job into the PDF.
@@ -587,19 +576,23 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
         if opacity < 1.0 { layer.restore_graphics_state(); }
     }
 
-    // Pass 3: text elements (skip any that fall on the non-printable page).
-    let printable_texts: Vec<_> = spread.text_elements.iter().filter(|t| {
-        match endpaper_side {
-            Some("left")  => t.x_mm >= page_w,
-            Some("right") => t.x_mm < page_w,
-            _             => true,
-        }
-    }).cloned().collect();
+    // Pass 3: text elements whose (rotated) box reaches this job's visible
+    // region — so a single-page job or an endpaper's blank page doesn't carry
+    // invisible text (and its font) from the facing page — then the derived
+    // page numbers, only this job's own: a single-page job must not print the
+    // facing page's number into its gutter bleed.
+    let mut printable_texts: Vec<_> = spread.text_elements.iter()
+        .filter(|t| intersect_rect(&text_bounds_mm(t, &state.fonts), &region).is_some())
+        .cloned().collect();
+    printable_texts.extend(
+        page_number_elements(doc, spread_idx, &state.fonts).into_iter()
+            .filter(|t| t.x_mm >= origin_x && t.x_mm < origin_x + trim_w),
+    );
     if !printable_texts.is_empty() {
         draw_text_elements(
             &layer, &printable_texts,
             origin_x, bleed, ph,
-            &state.pdf_doc, &mut state.font_cache, &state.font_bytes_map,
+            &state.pdf_doc, &mut state.font_cache, &state.fonts,
         );
     }
 
@@ -618,8 +611,8 @@ pub(crate) fn pdf_export_finish(state: PdfExportState) -> Vec<u8> {
 // Convenience wrapper (used by tests and the old single-call path)
 // ---------------------------------------------------------------------------
 
-pub fn export_pdf(doc: &PhotobookDocument, images_json: &str, fonts_json: &str) -> Vec<u8> {
-    let Some(mut state) = pdf_export_begin(doc, images_json, fonts_json) else {
+pub fn export_pdf(doc: &PhotobookDocument, images_json: &str, fonts: &FontRegistry) -> Vec<u8> {
+    let Some(mut state) = pdf_export_begin(doc, images_json, fonts) else {
         return Vec::new();
     };
     while state.next_job < state.jobs.len() {
@@ -1449,51 +1442,22 @@ fn draw_border(layer: &PdfLayerReference, ring: &Ring, color: &str, bleed: f32, 
 // Text element rendering
 // ---------------------------------------------------------------------------
 
-/// Resolve a TextElement's font, preferring an embedded TTF/OTF supplied by the
-/// frontend (via queryLocalFonts). Falls back to the nearest PDF built-in font.
-fn resolve_font<'a>(
-    pdf_doc: &PdfDocumentReference,
-    cache: &'a mut HashMap<String, IndirectFontRef>,
-    family: &str,
-    bold: bool,
-    italic: bool,
-    font_bytes_map: &HashMap<String, Vec<u8>>,
-) -> &'a IndirectFontRef {
-    let key = format!("{}:{}:{}", family, bold as u8, italic as u8);
-    cache.entry(key).or_insert_with(|| {
-        // Try to embed the real font file if the frontend provided it.
-        if let Some(bytes) = font_bytes_map.get(&format!("{}:{}:{}", family, bold as u8, italic as u8)) {
-            if let Ok(font_ref) = pdf_doc.add_external_font(std::io::Cursor::new(bytes.as_slice())) {
-                return font_ref;
-            }
-        }
-
-        // Fallback: nearest PDF built-in (Latin-1 only).
-        let builtin = match family.to_ascii_lowercase().as_str() {
-            "times new roman" | "times" | "serif" => match (bold, italic) {
-                (true,  true)  => BuiltinFont::TimesBoldItalic,
-                (true,  false) => BuiltinFont::TimesBold,
-                (false, true)  => BuiltinFont::TimesItalic,
-                _              => BuiltinFont::TimesRoman,
-            },
-            "courier" | "courier new" | "monospace" => match (bold, italic) {
-                (true,  true)  => BuiltinFont::CourierBoldOblique,
-                (true,  false) => BuiltinFont::CourierBold,
-                (false, true)  => BuiltinFont::CourierOblique,
-                _              => BuiltinFont::Courier,
-            },
-            _ => match (bold, italic) {
-                (true,  true)  => BuiltinFont::HelveticaBoldOblique,
-                (true,  false) => BuiltinFont::HelveticaBold,
-                (false, true)  => BuiltinFont::HelveticaOblique,
-                _              => BuiltinFont::Helvetica,
-            },
-        };
-        pdf_doc.add_builtin_font(builtin).expect("builtin font")
-    })
+/// Axis-aligned bounds, in spread mm, of a text element's laid-out box after
+/// its rotation about the box centre (as `draw_text_elements` rotates it).
+fn text_bounds_mm(el: &TextElement, fonts: &FontRegistry) -> Rect {
+    let layout = layout_text(el, fonts);
+    let (sin_r, cos_r) = el.rotation_deg.to_radians().sin_cos();
+    let (half_w, half_h) = (layout.w_mm / 2.0, layout.h_mm / 2.0);
+    let ext_x = half_w * cos_r.abs() + half_h * sin_r.abs();
+    let ext_y = half_w * sin_r.abs() + half_h * cos_r.abs();
+    let (cx, cy) = (el.x_mm + half_w, el.y_mm + half_h);
+    Rect::new(cx - ext_x, cy - ext_y, 2.0 * ext_x, 2.0 * ext_y)
 }
 
-/// Draw all text elements onto `layer`.
+/// Draw all text elements onto `layer`, line by line as `layout_text` placed
+/// them (the canvas draws the same layout). Every face is embedded: the
+/// element's registered font, else Noto Sans; glyph ids are written directly,
+/// so any character the font covers comes out (no WinAnsi limit).
 ///
 /// `spread_offset_x` is the left edge of this page's region within the spread
 /// (non-zero for the right half of a cover spread split across two pages).
@@ -1505,85 +1469,80 @@ fn draw_text_elements(
     page_h_mm: f32,
     pdf_doc: &PdfDocumentReference,
     font_cache: &mut HashMap<String, IndirectFontRef>,
-    font_bytes_map: &HashMap<String, Vec<u8>>,
+    fonts: &FontRegistry,
 ) {
+    use printpdf::lopdf::content::Operation;
+    use printpdf::lopdf::Object::{Array, Real};
+    use printpdf::lopdf::StringFormat::Hexadecimal;
+
     for el in elements {
-        let font = resolve_font(pdf_doc, font_cache, &el.font_family, el.bold, el.italic, font_bytes_map).clone();
+        // The frontend always registers Noto Sans; without it there is no
+        // embeddable font, and an unembedded one would break PDF/X-4.
+        let Some(face) = fonts.resolve(&el.style.font_family, el.style.bold, el.style.italic) else { continue };
+        let layout = layout_text(el, fonts);
+        // Only add a face that draws glyphs: the subsetter drops fonts with
+        // no used glyphs, which would leave a dangling Tf reference.
+        if layout.lines.iter().all(|l| l.glyphs.is_empty()) { continue; }
+        let key = font_key(&face.family, face.bold, face.italic);
+        let font = match font_cache.get(&key) {
+            Some(f) => f.clone(),
+            None => match pdf_doc.add_external_font(std::io::Cursor::new(face.bytes.as_slice())) {
+                Ok(f) => { font_cache.insert(key, f.clone()); f }
+                Err(_) => continue,
+            },
+        };
+        let (r, g, b) = parse_hex_color(&el.style.color);
 
-        let (r, g, b) = parse_hex_color(&el.color);
-
-        let font_size_pt = el.font_size_pt;
-        // Line height in mm (1 pt = 1/72 inch = 25.4/72 mm).
-        let line_h_mm = font_size_pt * (25.4 / 72.0) * 1.2;
-
-        // Base text origin in PDF coordinate space (mm, y-up, bleed-offset):
-        // x: from left side of page (subtract spread offset, add bleed)
-        // y: from top of page going down — in PDF y-up, the text baseline of the first
-        //    line sits at (page_h + bleed - el.y_mm - first_baseline_below_top).
-        let base_x_mm = el.x_mm - spread_offset_x + bleed;
-        // PDF y for the top edge of the bounding box:
-        let top_y_mm  = page_h_mm + bleed - el.y_mm;
-        // First baseline: one line-height below the top edge.
-        let baseline_y_mm = top_y_mm - font_size_pt * (25.4 / 72.0);
-
-        // Lines of text.
-        let lines: Vec<&str> = el.content.split('\n').collect();
-
-        let rad = el.rotation_deg.to_radians();
-        let cos_r = rad.cos();
-        let sin_r = rad.sin();
-
-        // Pre-encode all lines (WinAnsi, Latin-1 subset).
-        let encoded_lines: Vec<String> = lines.iter()
-            .map(|line| line.chars().map(|c| if (c as u32) < 256 { c } else { '?' }).collect())
-            .collect();
-
-        use printpdf::lopdf::content::Operation;
-        use printpdf::lopdf::Object::Real;
+        // Local layout point (mm, y down from the element's top-left) → page
+        // point (pt, y up). Rotation is counter-clockwise about the box
+        // centre, exactly as the canvas rotates the element.
+        let (sin_r, cos_r) = el.rotation_deg.to_radians().sin_cos();
+        let (half_w, half_h) = (layout.w_mm / 2.0, layout.h_mm / 2.0);
+        let (cx, cy) = (el.x_mm - spread_offset_x + half_w, el.y_mm + half_h);
+        let to_page = |lx: f32, ly: f32| -> (f32, f32) {
+            let (dx, dy) = (lx - half_w, ly - half_h);
+            let x = cx + dx * cos_r + dy * sin_r;
+            let y = cy - dx * sin_r + dy * cos_r;
+            (mm_to_pt(x + bleed), mm_to_pt(page_h_mm + bleed - y))
+        };
 
         layer.save_graphics_state();
         layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
         layer.begin_text_section();
-        layer.set_font(&font, font_size_pt);
-
-        for (i, encoded) in encoded_lines.iter().enumerate() {
-            if encoded.is_empty() && i == encoded_lines.len() - 1 { continue; }
-
-            let line_offset_mm = i as f32 * line_h_mm;
-            let tx_mm = base_x_mm - line_offset_mm * rad.sin();
-            let ty_mm = baseline_y_mm - line_offset_mm * rad.cos();
-
+        layer.set_font(&font, el.style.font_size_pt);
+        for line in layout.lines.iter().filter(|l| !l.glyphs.is_empty()) {
+            let (tx, ty) = to_page(line.x_mm, line.baseline_mm);
             layer.add_operation(Operation::new("Tm", vec![
-                Real(cos_r), Real(sin_r),
-                Real(-sin_r), Real(cos_r),
-                Real(mm_to_pt(tx_mm)), Real(mm_to_pt(ty_mm)),
+                Real(cos_r), Real(sin_r), Real(-sin_r), Real(cos_r), Real(tx), Real(ty),
             ]));
-            layer.write_text(encoded, &font);
+            // TJ: runs of 2-byte glyph ids, separated by kerning adjustments
+            // in thousandths of an em (positive moves left).
+            let mut parts = Vec::new();
+            let mut run: Vec<u8> = Vec::new();
+            for gl in &line.glyphs {
+                if gl.kern_before != 0.0 {
+                    if !run.is_empty() {
+                        parts.push(printpdf::lopdf::Object::String(std::mem::take(&mut run), Hexadecimal));
+                    }
+                    parts.push(Real(-gl.kern_before * 1000.0 / layout.units_per_em));
+                }
+                run.extend_from_slice(&gl.gid.to_be_bytes());
+            }
+            if !run.is_empty() {
+                parts.push(printpdf::lopdf::Object::String(run, Hexadecimal));
+            }
+            layer.add_operation(Operation::new("TJ", vec![Array(parts)]));
         }
-
         layer.end_text_section();
 
-        if el.underline {
-            // Approximate character width: 0.5 em for proportional fonts, drawn along text direction.
-            let avg_char_w_mm = font_size_pt * (25.4 / 72.0) * 0.5;
-            // Underline sits ~15% of font height below the baseline.
-            let ul_below_mm = font_size_pt * (25.4 / 72.0) * 0.15;
-            let ul_thickness = mm_to_pt(font_size_pt * (25.4 / 72.0) * 0.07);
+        if !layout.underlines.is_empty() {
             layer.add_operation(Operation::new("RG", vec![Real(r), Real(g), Real(b)]));
-            layer.add_operation(Operation::new("w",  vec![Real(ul_thickness)]));
-            for (i, encoded) in encoded_lines.iter().enumerate() {
-                if encoded.is_empty() && i == encoded_lines.len() - 1 { continue; }
-                if encoded.is_empty() { continue; }
-                let line_w_mm = encoded.chars().count() as f32 * avg_char_w_mm;
-                let line_offset_mm = i as f32 * line_h_mm;
-                let ul_x_mm = base_x_mm - line_offset_mm * rad.sin();
-                let ul_y_mm = baseline_y_mm - line_offset_mm * rad.cos() - ul_below_mm;
-                let ul_x_pt = mm_to_pt(ul_x_mm);
-                let ul_y_pt = mm_to_pt(ul_y_mm);
-                let ul_ex_pt = ul_x_pt + mm_to_pt(line_w_mm) * cos_r;
-                let ul_ey_pt = ul_y_pt + mm_to_pt(line_w_mm) * sin_r;
-                layer.add_operation(Operation::new("m", vec![Real(ul_x_pt), Real(ul_y_pt)]));
-                layer.add_operation(Operation::new("l", vec![Real(ul_ex_pt), Real(ul_ey_pt)]));
+            for u in &layout.underlines {
+                let (x0, y0) = to_page(u.x_mm, u.y_mm);
+                let (x1, y1) = to_page(u.x_mm + u.w_mm, u.y_mm);
+                layer.add_operation(Operation::new("w", vec![Real(mm_to_pt(u.thickness_mm))]));
+                layer.add_operation(Operation::new("m", vec![Real(x0), Real(y0)]));
+                layer.add_operation(Operation::new("l", vec![Real(x1), Real(y1)]));
                 layer.add_operation(Operation::new("S", vec![]));
             }
         }
@@ -1718,7 +1677,7 @@ mod tests {
     #[test]
     fn pdf_empty_frame_produces_valid_pdf() {
         let doc = doc_single_frame(None);
-        let pdf = export_pdf(&doc, "[]", "[]");
+        let pdf = export_pdf(&doc, "[]", &FontRegistry::new());
         assert_valid_pdf(&pdf);
     }
 
@@ -1760,7 +1719,7 @@ mod tests {
     #[test]
     fn pdf_single_jpeg_is_larger_than_empty() {
         let (b64, _) = make_jpeg(300, 300);
-        let empty_pdf  = export_pdf(&doc_single_frame(None), "[]", "[]");
+        let empty_pdf  = export_pdf(&doc_single_frame(None), "[]", &FontRegistry::new());
         let filled_pdf = run_export(&doc_single_frame(Some("img")), "img", &b64, 300, 300);
         assert!(filled_pdf.len() > empty_pdf.len(),
             "PDF with an image should be larger than one without");
@@ -1847,7 +1806,7 @@ mod tests {
             height_px: h,
         };
         let images_json = serde_json::to_string(&[entry]).unwrap();
-        export_pdf(doc, &images_json, "[]")
+        export_pdf(doc, &images_json, &FontRegistry::new())
     }
 
     #[test]
@@ -1897,7 +1856,7 @@ mod tests {
         let bleed_pt = 3.0_f32 * PT_PER_MM; // doc uses 3mm bleed
 
         let doc = doc_single_frame(None);
-        let pdf = export_pdf(&doc, "[]", "[]");
+        let pdf = export_pdf(&doc, "[]", &FontRegistry::new());
 
         let parsed = printpdf::lopdf::Document::load_mem(&pdf)
             .expect("PDF should be parseable by lopdf");
@@ -1944,12 +1903,7 @@ mod tests {
     }
 
     fn export_with_target(doc: &PhotobookDocument, target: ExportTarget) -> Vec<u8> {
-        let mut state = pdf_export_begin_with_bytes(doc, HashMap::new(), HashMap::new(), target)
-            .expect("export should produce at least one page");
-        while state.next_job < state.jobs.len() {
-            let _ = pdf_export_spread_one(&mut state, doc);
-        }
-        pdf_export_finish(state)
+        export_with_target_fonts(doc, target, &FontRegistry::new())
     }
 
     fn page_dicts(parsed: &printpdf::lopdf::Document) -> Vec<printpdf::lopdf::Dictionary> {
@@ -1969,7 +1923,7 @@ mod tests {
     #[test]
     fn pdf_is_pdfx4_with_srgb_output_intent() {
         let doc = doc_single_frame(None);
-        let pdf = export_pdf(&doc, "[]", "[]");
+        let pdf = export_pdf(&doc, "[]", &FontRegistry::new());
         assert!(pdf.starts_with(b"%PDF-1.6"), "PDF/X-4 export should be PDF 1.6");
 
         let parsed = printpdf::lopdf::Document::load_mem(&pdf).expect("parseable PDF");
@@ -2344,10 +2298,235 @@ mod tests {
     #[test]
     fn crop_marks_are_off_by_default() {
         let mut doc = doc_single_frame(None);
-        let without = export_pdf(&doc, "[]", "[]");
+        let without = export_pdf(&doc, "[]", &FontRegistry::new());
         doc.export_crop_marks = true;
-        let with = export_pdf(&doc, "[]", "[]");
+        let with = export_pdf(&doc, "[]", &FontRegistry::new());
         assert!(with.len() > without.len(),
             "enabling crop marks should add content ({} vs {} bytes)", with.len(), without.len());
+    }
+
+    // --- Text ---------------------------------------------------------------
+
+    fn text_el(id: u32, content: &str, align: &str) -> TextElement {
+        let mut t = TextElement::new(id, 20.0, 30.0);
+        t.content = content.into();
+        t.align = align.into();
+        t.style.font_size_pt = 36.0;
+        t
+    }
+
+    fn text_doc(texts: Vec<TextElement>) -> PhotobookDocument {
+        let mut doc = doc_single_frame(None);
+        doc.spreads[1].text_elements = texts;
+        doc
+    }
+
+    /// Decoded content operations of every page that draws text.
+    fn text_pages(pdf: &[u8]) -> (printpdf::lopdf::Document, Vec<Vec<printpdf::lopdf::content::Operation>>) {
+        let parsed = printpdf::lopdf::Document::load_mem(pdf).expect("parseable PDF");
+        let pages = parsed.get_pages().values().filter_map(|&id| {
+            let bytes = parsed.get_page_content(id).ok()?;
+            let ops = printpdf::lopdf::content::Content::decode(&bytes).ok()?.operations;
+            ops.iter().any(|o| o.operator == "TJ").then_some(ops)
+        }).collect();
+        (parsed, pages)
+    }
+
+    fn reals(op: &printpdf::lopdf::content::Operation) -> Vec<f32> {
+        op.operands.iter().map(|o| o.as_float().unwrap()).collect()
+    }
+
+    /// Glyph id → Unicode from every ToUnicode CMap in the file.
+    fn to_unicode_map(parsed: &printpdf::lopdf::Document) -> HashMap<u16, char> {
+        let mut map = HashMap::new();
+        for o in parsed.objects.values() {
+            let Ok(stream) = o.as_stream() else { continue };
+            let content = stream.decompressed_content().unwrap_or_else(|_| stream.content.clone());
+            let text = String::from_utf8_lossy(&content);
+            if !text.contains("beginbfchar") { continue; }
+            for line in text.lines() {
+                let hex: Vec<&str> = line.split(|c| c == '<' || c == '>')
+                    .map(str::trim).filter(|t| !t.is_empty()).collect();
+                if let [g, u] = hex[..] {
+                    if let (Ok(g), Ok(u)) = (u16::from_str_radix(g, 16), u32::from_str_radix(u, 16)) {
+                        if let Some(c) = char::from_u32(u) { map.insert(g, c); }
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    fn tj_gids(op: &printpdf::lopdf::content::Operation) -> Vec<u16> {
+        op.operands[0].as_array().unwrap().iter()
+            .filter_map(|o| o.as_str().ok())
+            .flat_map(|b| b.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>())
+            .collect()
+    }
+
+    #[test]
+    fn pdf_text_is_pdfx4_with_only_embedded_fonts() {
+        let fonts = crate::font_registry::test_registry();
+        let mut times = text_el(2, "Old project", "left");
+        times.style.font_family = "Times New Roman".into();
+        let mut courier = text_el(3, "Mono", "left");
+        courier.style.font_family = "Courier".into();
+        courier.style.bold = true;
+        let pdf = export_pdf(&text_doc(vec![text_el(1, "Hello", "left"), times, courier]), "[]", &fonts);
+        assert!(pdf.starts_with(b"%PDF-1.6"));
+        let parsed = printpdf::lopdf::Document::load_mem(&pdf).expect("parseable PDF");
+        let intents = parsed.catalog().unwrap().get(b"OutputIntents").unwrap().as_array().unwrap();
+        assert_eq!(intents[0].as_dict().unwrap().get(b"S").unwrap().as_name().unwrap(), b"GTS_PDFX");
+
+        let dicts = all_dicts(&parsed);
+        let is_type = |d: &printpdf::lopdf::Dictionary, t: &[u8]|
+            d.get(b"Type").ok().and_then(|v| v.as_name().ok()) == Some(t);
+        let fonts_in_pdf: Vec<_> = dicts.iter().filter(|d| is_type(d, b"Font")).collect();
+        assert!(!fonts_in_pdf.is_empty());
+        for f in &fonts_in_pdf {
+            let sub = f.get(b"Subtype").unwrap().as_name().unwrap();
+            assert!(sub == b"Type0" || sub == b"CIDFontType2",
+                "only embedded CID fonts, got {}", String::from_utf8_lossy(sub));
+            let base = f.get(b"BaseFont").unwrap().as_name().unwrap();
+            for b14 in ["Helvetica", "Times-Roman", "Times-Bold", "Courier", "Courier-Bold", "Symbol"] {
+                assert_ne!(base, b14.as_bytes(), "base-14 font must not appear");
+            }
+        }
+        let descriptors: Vec<_> = dicts.iter().filter(|d| is_type(d, b"FontDescriptor")).collect();
+        // Regular (Hello + Times fallback share it) and Bold (Courier fallback).
+        assert_eq!(descriptors.len(), 2, "one embedded face per resolved style");
+        assert!(descriptors.iter().all(|d| d.has(b"FontFile2")), "every font is embedded");
+    }
+
+    #[test]
+    fn pdf_centred_line_is_offset_by_half_the_width_difference() {
+        let fonts = crate::font_registry::test_registry();
+        let el = text_el(1, "Wide line\nab", "center");
+        let pdf = export_pdf(&text_doc(vec![el.clone()]), "[]", &fonts);
+        let (_, pages) = text_pages(&pdf);
+        assert_eq!(pages.len(), 1);
+        let tms: Vec<Vec<f32>> = pages[0].iter().filter(|o| o.operator == "Tm").map(reals).collect();
+        assert_eq!(tms.len(), 2);
+
+        // Independent measurement of the two lines from the font itself.
+        let face = fonts.resolve("Noto Sans", false, false).unwrap();
+        let width_mm = |s: &str| -> f32 {
+            let g = face.shape(s);
+            let units: f32 = g.iter().enumerate()
+                .map(|(i, gl)| gl.advance + if i > 0 { gl.kern_before } else { 0.0 }).sum();
+            units / face.units_per_em * 36.0 * 25.4 / 72.0
+        };
+        let (w0, w1) = (width_mm("Wide line"), width_mm("ab"));
+        assert_eq!(&tms[0][..4], &[1.0, 0.0, -0.0, 1.0][..]);
+        let bleed = doc_single_frame(None).bleed_mm;
+        assert!((tms[0][4] - mm_to_pt(20.0 + bleed)).abs() < 0.01, "wide line starts at x: {}", tms[0][4]);
+        let offset_pt = tms[1][4] - tms[0][4];
+        assert!((offset_pt - mm_to_pt((w0 - w1) / 2.0)).abs() < 0.01,
+            "centre offset {offset_pt} pt vs {} pt", mm_to_pt((w0 - w1) / 2.0));
+        // Second baseline one line height (1.2 × 36 pt) below the first.
+        assert!((tms[0][5] - tms[1][5] - 36.0 * 1.2).abs() < 0.01);
+    }
+
+    #[test]
+    fn pdf_non_latin1_text_round_trips() {
+        let fonts = crate::font_registry::test_registry();
+        let sample = "Zoë – Ωμέγα – Привет – €";
+        let pdf = export_pdf(&text_doc(vec![text_el(1, sample, "left")]), "[]", &fonts);
+        let (parsed, pages) = text_pages(&pdf);
+        let map = to_unicode_map(&parsed);
+        let tj = pages[0].iter().find(|o| o.operator == "TJ").unwrap();
+        let text: String = tj_gids(tj).iter().map(|g| map.get(g).copied().unwrap_or('\u{FFFD}')).collect();
+        assert_eq!(text, sample);
+    }
+
+    #[test]
+    fn pdf_underline_spans_the_measured_line() {
+        let fonts = crate::font_registry::test_registry();
+        let mut el = text_el(1, "Underlined", "left");
+        el.style.underline = true;
+        let pdf = export_pdf(&text_doc(vec![el.clone()]), "[]", &fonts);
+        let (_, pages) = text_pages(&pdf);
+        let m = reals(pages[0].iter().find(|o| o.operator == "m").unwrap());
+        let l = reals(pages[0].iter().find(|o| o.operator == "l").unwrap());
+        let layout = layout_text(&el, &fonts);
+        assert!((l[0] - m[0] - mm_to_pt(layout.lines[0].width_mm)).abs() < 0.01);
+        assert!(layout.lines[0].width_mm > 30.0, "real width, not 0.5 em per char guess");
+    }
+
+    /// Page numbers print on every interior page of a body-pages export,
+    /// each page carrying only its own number, and never on the cover.
+    #[test]
+    fn pdf_page_numbers_on_each_interior_page_not_the_cover() {
+        let fonts = crate::font_registry::test_registry();
+        let mut doc = doc_single_frame(None);
+        doc.add_spread();
+        doc.endpapers = true;
+        doc.page_numbers = Some(crate::page_numbers::PageNumbering::default());
+        doc.export_body_pages = true;
+        let pdf = export_with_target_fonts(&doc, ExportTarget::All, &fonts);
+        let parsed = printpdf::lopdf::Document::load_mem(&pdf).expect("parseable PDF");
+        let map = to_unicode_map(&parsed);
+        let page_texts: Vec<Vec<String>> = parsed.get_pages().values().map(|&id| {
+            let bytes = parsed.get_page_content(id).unwrap();
+            let ops = printpdf::lopdf::content::Content::decode(&bytes).unwrap().operations;
+            ops.iter().filter(|o| o.operator == "TJ")
+                .map(|o| tj_gids(o).iter().map(|g| map.get(g).copied().unwrap_or('?')).collect())
+                .collect()
+        }).collect();
+        // Cover spread, then spread 1 (left endpaper skipped) and spread 2
+        // (right endpaper skipped): one page each.
+        assert_eq!(page_texts, vec![vec![], vec!["1".to_string()], vec!["2".to_string()]],
+            "{page_texts:?}");
+
+        // Spread pages: both numbers on one page.
+        doc.endpapers = false;
+        doc.export_body_pages = false;
+        let pdf = export_with_target_fonts(&doc, ExportTarget::Body, &fonts);
+        let (_, pages) = text_pages(&pdf);
+        assert_eq!(pages.len(), 2);
+        assert!(pages.iter().all(|ops| ops.iter().filter(|o| o.operator == "TJ").count() == 2));
+    }
+
+    /// A single-page job carries only the text that reaches its page: a text
+    /// on the facing page is left out (not just pushed off the media box), a
+    /// text box across the fold is on both pages.
+    #[test]
+    fn pdf_body_pages_carry_only_their_own_text() {
+        let fonts = crate::font_registry::test_registry();
+        let mut doc = doc_single_frame(None); // 210 mm pages: fold at x = 210
+        doc.export_body_pages = true;
+        let text = |id: u32, x: f32, content: &str, width_mm: f32| {
+            let mut t = TextElement::new(id, x, 50.0);
+            t.content = content.into();
+            t.width_mm = width_mm;
+            t
+        };
+        doc.spreads[1].text_elements = vec![
+            text(1, 20.0, "L", 0.0),
+            text(2, 200.0, "F", 30.0), // box 200–230 mm, across the fold
+            text(3, 260.0, "R", 0.0),
+        ];
+        let pdf = export_with_target_fonts(&doc, ExportTarget::Body, &fonts);
+        let parsed = printpdf::lopdf::Document::load_mem(&pdf).expect("parseable PDF");
+        let map = to_unicode_map(&parsed);
+        let mut page_texts: Vec<Vec<String>> = parsed.get_pages().values().map(|&id| {
+            let bytes = parsed.get_page_content(id).unwrap();
+            let ops = printpdf::lopdf::content::Content::decode(&bytes).unwrap().operations;
+            ops.iter().filter(|o| o.operator == "TJ")
+                .map(|o| tj_gids(o).iter().map(|g| map.get(g).copied().unwrap_or('?')).collect())
+                .collect()
+        }).collect();
+        page_texts.iter_mut().for_each(|p| p.sort());
+        assert_eq!(page_texts, vec![vec!["F".to_string(), "L".to_string()],
+                                    vec!["F".to_string(), "R".to_string()]], "{page_texts:?}");
+    }
+
+    fn export_with_target_fonts(doc: &PhotobookDocument, target: ExportTarget, fonts: &FontRegistry) -> Vec<u8> {
+        let mut state = pdf_export_begin_with_bytes(doc, HashMap::new(), fonts.clone(), target)
+            .expect("export should produce at least one page");
+        while state.next_job < state.jobs.len() {
+            let _ = pdf_export_spread_one(&mut state, doc);
+        }
+        pdf_export_finish(state)
     }
 }

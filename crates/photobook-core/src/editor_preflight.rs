@@ -8,6 +8,7 @@ use crate::grid_resolver::resolve_frames_mm;
 use crate::utils::image_cover_factors;
 use crate::page::SpreadKind;
 use crate::grid_layout::ImageContent;
+use crate::page_numbers::page_number_elements;
 use crate::PhotobookEditor;
 
 #[derive(Deserialize, Default)]
@@ -164,9 +165,25 @@ impl PhotobookEditor {
                 });
             }
 
-            // Text anchors near the trim edges or the spine. Text width isn't
-            // known here (no font metrics outside export), so this checks the
-            // anchor and the approximate text height.
+            // Characters the text's font lacks print as empty boxes (.notdef);
+            // the canvas may hide this by borrowing a glyph from another font.
+            for t in &spread.text_elements {
+                let l = crate::text_layout::layout_text(t, &self.fonts);
+                let missing = l.lines.iter().flat_map(|line| &line.glyphs).filter(|g| g.gid == 0).count();
+                if missing > 0 {
+                    let snippet: String = t.content.chars().take(20).collect();
+                    issues.push(PreflightIssue {
+                        severity: "warning", code: "text-missing-glyphs",
+                        message: format!("{}: text \u{201c}{}\u{201d} uses {} character{} missing from {}, printed as empty boxes.",
+                                         spread.label, snippet, missing, if missing == 1 { "" } else { "s" },
+                                         l.font_family),
+                        spread_idx: Some(i), face_id: None,
+                    });
+                }
+            }
+
+            // Text boxes (as laid out, rotation included) reaching into the
+            // safe zone at the trim edges or the spine.
             if safe > 0.0 {
                 // Vertical trim/fold boundaries in spread space.
                 let mut boundaries = vec![0.0, spread_w];
@@ -187,20 +204,53 @@ impl PhotobookEditor {
                     SpreadKind::CoverFront | SpreadKind::CoverBack => {}
                 }
                 for t in &spread.text_elements {
-                    let line_count = t.content.split('\n').count().max(1) as f32;
-                    let approx_h = line_count * t.font_size_pt * (25.4 / 72.0) * 1.2;
-                    let near_x = boundaries.iter().any(|b| (t.x_mm - b).abs() < safe);
-                    let near_y = t.y_mm < safe || t.y_mm + approx_h > ph - safe;
+                    // Axis-aligned extent of the laid-out (possibly rotated) box.
+                    let l = crate::text_layout::layout_text(t, &self.fonts);
+                    let (sin, cos) = t.rotation_deg.to_radians().sin_cos();
+                    let half_w = (l.w_mm * cos.abs() + l.h_mm * sin.abs()) / 2.0;
+                    let half_h = (l.w_mm * sin.abs() + l.h_mm * cos.abs()) / 2.0;
+                    let (cx, cy) = (t.x_mm + l.w_mm / 2.0, t.y_mm + l.h_mm / 2.0);
+                    let near_x = boundaries.iter().any(|b| (cx - b).abs() < half_w + safe);
+                    let near_y = cy - half_h < safe || cy + half_h > ph - safe;
                     if near_x || near_y {
                         let snippet: String = t.content.chars().take(20).collect();
                         issues.push(PreflightIssue {
                             severity: "warning", code: "text-safe-zone",
-                            message: format!("{}: text \u{201c}{}\u{201d} starts inside the safe zone and may be trimmed.",
+                            message: format!("{}: text \u{201c}{}\u{201d} reaches into the safe zone and may be trimmed.",
                                              spread.label, snippet),
                             spread_idx: Some(i), face_id: None,
                         });
                     }
                 }
+            }
+        }
+
+        // --- Page numbers -----------------------------------------------------
+        // One document-wide warning: every number shares the same margin, so
+        // the first page whose number box (as laid out) reaches into the safe
+        // zone stands for all. The fold side only counts with `check_gutter`.
+        if safe > 0.0 && doc.page_numbers.is_some() {
+            let offending = (0..doc.spreads.len()).find(|&i| {
+                page_number_elements(doc, i, &self.fonts).iter().any(|t| {
+                    let l = crate::text_layout::layout_text(t, &self.fonts);
+                    let is_left = t.x_mm < page_w;
+                    let page_x = if is_left { 0.0 } else { page_w };
+                    let (x0, x1) = (t.x_mm - page_x, t.x_mm - page_x + l.w_mm);
+                    let (outer_ok, inner_ok) = if is_left {
+                        (x0 >= safe, x1 <= page_w - safe)
+                    } else {
+                        (x1 <= page_w - safe, x0 >= safe)
+                    };
+                    let y_ok = t.y_mm >= safe && t.y_mm + l.h_mm <= ph - safe;
+                    !(outer_ok && y_ok && (inner_ok || !rules.check_gutter))
+                })
+            });
+            if let Some(i) = offending {
+                issues.push(PreflightIssue {
+                    severity: "warning", code: "page-numbers-safe-zone",
+                    message: format!("Page numbers reach into the {safe} mm safe zone and may be trimmed; increase their margin."),
+                    spread_idx: Some(i), face_id: None,
+                });
             }
         }
 

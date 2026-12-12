@@ -121,7 +121,10 @@ export class PhotobookEditor {
      * Confirm the current spawn.
      */
     end_pinwheel_spawn(): void;
-    export_pdf(images_json: string, fonts_json: string): Uint8Array;
+    /**
+     * Single-call export (tests/tools); text uses the registered fonts.
+     */
+    export_pdf(images_json: string): Uint8Array;
     /**
      * Mirror selected faces left ↔ right within their bounding box.
      */
@@ -157,6 +160,10 @@ export class PhotobookEditor {
     get_current_spread_index(): number;
     get_current_spread_info(): string;
     get_debug_layout_dump(): string;
+    /**
+     * Settings a newly enabled numbering starts from.
+     */
+    get_default_page_numbers(): string;
     /**
      * Drain the dirty-thumbnail set, returning the affected spread *indices*
      * (ids are mapped to current positions at drain time).
@@ -206,6 +213,12 @@ export class PhotobookEditor {
     get_layout_paste_error(clipboard: string): string;
     get_low_dpi_frames(canvas_w: number, canvas_h: number): string;
     /**
+     * JSON array of the `{family, bold, italic}` faces used by text anywhere
+     * in the document that have no registered bytes (they currently fall
+     * back to Noto Sans). The frontend fetches these lazily.
+     */
+    get_missing_font_faces(): string;
+    /**
      * Page `side` of the current spread as a layout, for saving to the
      * library: `{ok:true, cells, ops}` — the tiling (content-box fractions
      * measured with the spread's own margin and gap, in reading order) and a
@@ -213,6 +226,16 @@ export class PhotobookEditor {
      * stacking — or `{ok:false, error}`.
      */
     get_page_layout(side: string): string;
+    /**
+     * JSON array of the current spread's page numbers, shaped like
+     * `get_text_elements` (id 0). Derived from the document's numbering
+     * setting; the canvas draws them but they are not selectable or stored.
+     */
+    get_page_number_elements(): string;
+    /**
+     * The document's page-numbering settings as JSON, or "null" when off.
+     */
+    get_page_numbers(): string;
     get_page_size_mm(): string;
     /**
      * Return the pinwheel centre face IDs as a JSON array.
@@ -275,7 +298,8 @@ export class PhotobookEditor {
     get_spread_spacing(spread_idx: number): string;
     get_spreads_info(): string;
     /**
-     * Return JSON array of all text elements on the current spread.
+     * Return JSON array of all text elements on the current spread, each with
+     * its resolved `layout` (mm, element-local frame) for drawing and hit-testing.
      */
     get_text_elements(): string;
     /**
@@ -342,16 +366,17 @@ export class PhotobookEditor {
      */
     paste_layout(clipboard: string): boolean;
     /**
-     * Phase 1 of the staged export. Decodes images/fonts and pre-allocates
-     * one PDF page per spread. Returns the total spread count so the caller
-     * can loop over `pdf_export_spread`. Returns 0 on failure.
+     * Phase 1 of the staged export. Decodes images and pre-allocates one PDF
+     * page per spread. Returns the total spread count so the caller can loop
+     * over `pdf_export_spread`. Returns 0 on failure.
      */
-    pdf_export_begin(images_json: string, fonts_json: string): number;
+    pdf_export_begin(images_json: string): number;
     /**
      * Phase 1 of the staged export for one output file. `target` selects which
      * spreads are included: "all" (single PDF), "cover", or "body". Consumes the
-     * staging buffers; `pdf_export_finish` hands them back so a second target
-     * can be exported without re-staging. Returns the output page count, 0 on failure.
+     * staged images; `pdf_export_finish` hands them back so a second target
+     * can be exported without re-staging. Fonts come from the registry
+     * (`register_font`). Returns the output page count, 0 on failure.
      */
     pdf_export_begin_target(target: string): number;
     /**
@@ -361,7 +386,7 @@ export class PhotobookEditor {
     pdf_export_begin_v2(): number;
     /**
      * Phase 3 of the staged export. Serialises and returns the finished PDF,
-     * then clears the internal state. The staged image/font source bytes are
+     * then clears the internal state. The staged image source bytes are
      * returned to the staging buffers so a follow-up `pdf_export_begin_target`
      * (cover/body split) can run without the caller re-staging them.
      */
@@ -372,10 +397,6 @@ export class PhotobookEditor {
      * Returns a JSON string with per-phase timing data for profiling.
      */
     pdf_export_spread(): string;
-    /**
-     * Stage raw font bytes for the next `pdf_export_begin_v2` call.
-     */
-    pdf_stage_font(family: string, bold: boolean, italic: boolean, bytes: Uint8Array): void;
     /**
      * Stage raw image bytes for the next `pdf_export_begin_v2` call.
      * The bytes are the original encoded file (JPEG, PNG, …); no base64 needed.
@@ -404,6 +425,12 @@ export class PhotobookEditor {
      * Callers snapshot undo first, so the re-flow is one undo step.
      */
     reflow_auto_layout_spread(plan_json: string, spread_idx: number): string;
+    /**
+     * Register a font file for text layout and PDF export under
+     * "family:bold:italic". Returns false if the bytes are not a readable
+     * TTF/OTF. Text re-lays out on the next read, so callers just redraw.
+     */
+    register_font(family: string, bold: boolean, italic: boolean, bytes: Uint8Array): boolean;
     register_image_size(image_id: string, width_px: number, height_px: number): void;
     remove_bg_image(span: string): boolean;
     /**
@@ -413,6 +440,13 @@ export class PhotobookEditor {
      */
     remove_page(spread_idx: number): boolean;
     reset_undo(): void;
+    /**
+     * Side-handle drag: set the box width of text `id` to `width_mm`
+     * (an auto-width element becomes fixed-width). The opposite edge stays
+     * put — its top corner, so the text re-wraps downwards — in spread space,
+     * rotation included: `keep_right` for the left handle, else the left edge.
+     */
+    resize_text_width(id: number, width_mm: number, keep_right: boolean): void;
     /**
      * Rotate selected faces 90° counter-clockwise within their bounding box.
      *
@@ -503,6 +537,11 @@ export class PhotobookEditor {
      * satisfies the minimum and multiple.
      */
     set_page_count_rules(min_pages: number, max_pages: number, multiple_of: number): void;
+    /**
+     * Install page-numbering settings ("null" = off). Returns false (and
+     * changes nothing) for JSON that is not a `PageNumbering`.
+     */
+    set_page_numbers(json: string): boolean;
     set_page_settings(width_mm: number, height_mm: number, bleed_mm: number, safe_zone_mm: number, spine_mm_per_page: number, spine_min_mm: number, print_dpi: number): void;
     set_print_spec_id(id: string): void;
     /**
@@ -675,7 +714,7 @@ export interface InitOutput {
     readonly photobookeditor_distribute_selection_v: (a: number) => void;
     readonly photobookeditor_end_divider_drag: (a: number, b: number, c: number, d: number) => void;
     readonly photobookeditor_end_pinwheel_spawn: (a: number) => void;
-    readonly photobookeditor_export_pdf: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly photobookeditor_export_pdf: (a: number, b: number, c: number) => [number, number];
     readonly photobookeditor_flip_selection_h: (a: number) => void;
     readonly photobookeditor_flip_selection_v: (a: number) => void;
     readonly photobookeditor_get_all_selected: (a: number) => [number, number];
@@ -688,6 +727,7 @@ export interface InitOutput {
     readonly photobookeditor_get_current_spread_index: (a: number) => number;
     readonly photobookeditor_get_current_spread_info: (a: number) => [number, number];
     readonly photobookeditor_get_debug_layout_dump: (a: number) => [number, number];
+    readonly photobookeditor_get_default_page_numbers: (a: number) => [number, number];
     readonly photobookeditor_get_dirty_spread_indices: (a: number) => [number, number];
     readonly photobookeditor_get_dividers: (a: number, b: number, c: number) => [number, number];
     readonly photobookeditor_get_edge_pair_half_gaps: (a: number, b: number) => [number, number];
@@ -701,7 +741,10 @@ export interface InitOutput {
     readonly photobookeditor_get_layout_pages: (a: number) => [number, number];
     readonly photobookeditor_get_layout_paste_error: (a: number, b: number, c: number) => [number, number];
     readonly photobookeditor_get_low_dpi_frames: (a: number, b: number, c: number) => [number, number];
+    readonly photobookeditor_get_missing_font_faces: (a: number) => [number, number];
     readonly photobookeditor_get_page_layout: (a: number, b: number, c: number) => [number, number];
+    readonly photobookeditor_get_page_number_elements: (a: number) => [number, number];
+    readonly photobookeditor_get_page_numbers: (a: number) => [number, number];
     readonly photobookeditor_get_page_size_mm: (a: number) => [number, number];
     readonly photobookeditor_get_pinwheel_centers: (a: number) => [number, number];
     readonly photobookeditor_get_preflight_report: (a: number, b: number, c: number) => [number, number];
@@ -746,21 +789,22 @@ export interface InitOutput {
     readonly photobookeditor_new: (a: number, b: number, c: number) => number;
     readonly photobookeditor_page_layout_drop_preview: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly photobookeditor_paste_layout: (a: number, b: number, c: number) => number;
-    readonly photobookeditor_pdf_export_begin: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly photobookeditor_pdf_export_begin: (a: number, b: number, c: number) => number;
     readonly photobookeditor_pdf_export_begin_target: (a: number, b: number, c: number) => number;
     readonly photobookeditor_pdf_export_begin_v2: (a: number) => number;
     readonly photobookeditor_pdf_export_finish: (a: number) => [number, number];
     readonly photobookeditor_pdf_export_spread: (a: number) => [number, number];
-    readonly photobookeditor_pdf_stage_font: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly photobookeditor_pdf_stage_image: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly photobookeditor_plan_auto_layout: (a: number, b: number, c: number) => [number, number];
     readonly photobookeditor_randomize_inner_gaps: (a: number, b: number, c: number) => void;
     readonly photobookeditor_redo: (a: number) => number;
     readonly photobookeditor_reflow_auto_layout_spread: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly photobookeditor_register_font: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly photobookeditor_register_image_size: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly photobookeditor_remove_bg_image: (a: number, b: number, c: number) => number;
     readonly photobookeditor_remove_page: (a: number, b: number) => number;
     readonly photobookeditor_reset_undo: (a: number) => void;
+    readonly photobookeditor_resize_text_width: (a: number, b: number, c: number, d: number) => void;
     readonly photobookeditor_rotate_selection_ccw: (a: number) => void;
     readonly photobookeditor_rotate_selection_cw: (a: number) => void;
     readonly photobookeditor_save_state: (a: number) => [number, number];
@@ -791,6 +835,7 @@ export interface InitOutput {
     readonly photobookeditor_set_mouse_pos: (a: number, b: number, c: number) => void;
     readonly photobookeditor_set_node_margin: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly photobookeditor_set_page_count_rules: (a: number, b: number, c: number, d: number) => void;
+    readonly photobookeditor_set_page_numbers: (a: number, b: number, c: number) => number;
     readonly photobookeditor_set_page_settings: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly photobookeditor_set_print_spec_id: (a: number, b: number, c: number) => void;
     readonly photobookeditor_set_selected_segment_half_gap_a: (a: number, b: number) => void;
@@ -823,6 +868,26 @@ export interface InitOutput {
     readonly tiling_to_steps: (a: number, b: number) => [number, number];
     readonly wasm_test_list: () => [number, number];
     readonly wasm_test_run: (a: number, b: number) => void;
+    readonly BrotliDecoderCreateInstance: (a: number, b: number, c: number) => number;
+    readonly BrotliDecoderDecompress: (a: number, b: number, c: number, d: number) => number;
+    readonly BrotliDecoderDecompressWithReturnInfo: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly BrotliDecoderDecompressPrealloc: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
+    readonly BrotliDecoderDecompressStream: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly BrotliDecoderDecompressStreaming: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly BrotliDecoderDestroyInstance: (a: number) => void;
+    readonly BrotliDecoderErrorString: (a: number) => number;
+    readonly BrotliDecoderFreeU8: (a: number, b: number, c: number) => void;
+    readonly BrotliDecoderFreeUsize: (a: number, b: number, c: number) => void;
+    readonly BrotliDecoderGetErrorCode: (a: number) => number;
+    readonly BrotliDecoderGetErrorString: (a: number) => number;
+    readonly BrotliDecoderHasMoreOutput: (a: number) => number;
+    readonly BrotliDecoderIsFinished: (a: number) => number;
+    readonly BrotliDecoderIsUsed: (a: number) => number;
+    readonly BrotliDecoderMallocU8: (a: number, b: number) => number;
+    readonly BrotliDecoderMallocUsize: (a: number, b: number) => number;
+    readonly BrotliDecoderSetParameter: (a: number, b: number, c: number) => void;
+    readonly BrotliDecoderTakeOutput: (a: number, b: number) => number;
+    readonly BrotliDecoderVersion: () => number;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

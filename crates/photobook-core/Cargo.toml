@@ -18,13 +18,16 @@ base64         = "0.22"
 console_error_panic_hook = { version = "0.1", optional = true }
 
 # PDF pipeline
-printpdf       = { version = "0.7", features = ["embedded_images"] }
+printpdf       = { version = "0.7", features = ["embedded_images", "font_subsetting"] }
 image          = { version = "0.24", default-features = false, features = ["jpeg", "png"] }
 jpeg-decoder   = "0.3"
 moxcms        = { version = "0.8.1", default-features = false, features = ["lut"] }
 # lopdf (PDF streams) and png (decode) both go through flate2; zlib-rs is a
 # pure-Rust backend that is markedly faster than the default miniz_oxide.
 flate2         = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+# Font metrics + GPOS kerning for text layout. Already in the tree through
+# printpdf (owned_ttf_parser); only the OpenType-layout tables are added.
+ttf-parser     = { version = "0.19", default-features = false, features = ["opentype-layout"] }
 
 # Face detection for auto-layout (SeetaFace port, BSD-2-Clause). No rayon:
 # the detector runs single-threaded inside a Web Worker.
