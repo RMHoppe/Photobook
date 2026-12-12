@@ -1241,6 +1241,26 @@ num-input:has(> input:disabled) .num-spin button { cursor: not-allowed; }
 .confirm-dialog-actions .btn-confirm { background: var(--accent); border-color: var(--accent); color: #fff; }
 .confirm-dialog-actions .btn-confirm:hover { opacity: 0.85; }
 
+/* ---- Export dialog (PDF / CEWE project) ---- */
+.export-dialog { width: min(460px, 92vw); }
+.export-dialog .export-title { margin: 0 0 10px; font-size: 14px; font-weight: 600; }
+.export-choices { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.export-choice {
+  display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font-size: 12px;
+}
+.export-choice:has(input:checked) { border-color: var(--accent); }
+.export-choice:has(input:disabled) { opacity: 0.5; cursor: default; }
+.export-choice input { margin-top: 2px; }
+.export-choice small { display: block; margin-top: 2px; line-height: 1.45; opacity: 0.75; }
+.export-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; margin-bottom: 10px; }
+.export-field select { width: 100%; }
+.export-dialog .export-info { font-size: 12px; line-height: 1.5; margin: 0 0 12px; opacity: 0.75; }
+.export-dialog-progress { margin: 0 0 12px; width: 100%; }
+.export-result { font-size: 12px; line-height: 1.5; margin: 0 0 12px; }
+.export-result p { margin: 0 0 6px; }
+.export-warnings { margin: 0; padding-left: 18px; color: var(--warning, #d9a400); }
+
 /* ---- Auto-layout dialog (photos dropped into the footer) ---- */
 .auto-layout-dialog {
   padding: 0;

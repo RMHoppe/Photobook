@@ -3,7 +3,7 @@
 // is isolated to the worker.
 //
 // Two entry points share the pipeline:
-//   exportPdf()    — the toolbar "Export PDF" flow: progress bar + downloads.
+//   exportPdf()    — the Export dialog's "Print-ready PDF": toolbar progress bar + downloads.
 //   generatePdfs() — produce the bytes only; used by the POD ordering flow
 //                    (web/pod/) which uploads instead of downloading.
 
@@ -167,13 +167,13 @@ export async function generatePdfs(
   return pdfs;
 }
 
-// --- Export-to-download flow (toolbar "Export PDF") ---------------------------
+// --- Export-to-download flow (Export dialog → Print-ready PDF) ---------------------------
 
 export async function exportPdf(
   editor: PhotobookEditor,
   getFiles: ImageFileSource,
 ): Promise<void> {
-  const btn       = document.getElementById('btn-export-pdf') as HTMLButtonElement;
+  const btn       = document.getElementById('btn-export') as HTMLButtonElement;
   const cancelBtn = document.getElementById('btn-cancel-export') as HTMLButtonElement | null;
   const progress  = document.getElementById('export-progress')!;
   const bar       = progress.querySelector('.export-progress-bar') as HTMLElement;
@@ -215,7 +215,7 @@ export async function exportPdf(
     }
   } finally {
     btn.disabled    = false;
-    btn.textContent = 'Export PDF';
+    btn.textContent = 'Export…';
     if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.removeEventListener('click', onCancel); }
     progress.hidden = true;
     setProgress(0);

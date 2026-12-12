@@ -20,6 +20,7 @@ import type {
   AutoLayoutRequest, AutoLayoutPlan, AutoLayoutInsertResult, SpreadSpacing, SpreadImage, PlanNode,
   LayoutCell, LayoutDropPreview, LayoutPageSide, ApplyPageLayoutResult, PageLayoutReadResult, LayoutOp, LayoutPreviewResult, TilingStep, TilingFromStepsResult, TilingToStepsResult,
   GroupSimilarRequest, SimilarGroup,
+  CeweExportRequest, CeweExportResult,
 } from './types.js';
 
 // ---------------------------------------------------------------------------
@@ -429,4 +430,16 @@ export function getPageLayout(editor: PhotobookEditor, side: LayoutPageSide): Pa
 /** Series of near-identical photos (singletons left out), best one first. */
 export function groupSimilarPhotos(req: GroupSimilarRequest): SimilarGroup[] {
   return JSON.parse(group_similar_photos(JSON.stringify(req))) as SimilarGroup[];
+}
+
+// ---------------------------------------------------------------------------
+// CEWE export
+// ---------------------------------------------------------------------------
+
+/** The document as a CEWE project (MCF XML + the photos it names). Throws on
+ *  a malformed request. */
+export function exportCeweMcf(editor: PhotobookEditor, req: CeweExportRequest): CeweExportResult {
+  const res = JSON.parse(editor.export_cewe_mcf(JSON.stringify(req))) as CeweExportResult | { error: string };
+  if ('error' in res) throw new Error(res.error);
+  return res;
 }

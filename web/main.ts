@@ -38,6 +38,7 @@ import { readImageDrop, type ImageDropPayload, type ImageDropTarget } from './im
 import type { AutoLayoutPlan, FrameField, LayoutPageSide } from './types.js';
 import { LayoutBrowser, type LayoutDrag } from './sidebar-layouts.js';
 import { LAYOUT_DRAG_MIME } from './layout-library.js';
+import { ExportDialog } from './export-dialog.js';
 
 // ---------------------------------------------------------------------------
 // Init
@@ -2180,7 +2181,8 @@ document.getElementById('btn-distribute-h')!.addEventListener('click', () => {
   commit();
 });
 
-document.getElementById('btn-export-pdf')!.addEventListener('click', async () => {
+/** PDF export: preflight, then generate + download (toolbar progress bar). */
+async function runPdfExport(): Promise<void> {
   const spec = getPrintShopSpec(editor.get_print_spec_id());
   const rules = spec?.rules ?? DEFAULT_PREFLIGHT_RULES;
   const issues = getPreflightReport(editor, rules);
@@ -2193,7 +2195,17 @@ document.getElementById('btn-export-pdf')!.addEventListener('click', async () =>
   } finally {
     refreshOrderButton();
   }
+}
+
+// The toolbar's Export… button: choose a print-ready PDF or a CEWE project.
+const exportDialog = new ExportDialog({
+  editor,
+  getFiles: (usedIds) => sidebar.filesForExport(usedIds),
+  ensureDimensions: (id) => sidebar.ensureDimensions(id),
+  getProjectName: () => lastSaveName,
+  exportPdf: () => void runPdfExport(),
 });
+document.getElementById('btn-export')!.addEventListener('click', () => exportDialog.open());
 
 // ---------------------------------------------------------------------------
 // Print-on-demand ordering (web/pod/)
@@ -2204,10 +2216,8 @@ const orderDialog = new OrderDialog({
   getFiles: (usedIds) => sidebar.filesForExport(usedIds),
   getSettings: currentProjectSettings,
   getProjectName: () => lastSaveName,
-  // The export worker is shared — while an order is generating, block plain export.
-  onBusyChange: (busy) => {
-    (document.getElementById('btn-export-pdf') as HTMLButtonElement).disabled = busy;
-  },
+  // The export worker is shared — while an order is generating, block PDF export.
+  onBusyChange: (busy) => exportDialog.setPdfAvailable(!busy),
 });
 
 /** Apply a print-shop preset to the editor (size, export options, endpapers,
