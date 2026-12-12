@@ -282,7 +282,7 @@ export class BoxModelEditor {
         <div class="bm-enable-body">
           ${marginSectionHtml('Radius (mm)', (name, label) => numFieldWithDice(name, label), 'radius', {
             v: 'TL + BR', h: 'TR + BL',
-            top: 'Top-left', right: 'Top-right', bottom: 'Bot-right', left: 'Bot-left',
+            top: 'Top-left', right: 'Top-right', bottom: 'Bot-right', left: 'Bot-left', corners: true,
           } as SideLabels)}
         </div>
       </div>

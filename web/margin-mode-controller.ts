@@ -49,6 +49,10 @@ export class MarginModeController {
 export interface SideLabels {
   all?: string; v?: string; h?: string;
   top?: string; right?: string; bottom?: string; left?: string;
+  /** The four fields name corners clockwise from top-left (top = TL, right =
+   *  TR, bottom = BR, left = BL): lay them out as a picture of the frame,
+   *  bottom-left under top-left. */
+  corners?: boolean;
 }
 
 export function marginSectionHtml(
@@ -83,8 +87,9 @@ export function marginSectionHtml(
           <div class="bm-grid">
             ${fieldFn(`${ns}-top`,    L.top)}
             ${fieldFn(`${ns}-right`,  L.right)}
-            ${fieldFn(`${ns}-bottom`, L.bottom)}
-            ${fieldFn(`${ns}-left`,   L.left)}
+            ${L.corners
+              ? fieldFn(`${ns}-left`, L.left) + fieldFn(`${ns}-bottom`, L.bottom)
+              : fieldFn(`${ns}-bottom`, L.bottom) + fieldFn(`${ns}-left`, L.left)}
           </div>
         </div>`;
 
