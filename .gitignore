@@ -1,12 +1,14 @@
 target/
 web/pkg/
-node_modules/@fortawesome/
+node_modules/
+web/test-pkg/
 Cargo.lock
 /pod/
 
 # TypeScript compilation output
 **.js
-!web/lib/marked.esm.js
+# Vendor copy made by build.sh / CI from node_modules
+web/lib/
 
 # macOS / generated
 .DS_Store
