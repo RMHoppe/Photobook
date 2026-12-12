@@ -46,6 +46,15 @@ export interface ImageBufferEntry {
   height_px: number;
 }
 
+/** Image browser order: file name (natural: IMG_2 before IMG_10), capture
+ *  time (EXIF, else file time, as auto-layout reads it) or file size. */
+export type ImageSortKey = 'name' | 'date' | 'size';
+
+/** Concurrent file reads while gathering sort keys (EXIF heads, sizes). */
+const SORT_READ_CONCURRENCY = 8;
+
+const naturalCompare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
+
 export class ImageSidebar {
   private gridEl: HTMLElement;
   private breadcrumbEl: HTMLElement;
@@ -109,6 +118,16 @@ export class ImageSidebar {
   private _scrollEl: HTMLElement | null;
 
   private _emptyStateEl: HTMLElement | null;
+  private _sortBarEl: HTMLElement | null;
+
+  // Tile order. `_sortSeq` invalidates a sort still gathering its keys when
+  // the level, the tile set or the order changes meanwhile.
+  private _sortKey: ImageSortKey = 'name';
+  private _sortDesc = false;
+  private _sortSeq = 0;
+  private _sortTimer: number | undefined;
+  /** Called when the user changes the order (main.ts persists it). */
+  onSortChange: ((key: ImageSortKey, desc: boolean) => void) | null = null;
 
   constructor(
     gridEl: HTMLElement,
@@ -121,6 +140,17 @@ export class ImageSidebar {
     this.onPhotoSelect = onPhotoSelect;
     this.onProxyReady  = onProxyReady ?? (() => {});
     this._emptyStateEl = document.getElementById('sidebar-empty-state');
+    this._sortBarEl    = document.getElementById('image-sort-bar');
+    this._sortBarEl?.querySelector<HTMLSelectElement>('#image-sort-key')
+      ?.addEventListener('change', (e) => {
+        this.setSort((e.target as HTMLSelectElement).value as ImageSortKey, this._sortDesc);
+        this.onSortChange?.(this._sortKey, this._sortDesc);
+      });
+    this._sortBarEl?.querySelector<HTMLButtonElement>('#image-sort-dir')
+      ?.addEventListener('click', () => {
+        this.setSort(this._sortKey, !this._sortDesc);
+        this.onSortChange?.(this._sortKey, this._sortDesc);
+      });
 
     this._scrollEl = gridEl.parentElement;
     this._observer = new IntersectionObserver((entries) => {
@@ -173,7 +203,7 @@ export class ImageSidebar {
 
   /** Load a directory handle already acquired via showDirectoryPicker. */
   async openFolderHandle(dirHandle: FileSystemDirectoryHandle): Promise<void> {
-    this._emptyStateEl?.classList.add('hidden');
+    this._showBrowser();
     for (const id of [...this._handles.keys(), ...this._fallbackFiles.keys()]) {
       this._proxies.delete(id);
       this._dims.delete(id);
@@ -195,7 +225,7 @@ export class ImageSidebar {
    * way as the handle-based path by filtering per level on demand.
    */
   async openFolderFallback(files: FileList): Promise<void> {
-    this._emptyStateEl?.classList.add('hidden');
+    this._showBrowser();
     for (const id of [...this._handles.keys(), ...this._fallbackFiles.keys()]) {
       this._proxies.delete(id);
       this._dims.delete(id);
@@ -249,11 +279,13 @@ export class ImageSidebar {
     this._lastClickedIdx = null;
 
     this._renderBreadcrumb();
+    this._sortSeq++; // a sort of the previous level must not reorder this one
     if (handle) {
       await this._scanCurrentLevel(handle);
     } else {
       this._scanFallbackLevel();
     }
+    void this._applySort();
   }
 
   private _renderBreadcrumb(): void {
@@ -376,6 +408,81 @@ export class ImageSidebar {
         this._observer.observe(item);
       }
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Sorting
+  // -------------------------------------------------------------------------
+
+  /** Set the tile order (also used to restore the saved preference). */
+  setSort(key: ImageSortKey, desc: boolean): void {
+    this._sortKey = key;
+    this._sortDesc = desc;
+    const select = this._sortBarEl?.querySelector<HTMLSelectElement>('#image-sort-key');
+    if (select) select.value = key;
+    const dir = this._sortBarEl?.querySelector<HTMLButtonElement>('#image-sort-dir');
+    if (dir) {
+      dir.title = `${desc ? 'Descending' : 'Ascending'} — click to reverse`;
+      dir.innerHTML = `<i class="ti ti-sort-${desc ? 'descending' : 'ascending'}" aria-hidden="true"></i>`;
+    }
+    void this._applySort();
+  }
+
+  private _showBrowser(): void {
+    this._emptyStateEl?.classList.add('hidden');
+    if (this._sortBarEl) this._sortBarEl.hidden = false;
+  }
+
+  /** The tile set changed: drop any sort in flight and sort again shortly. */
+  private _scheduleSort(): void {
+    this._sortSeq++;
+    clearTimeout(this._sortTimer);
+    this._sortTimer = window.setTimeout(() => { void this._applySort(); }, 300);
+  }
+
+  /** Reorder the image tiles (folders stay first, by name) and `_ids`, which
+   *  shift-range selection walks, to the current sort. Undated photos and
+   *  unreadable sizes go last in either direction; ties fall back to name. */
+  private async _applySort(): Promise<void> {
+    const seq = ++this._sortSeq;
+    const ids = [...this._ids];
+    const name = (id: string) => id.split('/').at(-1) ?? id;
+    let value: (id: string) => number | null = () => null;
+    if (this._sortKey !== 'name') {
+      const values = new Map<string, number | null>();
+      const read = this._sortKey === 'date'
+        ? async (id: string) => (await this.ensureExif(id)).timestamp?.getTime() ?? null
+        : async (id: string) => this._sizes.get(id) ?? (await this._getFile(id))?.size ?? null;
+      let next = 0;
+      await Promise.all(Array.from({ length: SORT_READ_CONCURRENCY }, async () => {
+        while (next < ids.length && seq === this._sortSeq) {
+          const id = ids[next++];
+          values.set(id, await read(id).catch(() => null));
+        }
+      }));
+      if (seq !== this._sortSeq) return;
+      value = id => values.get(id) ?? null;
+    }
+    const dir = this._sortDesc ? -1 : 1;
+    ids.sort((a, b) => {
+      const va = value(a), vb = value(b);
+      if (va !== vb) {
+        if (va === null) return 1;
+        if (vb === null) return -1;
+        return (va - vb) * dir;
+      }
+      return naturalCompare(name(a), name(b)) * (this._sortKey === 'name' ? dir : 1);
+    });
+
+    const lastClicked = this._lastClickedIdx !== null ? this._ids[this._lastClickedIdx] : null;
+    const tiles = new Map<string, HTMLElement>();
+    for (const el of this.gridEl.querySelectorAll<HTMLElement>('.image-thumb')) tiles.set(el.dataset.id!, el);
+    for (const id of ids) {
+      const el = tiles.get(id);
+      if (el) this.gridEl.appendChild(el); // moves it; folder tiles stay ahead
+    }
+    this._ids = ids;
+    this._lastClickedIdx = lastClicked !== null && ids.includes(lastClicked) ? ids.indexOf(lastClicked) : null;
   }
 
   // -------------------------------------------------------------------------
@@ -794,7 +901,7 @@ export class ImageSidebar {
    * Called by the image-loader modal for each matched file.
    */
   async loadImageFromBuffer(id: string, buf: ArrayBuffer): Promise<void> {
-    this._emptyStateEl?.classList.add('hidden');
+    this._showBrowser();
     this._buffers.set(id, buf);
     this._sizes.set(id, buf.byteLength);
     this._loadedIds.add(id);
@@ -810,6 +917,7 @@ export class ImageSidebar {
     this.gridEl.appendChild(item);
     this._ids.push(id);
     this._paintThumbnail(item.querySelector('canvas'), proxy);
+    this._scheduleSort();
 
     this.onProxyReady(id);
   }
@@ -854,6 +962,7 @@ export class ImageSidebar {
     }
     this._loadedIds.clear();
     this._lastClickedIdx = null;
+    this._sortSeq++; // a sort in flight still lists the removed tiles
   }
 
   /**

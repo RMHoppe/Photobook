@@ -318,6 +318,17 @@ button.active { background: var(--accent); border-color: var(--accent); }
 .image-thumb.selected { border-color: var(--accent); }
 
 /* ---- Folder navigation breadcrumb ---- */
+#image-sort-bar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px; color: var(--text-muted);
+  flex-shrink: 0;
+}
+#image-sort-bar[hidden] { display: none; }
+#image-sort-bar select { flex: 1; }
+#image-sort-bar button { padding: 2px 6px; line-height: 1; }
+
 #folder-breadcrumb {
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);

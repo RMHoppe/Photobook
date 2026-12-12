@@ -4,6 +4,7 @@
 
 - [Opening a folder](#opening-a-folder)
 - [Browsing subfolders](#browsing-subfolders)
+- [Sorting images](#sorting-images)
 - [Selecting images](#selecting-images)
 - [Placing images](#placing-images)
 - [Replacing an image](#replacing-an-image)
@@ -21,6 +22,9 @@ Click **Open Folder** in the left sidebar and select a folder from your drive. A
 
 Folders inside your selected directory appear as tiles at the top of the image browser. Click a folder tile to navigate into it. A breadcrumb trail at the top of the sidebar shows your current path; click any segment to jump back to that level.
 
+## Sorting images
+
+The **Sort by** menu above the thumbnails orders the images by **Name**, **Date taken** or **File size**. The arrow button next to it reverses the order. Names sort the way you read them, so IMG_2 comes before IMG_10. Date taken is the capture time stored in the photo; photos without one use the file's modification time. Photos whose date or size cannot be read go last. Folder tiles always stay at the top in name order. The editor remembers your choice for the next visit.
 ## Selecting images
 
 Images in the sidebar can be selected independently of placing them on the canvas. This selection is used to show metadata in the right sidebar.

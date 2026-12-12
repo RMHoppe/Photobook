@@ -9,6 +9,7 @@
 // File System Access API…). Custom page layouts live in localStorage too.
 
 import type { PageLayout } from './types.js';
+import type { ImageSortKey } from './sidebar-left.js';
 
 const DB_NAME = 'photobook-persist';
 const KV_STORE = 'kv';
@@ -185,6 +186,8 @@ export interface ViewPrefs {
   layoutFilter?: number;
   /** Layout browser style filter ('all', a `LayoutStyle`, or 'custom'). */
   layoutStyleFilter?: string;
+  /** Image browser order (sidebar-left.ts). */
+  imageSort?: { key: ImageSortKey; desc: boolean };
 }
 
 export interface AutoLayoutPrefs {

@@ -242,6 +242,11 @@ sidebar.onBitmapEvicted = (id, bitmap) => {
 // one-click re-opening in the sidebar empty state and the missing-images banner.
 // ---------------------------------------------------------------------------
 
+{
+  const sort = readPrefs().imageSort;
+  if (sort) sidebar.setSort(sort.key, sort.desc);
+}
+sidebar.onSortChange = (key, desc) => writePrefs({ imageSort: { key, desc } });
 sidebar.onFolderOpened = (handle) => {
   void rememberFolder(handle).then(refreshReopenFolderButtons);
 };

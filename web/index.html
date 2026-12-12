@@ -103,6 +103,15 @@
         </div>
         <div id="layout-browser" hidden></div>
         <div id="folder-breadcrumb" hidden></div>
+        <div id="image-sort-bar" hidden>
+          <label for="image-sort-key">Sort by</label>
+          <select id="image-sort-key">
+            <option value="name">Name</option>
+            <option value="date">Date taken</option>
+            <option value="size">File size</option>
+          </select>
+          <button id="image-sort-dir" type="button" title="Ascending — click to reverse" aria-label="Sort direction"><i class="ti ti-sort-ascending" aria-hidden="true"></i></button>
+        </div>
         <div id="sidebar-empty-state">
           <i class="ti ti-folder-open"></i>
           <p>Click <strong>Open Folder</strong> to browse photos</p>
