@@ -12,7 +12,7 @@ import { drawRulers } from './canvas-draw-rulers.js';
 import type { PhotobookEditor } from './pkg/photobook_core.js';
 import { isSinglePageKind } from './types.js';
 import type {
-  SpreadInfo, SpreadRect, RenderFrame,
+  SpreadInfo, SpreadRect, RenderFrame, RRect,
   DpiBadge, Overlays, ObjectFit, TextElement, TwinHandle, LayoutDropTarget,
   Divider, SpreadDelta, XJunction, ImageDropPreview,
 } from './types.js';
@@ -791,17 +791,20 @@ export class CanvasRenderer {
       ctx.translate(-fcx, -fcy);
     }
 
-    const rtl = Math.max(0, frame.border_radius ?? 0);
-    const rtr = Math.max(0, frame.border_radius_tr ?? 0);
-    const rbr = Math.max(0, frame.border_radius_br ?? 0);
-    const rbl = Math.max(0, frame.border_radius_bl ?? 0);
-    const radii: [number, number, number, number] = [rtl, rtr, rbr, rbl];
-    const anyRad = rtl > 0 || rtr > 0 || rbr > 0 || rbl > 0;
+    // The shapes are resolved relative to the spread like `frame.rect`.
+    const ox = rx - frame.rect.x, oy = ry - frame.rect.y;
 
-    // Image (clipped to frame bounds, with rounded corners if radius > 0).
+    // Frame opacity covers shadow, image and border; the editor aids below
+    // (empty-frame outline, DPI badge) stay fully visible.
+    const opacity = Math.min(1, Math.max(0, frame.opacity ?? 1));
+    ctx.globalAlpha = opacity;
+    if ((frame.shadow_opacity ?? 0) > 0 && opacity > 0) {
+      this._drawFrameShadow(ctx, frame, ox, oy);
+    }
+
     ctx.save();
     ctx.beginPath();
-    if (anyRad) ctx.roundRect(rx, ry, rw, rh, radii); else ctx.rect(rx, ry, rw, rh);
+    addRRect(ctx, frame.clip, ox, oy);
     ctx.clip();
 
     if (frame.image_id && this.imageCache.has(frame.image_id)) {
@@ -813,52 +816,22 @@ export class CanvasRenderer {
 
     ctx.restore();
 
-    const bwt = frame.border_width_top, bwr = frame.border_width_right;
-    const bwb = frame.border_width_bottom, bwl = frame.border_width_left;
-    const hasBorder = bwt > 0 || bwr > 0 || bwb > 0 || bwl > 0;
-    if (hasBorder) {
-      ctx.save();
-      ctx.strokeStyle = frame.border_color;
-      ctx.setLineDash([]);
-      const allEqual = bwt === bwr && bwr === bwb && bwb === bwl;
-      if (allEqual) {
-        const lw = bwt;
-        const hw = lw / 2;
-        ctx.lineWidth = lw;
-        ctx.beginPath();
-        if (frame.border_position === 'inner') {
-          const br = radii.map(r => Math.max(0, r - hw)) as [number, number, number, number];
-          if (anyRad) ctx.roundRect(rx + hw, ry + hw, rw - lw, rh - lw, br);
-          else ctx.rect(rx + hw, ry + hw, rw - lw, rh - lw);
-        } else if (frame.border_position === 'outer') {
-          const br = radii.map(r => r > 0 ? r + hw : 0) as [number, number, number, number];
-          if (anyRad) ctx.roundRect(rx - hw, ry - hw, rw + lw, rh + lw, br);
-          else ctx.rect(rx - hw, ry - hw, rw + lw, rh + lw);
-        } else {
-          if (anyRad) ctx.roundRect(rx, ry, rw, rh, radii); else ctx.rect(rx, ry, rw, rh);
-        }
-        ctx.stroke();
-      } else {
-        // Unequal sides: fill the ring between the border's outer and inner
-        // rectangles, so the corners are covered too (as pdf.rs does).
-        const out = frame.border_position === 'outer' ? 1 : frame.border_position === 'inner' ? 0 : 0.5;
-        const inn = 1 - out;
-        ctx.fillStyle = frame.border_color;
-        ctx.beginPath();
-        ctx.rect(rx - bwl * out, ry - bwt * out, rw + (bwl + bwr) * out, rh + (bwt + bwb) * out);
-        const iw = rw - (bwl + bwr) * inn, ih = rh - (bwt + bwb) * inn;
-        if (iw > 0 && ih > 0) ctx.rect(rx + bwl * inn, ry + bwt * inn, iw, ih);
-        ctx.fill('evenodd');
-      }
-      ctx.restore();
+    const ring = frame.border;
+    if (ring) {
+      ctx.fillStyle = frame.border_color;
+      ctx.beginPath();
+      addRRect(ctx, ring.outer, ox, oy);
+      addRRect(ctx, ring.inner, ox, oy);
+      ctx.fill('evenodd');
     }
 
-    if (!hasBorder && !frame.image_id) {
+    ctx.globalAlpha = 1;
+    if (!ring && !frame.image_id) {
       ctx.strokeStyle = FRAME_EMPTY_COLOR;
       ctx.lineWidth = 1;
       ctx.setLineDash([]);
       ctx.beginPath();
-      if (anyRad) ctx.roundRect(rx, ry, rw, rh, radii); else ctx.rect(rx, ry, rw, rh);
+      addRRect(ctx, frame.clip, ox, oy);
       ctx.stroke();
     }
 
@@ -869,6 +842,33 @@ export class CanvasRenderer {
     }
 
     ctx.restore(); // restore node transform
+  }
+
+  /** Drop shadow of the frame's outline (resolved by Rust: image plus any
+   *  border outside it), drawn under the frame in its rotated space. Only
+   *  the shadow is wanted, so the outline itself is filled far off-canvas and
+   *  the shadow offset brings the shadow back; the offset is in device pixels
+   *  and not rotated, so the light direction stays fixed to the page. */
+  private _drawFrameShadow(
+    ctx: CanvasRenderingContext2D,
+    frame: RenderFrame,
+    ox: number, oy: number,
+  ): void {
+    const m = ctx.getTransform();
+    const devicePx = Math.hypot(m.a, m.b); // CSS px → device px (dpr)
+    const away = (ctx.canvas.width + ctx.canvas.height) * 2 + 1000;
+    ctx.save();
+    ctx.setTransform(new DOMMatrix().translateSelf(-away, 0).multiplySelf(m));
+    ctx.shadowOffsetX = away + frame.shadow_dx * devicePx;
+    ctx.shadowOffsetY = frame.shadow_dy * devicePx;
+    // Canvas blur: σ = shadowBlur / 2, the same convention as the stored blur.
+    ctx.shadowBlur = Math.max(0, frame.shadow_blur) * devicePx;
+    ctx.shadowColor = hexToRgba(frame.shadow_color, frame.shadow_opacity);
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    addRRect(ctx, frame.outline, ox, oy);
+    ctx.fill();
+    ctx.restore();
   }
 
   private _drawEmptyFramePlaceholder(
@@ -1404,4 +1404,17 @@ export class CanvasRenderer {
     };
   }
 
+}
+
+/** Add the rounded rect `r`, shifted by (ox, oy), to the current path. Its
+ *  radii already fit, so `roundRect` draws them as given. */
+function addRRect(ctx: CanvasRenderingContext2D, r: RRect, ox: number, oy: number): void {
+  ctx.roundRect(r.x + ox, r.y + oy, r.w, r.h, r.radii);
+}
+
+/** "#RRGGBB" + alpha → a CSS rgba() colour. */
+function hexToRgba(hex: string, alpha: number): string {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex ?? '');
+  const [r, g, b] = m ? [m[1], m[2], m[3]].map(c => parseInt(c, 16)) : [0, 0, 0];
+  return `rgba(${r}, ${g}, ${b}, ${Math.min(1, Math.max(0, alpha))})`;
 }

@@ -3,9 +3,10 @@
 // by the preset contact sheet (tools/layout-sheet.mjs).
 //
 // Styled by classes: `.lt-page`, `.lt-cell` (photo), `.lt-print` (a border
-// wide enough to read as a print), `.lt-keyline` (a hairline border).
+// wide enough to read as a print), `.lt-keyline` (a hairline border),
+// `.lt-shadow` (a drop shadow, a plain offset outline at this size).
 
-import type { LayoutPreviewFrame } from './types.js';
+import type { LayoutPreviewFrame, RRect } from './types.js';
 
 /** Border widths below this (mm) are drawn as a keyline. */
 const KEYLINE_MAX_MM = 1;
@@ -15,24 +16,46 @@ export function framesSvg(frames: LayoutPreviewFrame[], pageW: number, pageH: nu
   const k = 100 / pageH; // mm → viewBox units (page is 100 tall)
   const w = pageW * k, h = 100;
   const f = (v: number) => (v * k).toFixed(2);
+  // A rounded rect as a path with one arc per corner (`rect rx` can only
+  // round all four alike); radii are resolved and fitted by Rust.
+  const path = (r: RRect) => {
+    const [tl, tr, br, bl] = r.radii;
+    const [x0, y0, x1, y1] = [r.x, r.y, r.x + r.w, r.y + r.h];
+    const arc = (rad: number, x: number, y: number) => `A${f(rad)} ${f(rad)} 0 0 1 ${f(x)} ${f(y)}`;
+    return `M${f(x0 + tl)} ${f(y0)}H${f(x1 - tr)}${arc(tr, x1, y0 + tr)}V${f(y1 - br)}${arc(br, x1 - br, y1)}` +
+      `H${f(x0 + bl)}${arc(bl, x0, y1 - bl)}V${f(y0 + tl)}${arc(tl, x0 + tl, y0)}Z`;
+  };
   const shapes = frames.map(fr => {
-    const b = fr.border;
-    const widest = Math.max(b.width_top, b.width_right, b.width_bottom, b.width_left);
-    // Outer extent of the border (an inner border lies over the photo).
-    const out = (v: number) => b.position === 'outer' ? v : b.position === 'centered' ? v / 2 : 0;
-    const [ot, or, ob, ol] = [b.width_top, b.width_right, b.width_bottom, b.width_left].map(out);
+    const clip = fr.clip;
     let s = '';
-    if (widest >= KEYLINE_MAX_MM) {
-      s += `<rect class="lt-print" x="${f(fr.x - ol)}" y="${f(fr.y - ot)}" width="${f(fr.w + ol + or)}" height="${f(fr.h + ot + ob)}" fill="${b.color}"/>`;
+    if (clip.radii.some(r => r > 0)) {
+      s += `<path class="lt-cell" d="${path(clip)}"/>`;
+    } else {
+      // Plain cells get a slight rounding so tiny thumbnails read softly.
+      s += `<rect class="lt-cell" x="${f(clip.x)}" y="${f(clip.y)}" width="${f(Math.max(clip.w, 0.5 / k))}" height="${f(Math.max(clip.h, 0.5 / k))}" rx="1"/>`;
     }
-    const rx = Math.max(b.radius_tl, b.radius_tr, b.radius_br, b.radius_bl);
-    s += `<rect class="lt-cell" x="${f(fr.x)}" y="${f(fr.y)}" width="${f(Math.max(fr.w, 0.5 / k))}" height="${f(Math.max(fr.h, 0.5 / k))}" rx="${widest > 0 ? f(rx) : 1}"/>`;
-    if (widest > 0 && widest < KEYLINE_MAX_MM) {
-      const p = 0.6 / k;
-      s += `<rect class="lt-keyline" x="${f(fr.x - p)}" y="${f(fr.y - p)}" width="${f(fr.w + 2 * p)}" height="${f(fr.h + 2 * p)}"/>`;
+    const ring = fr.border;
+    if (ring && fr.border_width >= KEYLINE_MAX_MM) {
+      s += `<path class="lt-print" d="${path(ring.outer)}${ring.inner.w > 0 && ring.inner.h > 0 ? path(ring.inner) : ''}" fill="${fr.border_color}" fill-rule="evenodd"/>`;
+    } else if (ring) {
+      // Too thin to see at this size: a hairline along its outer edge.
+      s += `<path class="lt-keyline" d="${path(ring.outer)}"/>`;
     }
     const cx = f(fr.x + fr.w / 2), cy = f(fr.y + fr.h / 2);
-    return fr.rotation_deg ? `<g transform="rotate(${(-fr.rotation_deg).toFixed(2)} ${cx} ${cy})">${s}</g>` : s;
+    const rotate = (inner: string) => fr.rotation_deg
+      ? `<g transform="rotate(${(-fr.rotation_deg).toFixed(2)} ${cx} ${cy})">${inner}</g>` : inner;
+    let shadow = '';
+    const sh = fr.shadow;
+    if (sh && sh.opacity > 0) {
+      // Geometry resolved by Rust; the offset is in page axes (the light
+      // does not turn with the frame).
+      const [dx, dy] = fr.shadow_offset;
+      const outline = `<path class="lt-shadow" d="${path(fr.outline)}" fill="${sh.color}" fill-opacity="${sh.opacity.toFixed(2)}"/>`;
+      shadow = `<g transform="translate(${f(dx)} ${f(dy)})">${rotate(outline)}</g>`;
+    }
+    const opacity = fr.opacity ?? 1;
+    const frame = rotate(s);
+    return shadow + (opacity < 1 ? `<g opacity="${opacity.toFixed(2)}">${frame}</g>` : frame);
   }).join('');
   const widthPx = Math.round(heightPx * pageW / pageH);
   return `<svg viewBox="0 0 ${w.toFixed(2)} ${h}" width="${widthPx}" height="${heightPx}" aria-hidden="true">` +

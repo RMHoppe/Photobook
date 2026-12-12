@@ -219,6 +219,64 @@ pub(crate) mod test_impls {
         assert!((rot - 45.0).abs() < 1e-3, "rotation should be 45°, got {rot}");
     }
 
+    pub fn shadow_and_opacity_stored_in_box_model() {
+        let mut ed = ed();
+        let f = first_face(&ed);
+        ed.select_face(f);
+
+        // Defaults: no shadow (opacity 0), fully opaque frame.
+        let bm: serde_json::Value = serde_json::from_str(&ed.get_face_box_model()).unwrap();
+        assert_eq!(bm["shadow"]["opacity"].as_f64(), Some(0.0));
+        assert_eq!(bm["shadow"]["angle"].as_f64(), Some(135.0));
+        assert_eq!(bm["opacity"].as_f64(), Some(1.0));
+
+        // Writes clamp; absent fields stay unchanged.
+        ed.set_face_box_model(r##"{"border":{},"shadow":{"distance":2,"blur":-1,"opacity":1.5,"color":"#112233","angle":-45},"opacity":0.5}"##);
+        ed.set_face_box_model(r##"{"border":{},"shadow":{"blur":3}}"##);
+        let s = &ed.doc.current_spread().layout.faces[&f].box_model;
+        assert_eq!((s.shadow.distance, s.shadow.blur, s.shadow.opacity, s.shadow.angle), (2.0, 3.0, 1.0, 315.0));
+        assert_eq!(s.shadow.color, "#112233");
+        assert_eq!(s.opacity, 0.5);
+    }
+
+    pub fn box_model_merge_marks_mixed_shadow() {
+        let mut ed = ed();
+        let f = first_face(&ed);
+        ed.split_face_at(f, "v", 0.5);
+        let ids: Vec<u32> = ed.doc.current_spread().layout.faces.keys().copied().collect();
+        ed.select_all();
+        ed.set_face_box_model(r##"{"border":{},"shadow":{"distance":1,"blur":2,"opacity":0.35}}"##);
+        {
+            let layout = &mut ed.doc.current_spread_mut().layout;
+            let face = layout.faces.get_mut(&ids[0]).unwrap();
+            face.box_model.shadow.blur = 4.0;
+            face.box_model.opacity = 0.8;
+        }
+        let bm: serde_json::Value = serde_json::from_str(&ed.get_face_box_model()).unwrap();
+        assert!(bm["shadow"]["blur"].is_null(), "blur differs → mixed: {bm}");
+        assert!(bm["opacity"].is_null(), "opacity differs → mixed: {bm}");
+        assert_eq!(bm["shadow"]["distance"].as_f64(), Some(1.0));
+        assert!((bm["shadow"]["opacity"].as_f64().unwrap() - 0.35).abs() < 1e-6);
+        assert_eq!(bm["shadow"]["color"].as_str(), Some("#000000"));
+
+        // Writing back the merged DTO leaves the mixed fields alone.
+        ed.set_face_box_model(&bm.to_string());
+        let layout = &ed.doc.current_spread().layout;
+        assert_eq!(layout.faces[&ids[0]].box_model.shadow.blur, 4.0);
+        assert_eq!(layout.faces[&ids[1]].box_model.shadow.blur, 2.0);
+        assert_eq!(layout.faces[&ids[0]].box_model.opacity, 0.8);
+
+        // Copy/paste carries the shadow with the box model.
+        let clipboard = copied_layout(&ed);
+        ed.doc.current_spread_mut().layout = crate::grid_layout::GridLayout::new();
+        let target = first_face(&ed);
+        ed.select_face(target);
+        assert!(ed.paste_layout(&clipboard));
+        let layout = &ed.doc.current_spread().layout;
+        assert!(layout.faces.values().all(|f| f.box_model.shadow.distance == 1.0 && f.box_model.shadow.opacity > 0.3));
+        assert!(layout.faces.values().any(|f| f.box_model.opacity == 0.8));
+    }
+
     // -----------------------------------------------------------------------
     // Z-order
     // -----------------------------------------------------------------------
@@ -703,6 +761,8 @@ mod tests {
     #[test] fn divider_gap_reflected_in_half_gap() { t::divider_gap_reflected_in_half_gap(); }
     #[test] fn set_border_width_stored_in_box_model() { t::set_border_width_stored_in_box_model(); }
     #[test] fn set_rotation_stored_in_box_model() { t::set_rotation_stored_in_box_model(); }
+    #[test] fn shadow_and_opacity_stored_in_box_model() { t::shadow_and_opacity_stored_in_box_model(); }
+    #[test] fn box_model_merge_marks_mixed_shadow() { t::box_model_merge_marks_mixed_shadow(); }
     #[test] fn z_index_of_single_frame_is_zero() { t::z_index_of_single_frame_is_zero(); }
     #[test] fn move_up_increases_z_index() { t::move_up_increases_z_index(); }
     #[test] fn select_all_selects_every_face() { t::select_all_selects_every_face(); }

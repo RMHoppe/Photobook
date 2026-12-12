@@ -584,8 +584,8 @@ export function init_panic_hook(): void;
  * A layout realised on a standalone page, for library thumbnails and for
  * authoring presets: `{cells, ops?, gap_mm, margin_mm, seed?, page_w_mm,
  * page_h_mm}` → `{ok:true, frames}` with each frame's inner rect in page mm
- * (from the trim's top-left), rotation, z and border, back to front; or
- * `{ok:false, error}`. Runs exactly the code a drop runs.
+ * (from the trim's top-left), rotation, z, border, shadow and opacity,
+ * back to front; or `{ok:false, error}`. Runs exactly the code a drop runs.
  */
 export function page_layout_preview(request_json: string): string;
 

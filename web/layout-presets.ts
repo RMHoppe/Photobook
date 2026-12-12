@@ -91,6 +91,21 @@ export function border(width: LayoutLen | [LayoutLen, LayoutLen, LayoutLen, Layo
   return [...widths, { op: 'border-style', color, position, cells }];
 }
 
+/** A drop shadow: distance and blur in mm (or %), opacity 0..1 (0 = none);
+ *  `angle` is where the light comes from (degrees counter-clockwise from
+ *  3 o'clock, default 135 = top left) and `color` defaults to black. */
+export function shadow(o: { distance: LayoutLen; blur: LayoutLen; opacity: number; angle?: number; color?: string },
+  cells?: Cells): LayoutOp[] {
+  const style: LayoutOp[] = o.angle !== undefined || o.color !== undefined
+    ? [{ op: 'shadow-style', color: o.color, angle: o.angle, cells }] : [];
+  return [
+    set('shadow-distance', o.distance, cells),
+    set('shadow-blur', o.blur, cells),
+    set('shadow-opacity', o.opacity, cells),
+    ...style,
+  ];
+}
+
 /** A built-in layout as authored: steps instead of cells (layout-library.ts
  *  turns them into cells with `tilingFromSteps`). */
 export type PresetLayout = Omit<PageLayout, 'cells'> & { steps: TilingStep[] };
@@ -129,8 +144,12 @@ function scattered(o: { space: number; wander: number; border: number; bottom?: 
     ...(bottom > o.border ? [add('margin-bottom', pct(bottom - o.border))] : []),
     ...sides.map(s => randomize(`margin-${s}`, pct(-o.wander), pct(o.wander), { offset: true })),
     ...border([pct(o.border), pct(o.border), pct(bottom), pct(o.border)], PRINT_WHITE, 'outer'),
+    ...PRINT_SHADOW,
   ];
 }
+
+/** The prints' drop shadow: soft and close, lit from the top left. */
+const PRINT_SHADOW = shadow({ distance: 1, blur: 2, opacity: 0.35 });
 
 /** Instant prints: narrow sides, a deep bottom border. */
 const instant = (tilt = 7): LayoutOp[] => scattered({ space: 1, wander: 3, border: 2.5, bottom: 9, gap: 6, tilt });

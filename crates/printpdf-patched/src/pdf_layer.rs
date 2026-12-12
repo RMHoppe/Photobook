@@ -239,6 +239,28 @@ impl PdfLayerReference {
             ));
     }
 
+    /// Photobook patch: set the constant fill (`ca`) and stroke (`CA`) alpha.
+    /// Adds an ExtGState to the page resources; wrap in save/restore.
+    pub fn set_fill_and_stroke_alpha(&self, fill_alpha: f32, stroke_alpha: f32) {
+        let state = ExtendedGraphicsStateBuilder::new()
+            .with_current_fill_alpha(fill_alpha)
+            .with_current_stroke_alpha(stroke_alpha)
+            .build();
+
+        let doc = self.document.upgrade().unwrap();
+        let mut doc = doc.borrow_mut();
+        let page_mut = &mut doc.pages[self.page.0];
+
+        let new_ref = page_mut.add_graphics_state(state);
+
+        page_mut.layers[self.layer.0]
+            .operations
+            .push(Operation::new(
+                "gs",
+                vec![lopdf::Object::Name(new_ref.gs_name.as_bytes().to_vec())],
+            ));
+    }
+
     /// Set the current line thickness, in points
     ///
     /// __NOTE__: 0.0 is a special value, it does not make the line disappear, but rather

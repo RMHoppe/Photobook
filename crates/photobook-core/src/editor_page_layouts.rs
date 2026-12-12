@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::auto_layout::{self, PageGeom, PageTemplate, PlanRect};
 use crate::grid_layout::{FaceId, GridLayout, ImageContent, NewFrame, Orientation, EPS};
 use crate::grid_resolver::GridResolver;
-use crate::layout::{Border, BoxModel, Rect, SplitAxis};
+use crate::layout::{Border, BoxModel, RRect, Rect, Ring, Shadow, SplitAxis};
 use crate::layout_ops::{self, LayoutOp, Len, OpContext, Rng};
 use crate::page::{PhotobookDocument, SpreadKind};
 use crate::tiling::{self, TilingStep};
@@ -515,7 +515,8 @@ impl PhotobookEditor {
 fn round2(v: f32) -> f32 { (v * 100.0).round() / 100.0 }
 
 /// The recipe that turns plain tiles of `region` back into `faces` (reading
-/// order): margins beyond the page spacing, rotation, border, stacking.
+/// order): margins beyond the page spacing, rotation, border, shadow,
+/// opacity, stacking.
 fn page_recipe(layout: &GridLayout, region: &PageRegion, faces: &[(FaceId, (f32, f32, f32, f32))]) -> Vec<LayoutOp> {
     const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
     let mut ops = Vec::new();
@@ -549,6 +550,18 @@ fn page_recipe(layout: &GridLayout, region: &PageRegion, faces: &[(FaceId, (f32,
         if b.any_nonzero() && (b.color != d.color || b.position != d.position) {
             ops.push(LayoutOp::BorderStyle { color: Some(b.color.clone()), position: Some(b.position), cells: Some(vec![i]) });
         }
+        let sh = &f.box_model.shadow;
+        if round2(sh.opacity) > 0.0 {
+            for (field, v) in [("shadow-distance", sh.distance), ("shadow-blur", sh.blur), ("shadow-opacity", sh.opacity)] {
+                if round2(v) != 0.0 { ops.push(set(field.into(), Some(round2(v)), None, i)); }
+            }
+            let d = Shadow::default();
+            if sh.color != d.color || round2(sh.angle) != d.angle {
+                ops.push(LayoutOp::ShadowStyle { color: Some(sh.color.clone()), angle: Some(round2(sh.angle)), cells: Some(vec![i]) });
+            }
+        }
+        let opacity = round2(f.box_model.opacity);
+        if opacity != 1.0 { ops.push(set("opacity".into(), Some(opacity), None, i)); }
     }
     let z: Vec<i32> = faces.iter().map(|(id, _)| layout.faces[id].z_index).collect();
     if z.iter().any(|&v| v != z[0]) {
@@ -572,14 +585,24 @@ struct PreviewFrame {
     x: f32, y: f32, w: f32, h: f32,
     rotation_deg: f32,
     z: i32,
-    border: Border,
+    /// The frame's shapes in page mm (`BoxModel::shapes`).
+    clip: RRect,
+    border: Option<Ring>,
+    outline: RRect,
+    border_color: String,
+    /// Widest border side in mm (thumbnails draw thin borders as keylines).
+    border_width: f32,
+    shadow: Shadow,
+    /// Resolved shadow offset in mm (y down).
+    shadow_offset: [f32; 2],
+    opacity: f32,
 }
 
 /// A layout realised on a standalone page, for library thumbnails and for
 /// authoring presets: `{cells, ops?, gap_mm, margin_mm, seed?, page_w_mm,
 /// page_h_mm}` → `{ok:true, frames}` with each frame's inner rect in page mm
-/// (from the trim's top-left), rotation, z and border, back to front; or
-/// `{ok:false, error}`. Runs exactly the code a drop runs.
+/// (from the trim's top-left), rotation, z, border, shadow and opacity,
+/// back to front; or `{ok:false, error}`. Runs exactly the code a drop runs.
 #[wasm_bindgen]
 pub fn page_layout_preview(request_json: &str) -> String {
     let Ok(mut req) = serde_json::from_str::<PreviewRequest>(request_json) else { return fail("The layout is invalid.") };
@@ -593,10 +616,16 @@ pub fn page_layout_preview(request_json: &str) -> String {
     let rects = crate::grid_resolver::resolve_frames_mm(&layout, req.page_w_mm, req.page_h_mm, 0.0);
     let mut frames: Vec<PreviewFrame> = ids.iter().filter_map(|id| {
         let (_, r): &(FaceId, Rect) = rects.iter().find(|(fid, _)| fid == id)?;
-        let f = &layout.faces[id];
+        let bm = &layout.faces[id].box_model;
+        let shapes = bm.shapes(*r, 1.0);
+        let (wt, wr, wb, wl) = bm.border.side_widths();
         Some(PreviewFrame {
             x: r.x, y: r.y, w: r.w.max(0.0), h: r.h.max(0.0),
-            rotation_deg: f.box_model.face_rotation_deg, z: f.z_index, border: f.box_model.border.clone(),
+            rotation_deg: bm.face_rotation_deg, z: layout.faces[id].z_index,
+            clip: shapes.clip, border: shapes.border, outline: shapes.outline,
+            border_color: bm.border.color.clone(), border_width: wt.max(wr).max(wb).max(wl),
+            shadow: bm.shadow.clone(), opacity: bm.opacity,
+            shadow_offset: { let (dx, dy) = bm.shadow.offset_mm(); [dx, dy] },
         })
     }).collect();
     frames.sort_by_key(|f| f.z);
@@ -776,6 +805,41 @@ pub(crate) mod test_impls {
         assert!(layout.faces.values().any(|f| f.box_model.face_rotation_deg == -4.0 && f.box_model.border.color == "#ffffff"));
     }
 
+    /// A shadow and frame opacity set by a recipe read back as the same
+    /// ops (deltas from plain frames) and re-apply to the same frames.
+    pub fn page_layout_recipe_round_trips_shadow() {
+        let mut ed = editor_with_photos();
+        let recipe = serde_json::json!({ "gap_mm": 4.0, "margin_mm": 10.0,
+            "cells": [{ "x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0 }, { "x": 0.5, "y": 0.0, "w": 0.5, "h": 1.0 }],
+            "ops": [
+                { "op": "set", "field": "shadow-distance", "value": 1.5, "cells": [0] },
+                { "op": "set", "field": "shadow-blur", "value": 2, "cells": [0] },
+                { "op": "set", "field": "shadow-opacity", "value": 0.35, "cells": [0] },
+                { "op": "shadow-style", "color": "#203040", "angle": 120, "cells": [0] },
+                { "op": "set", "field": "opacity", "value": 0.7, "cells": [1] },
+            ] }).to_string();
+        let res: serde_json::Value = serde_json::from_str(&ed.apply_page_layout("right", &recipe)).unwrap();
+        assert_eq!(res["ok"], true, "{res}");
+        let v: serde_json::Value = serde_json::from_str(&ed.get_page_layout("right")).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        let ops = v["ops"].as_array().unwrap();
+        let has = |field: &str, value: f64| ops.iter().any(|o| o["field"] == field && (o["value"].as_f64().unwrap_or(-1.0) - value).abs() < 1e-6);
+        assert!(has("shadow-distance", 1.5) && has("shadow-blur", 2.0) && has("shadow-opacity", 0.35) && has("opacity", 0.7), "{v}");
+        assert!(ops.iter().any(|o| o["op"] == "shadow-style" && o["color"] == "#203040" && o["angle"] == 120.0), "{v}");
+
+        // Re-applied over plain frames, the saved recipe restores both.
+        ed.apply_page_layout("right", &req(&[(0.0, 0.0, 1.0, 1.0)], 4.0, 10.0));
+        let again = serde_json::json!({ "cells": v["cells"], "ops": v["ops"], "gap_mm": 4.0, "margin_mm": 10.0 }).to_string();
+        let res: serde_json::Value = serde_json::from_str(&ed.apply_page_layout("right", &again)).unwrap();
+        assert_eq!(res["ok"], true, "{res}");
+        let layout = &ed.doc.current_spread().layout;
+        let shadowed: Vec<_> = layout.faces.values().filter(|f| f.box_model.shadow.is_visible()).collect();
+        assert_eq!(shadowed.len(), 1);
+        let s = &shadowed[0].box_model.shadow;
+        assert_eq!((s.distance, s.blur, s.opacity, s.angle, s.color.as_str()), (1.5, 2.0, 0.35, 120.0, "#203040"));
+        assert_eq!(layout.faces.values().filter(|f| f.box_model.opacity == 0.7).count(), 1);
+    }
+
     /// A tiling given as steps (quadrant cut + pinwheel drag) builds the
     /// pinwheel, registers its centre like a drawn one (delete dissolves it),
     /// and reads back as the same steps.
@@ -909,4 +973,5 @@ mod tests {
     #[test] fn page_layout_preview_realises_recipe() { t::page_layout_preview_realises_recipe(); }
     #[test] fn page_layout_rejected_on_wraparound_cover() { t::page_layout_rejected_on_wraparound_cover(); }
     #[test] fn page_layout_steps_build_pinwheel() { t::page_layout_steps_build_pinwheel(); }
+    #[test] fn page_layout_recipe_round_trips_shadow() { t::page_layout_recipe_round_trips_shadow(); }
 }

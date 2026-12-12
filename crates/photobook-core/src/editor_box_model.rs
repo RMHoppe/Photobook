@@ -65,11 +65,24 @@ struct BorderJson {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
+struct ShadowJson {
+    #[serde(default)] pub distance: Option<f32>,
+    #[serde(default)] pub angle: Option<f32>,
+    #[serde(default)] pub blur: Option<f32>,
+    #[serde(default)] pub color: Option<String>,
+    #[serde(default)] pub opacity: Option<f32>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct BoxModelJson {
     #[serde(default)]
     pub border: BorderJson,
     #[serde(default)]
     pub face_rotation_deg: Option<f32>,
+    #[serde(default)]
+    pub shadow: ShadowJson,
+    #[serde(default)]
+    pub opacity: Option<f32>,
 }
 
 impl BoxModelJson {
@@ -89,6 +102,14 @@ impl BoxModelJson {
                 radius_bl:    Some(b.radius_bl),
             },
             face_rotation_deg: Some(bm.face_rotation_deg),
+            shadow: ShadowJson {
+                distance: Some(bm.shadow.distance),
+                angle:    Some(bm.shadow.angle),
+                blur:     Some(bm.shadow.blur),
+                color:    Some(bm.shadow.color.clone()),
+                opacity:  Some(bm.shadow.opacity),
+            },
+            opacity: Some(bm.opacity),
         }
     }
 }
@@ -807,6 +828,13 @@ impl PhotobookEditor {
         if let Some(ref c) = bm.border.color { r.border.color = c.clone(); }
         if let Some(p) = bm.border.position { r.border.position = p; }
         if let Some(deg) = bm.face_rotation_deg { r.face_rotation_deg = deg; }
+        let sh = &bm.shadow;
+        if let Some(v) = sh.distance { r.shadow.distance = v.max(0.0); }
+        if let Some(v) = sh.angle    { r.shadow.angle = v.rem_euclid(360.0); }
+        if let Some(v) = sh.blur     { r.shadow.blur = v.max(0.0); }
+        if let Some(ref c) = sh.color { r.shadow.color = c.clone(); }
+        if let Some(v) = sh.opacity  { r.shadow.opacity = v.clamp(0.0, 1.0); }
+        if let Some(v) = bm.opacity  { r.opacity = v.clamp(0.0, 1.0); }
     }
 
     /// Merge per-face DTOs into the selection aggregate: each field stays
@@ -840,6 +868,14 @@ impl PhotobookEditor {
                 radius_bl:    agree(bms, |b| b.border.radius_bl),
             },
             face_rotation_deg: agree(bms, |b| b.face_rotation_deg),
+            shadow: ShadowJson {
+                distance: agree(bms, |b| b.shadow.distance),
+                angle:    agree(bms, |b| b.shadow.angle),
+                blur:     agree(bms, |b| b.shadow.blur),
+                color:    agree(bms, |b| b.shadow.color.clone()),
+                opacity:  agree(bms, |b| b.shadow.opacity),
+            },
+            opacity: agree(bms, |b| b.opacity),
         };
         serde_json::to_string(&merged).unwrap_or_default()
     }

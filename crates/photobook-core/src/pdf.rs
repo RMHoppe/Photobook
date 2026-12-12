@@ -5,7 +5,7 @@ use printpdf::{
     ColorBits, ColorSpace, CurTransMat, Pt, XObjectRef,
     path,
 };
-use crate::layout::{Border, BorderPosition, Rect};
+use crate::layout::{BoxModel, RRect, Rect, Ring};
 use crate::page::{PhotobookDocument, SpreadKind, TextElement};
 use crate::grid_resolver::resolve_frames_mm;
 use crate::utils::image_cover_factors;
@@ -433,16 +433,17 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
     // never evicts an image before it has been rendered.
     type CropKey = (String, u32, u32, u32, u32);
     let mut xobj_cache: HashMap<CropKey, XObjectRef> = HashMap::new();
-    let mut prepared: HashMap<u32, (Rect, f32, f32, Prepared)> = HashMap::new();
     let mut times = SpreadTimes::default();
+
+    // Pass 1: prepare per-frame placement data and deduplicate crops.
+    // Images are decoded on demand immediately before use so the LRU budget
+    // never evicts an image before it has been rendered.
+    let mut prepared: HashMap<u32, Prepared> = HashMap::new();
 
     for (face_id, spread_rect) in &rooms_mm {
         let Some(_clipped) = intersect_rect(spread_rect, &region) else { continue };
         let Some(face) = spread.layout.faces.get(face_id) else { continue };
 
-        let node_rotation    = face.box_model.face_rotation_deg;
-        let (crtl, crtr, crbr, crbl) = face.box_model.border.corner_radii();
-        let border_radius_mm = crtl.max(crtr).max(crbr).max(crbl).max(0.0);
         let frame_page       = frame_page_rect(spread_rect, origin_x);
 
         if let Some(ref img_id) = face.image.image_id {
@@ -468,36 +469,50 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
                     let xobj_ref = xobj_cache.entry(key).or_insert_with(|| {
                         layer.add_image(prep.xobj.clone())
                     }).clone();
-                    prepared.insert(*face_id, (frame_page, node_rotation, border_radius_mm,
-                                   Prepared { xobj_ref: Some(xobj_ref), ..prep }));
+                    prepared.insert(*face_id, Prepared { xobj_ref: Some(xobj_ref), ..prep });
                     times.image_count += 1;
                 }
             }
         }
     }
 
-    // Pass 2: paint frames in z-order — image then border per frame — so that a
-    // frame's border is never drawn on top of a higher-z-index frame's image.
+    // Pass 2: paint frames in z-order — shadow, image, then border per frame —
+    // so that a frame's border is never drawn on top of a higher-z-index
+    // frame's image, and its shadow falls on the frames below it.
+    let mut shadow_cache: HashMap<ShadowKey, XObjectRef> = HashMap::new();
     for (face_id, spread_rect) in &rooms_mm {
         let Some(_clipped) = intersect_rect(spread_rect, &region) else { continue };
         let Some(face) = spread.layout.faces.get(face_id) else { continue };
         let frame_page = frame_page_rect(spread_rect, origin_x);
+        let bm = &face.box_model;
+        let opacity = bm.opacity.clamp(0.0, 1.0);
+        if opacity <= 0.0 { continue; }
 
-        if let Some((_, node_rotation, border_radius_mm, prep)) = prepared.get(face_id) {
-            if let Some(ref xobj_ref) = prep.xobj_ref {
-                paint_image(&layer, xobj_ref.clone(), prep, &frame_page,
-                            *node_rotation, *border_radius_mm, bleed, ph);
-            }
+        let image = prepared.get(face_id)
+            .and_then(|prep| prep.xobj_ref.clone().map(|x| (x, prep)));
+        let shapes = bm.shapes(frame_page, 1.0);
+        // An empty frame prints no photo; a shadow under it would show
+        // through as a grey block (even inside a border), so it casts none.
+        if bm.shadow.is_visible() && image.is_some() {
+            draw_shadow(&layer, &shapes.outline, &frame_page, bm, opacity, bleed, ph, &mut shadow_cache);
         }
 
-        let border = &face.box_model.border;
-        if border.any_nonzero() {
-            let node_rotation = face.box_model.face_rotation_deg;
+        // Frame opacity: constant alpha on the image and the border. They are
+        // composited separately (no transparency group), as on the canvas.
+        if opacity < 1.0 {
             layer.save_graphics_state();
-            apply_node_ctm(&layer, node_rotation, &frame_page, bleed, ph);
-            draw_border_rect(&layer, &frame_page, bleed, ph, border);
+            layer.set_fill_and_stroke_alpha(opacity, opacity);
+        }
+        if let Some((xobj_ref, prep)) = image {
+            paint_image(&layer, xobj_ref, prep, &shapes.clip, bm.face_rotation_deg, bleed, ph);
+        }
+        if let Some(ring) = &shapes.border {
+            layer.save_graphics_state();
+            apply_node_ctm(&layer, bm.face_rotation_deg, &frame_page, bleed, ph);
+            draw_border(&layer, ring, &bm.border.color, bleed, ph);
             layer.restore_graphics_state();
         }
+        if opacity < 1.0 { layer.restore_graphics_state(); }
     }
 
     // Pass 3: text elements (skip any that fall on the non-printable page).
@@ -938,14 +953,14 @@ fn apply_node_ctm(
     layer.add_operation(Operation::new("cm", vec![Real(a), Real(b), Real(c), Real(d), Real(e), Real(f)]));
 }
 
-/// Paint a previously-registered image XObject onto the layer with clipping.
+/// Paint a previously-registered image XObject onto the layer, clipped to
+/// `clip` (page mm) and rotated about its centre.
 fn paint_image(
     layer: &PdfLayerReference,
     xobj_ref: XObjectRef,
     prep: &Prepared,
-    frame_rect: &Rect,
+    clip: &RRect,
     face_rotation_deg: f32,
-    border_radius_mm: f32,
     bleed: f32,
     page_h_mm: f32,
 ) {
@@ -970,21 +985,212 @@ fn paint_image(
     let ty = prep.new_y_mm * 72.0 / 25.4;
     transforms.push(CurTransMat::Translate(Pt(tx), Pt(ty)));
 
-    // Clip to the frame rectangle.
-    let cx = mm_to_pt(frame_rect.x + bleed);
-    let cy = mm_to_pt(page_h_mm + bleed - frame_rect.y - frame_rect.h);
-    let cw = mm_to_pt(frame_rect.w);
-    let ch = mm_to_pt(frame_rect.h);
-
     use printpdf::lopdf::content::Operation;
 
     layer.save_graphics_state();
-    apply_node_ctm(layer, face_rotation_deg, frame_rect, bleed, page_h_mm);
-    add_rounded_rect_path(layer, cx, cy, cw, ch, mm_to_pt(border_radius_mm));
+    apply_node_ctm(layer, face_rotation_deg, &clip.rect(), bleed, page_h_mm);
+    add_rrect_path(layer, clip, bleed, page_h_mm);
     layer.add_operation(Operation::new("W", vec![]));
     layer.add_operation(Operation::new("n", vec![]));
     layer.use_xobject(xobj_ref, &transforms);
     layer.restore_graphics_state();
+}
+
+// ---------------------------------------------------------------------------
+// Drop shadows
+// ---------------------------------------------------------------------------
+
+/// Shadow mask resolution: the mask is blurred, so a modest resolution is
+/// enough; large frames drop below it to stay within `SHADOW_MAX_PX`.
+const SHADOW_DPI: f32 = 100.0;
+const SHADOW_MAX_PX: f32 = 1024.0;
+/// Below this blur (mm) the shadow is a hard-edged vector fill.
+const SHADOW_MIN_BLUR_MM: f32 = 0.05;
+
+/// Mask cache key within a spread: outline size, corner radii and blur in 0.01 mm,
+/// pixels per mm in 0.001, and the colour (baked into the image).
+type ShadowKey = (i32, i32, [i32; 4], i32, i32, String);
+
+/// Paint `bm`'s drop shadow of `outline` under the frame `frame` (both page
+/// mm, top-left origin; the frame's centre is the rotation centre). PDF has
+/// no blur operator, so a blurred shadow is an image of the shadow colour
+/// whose soft mask is the blurred outline. The offset is applied in page
+/// space before the frame's rotation, so the light direction stays fixed to
+/// the page.
+#[allow(clippy::too_many_arguments)]
+fn draw_shadow(
+    layer: &PdfLayerReference,
+    outline: &RRect,
+    frame: &Rect,
+    bm: &BoxModel,
+    frame_opacity: f32,
+    bleed: f32,
+    page_h_mm: f32,
+    cache: &mut HashMap<ShadowKey, XObjectRef>,
+) {
+    use printpdf::lopdf::content::Operation;
+    use printpdf::lopdf::Object::Real;
+    let sh = &bm.shadow;
+    let alpha = (sh.opacity * frame_opacity).clamp(0.0, 1.0);
+    let (ow, oh) = (outline.w, outline.h);
+    if alpha <= 0.0 || outline.is_empty() { return; }
+    let (dx, dy) = sh.offset_mm();
+
+    layer.save_graphics_state();
+    layer.add_operation(Operation::new("cm", vec![
+        Real(1.0), Real(0.0), Real(0.0), Real(1.0), Real(mm_to_pt(dx)), Real(-mm_to_pt(dy)),
+    ]));
+    apply_node_ctm(layer, bm.face_rotation_deg, frame, bleed, page_h_mm);
+    let blur = sh.blur.max(0.0);
+    if blur < SHADOW_MIN_BLUR_MM {
+        let (cr, cg, cb) = parse_hex_color(&sh.color);
+        layer.set_fill_and_stroke_alpha(alpha, alpha);
+        layer.set_fill_color(Color::Rgb(Rgb::new(cr, cg, cb, None)));
+        add_rrect_path(layer, outline, bleed, page_h_mm);
+        layer.add_operation(Operation::new("f", vec![]));
+    } else {
+        // Gaussian σ = blur / 2; 3σ of padding holds the whole falloff.
+        let pad = 1.5 * blur;
+        let ppm = (SHADOW_DPI / 25.4).min(SHADOW_MAX_PX / (ow.max(oh) + 2.0 * pad));
+        let q = |v: f32| (v * 100.0).round() as i32;
+        let key: ShadowKey = (q(ow), q(oh), outline.radii.map(q),
+                              q(blur), (ppm * 1000.0).round() as i32, sh.color.clone());
+        let (wpx, hpx) = shadow_mask_size(ow, oh, pad, ppm);
+        let xobj = cache.entry(key).or_insert_with(|| {
+            layer.add_image(shadow_xobject(shadow_mask(outline, blur / 2.0, pad, ppm), &sh.color))
+        }).clone();
+        if alpha < 1.0 { layer.set_fill_and_stroke_alpha(alpha, alpha); }
+        let x = mm_to_pt(outline.x - pad + bleed);
+        let h_mm = hpx as f32 / ppm;
+        let y = mm_to_pt(page_h_mm + bleed - (outline.y - pad) - h_mm);
+        layer.use_xobject(xobj, &[
+            CurTransMat::Scale(mm_to_pt(wpx as f32 / ppm), mm_to_pt(h_mm)),
+            CurTransMat::Translate(Pt(x), Pt(y)),
+        ]);
+    }
+    layer.restore_graphics_state();
+}
+
+/// Pixel size of the mask of a `w × h` mm outline with `pad` mm around it.
+fn shadow_mask_size(w: f32, h: f32, pad: f32, ppm: f32) -> (usize, usize) {
+    let px = |mm: f32| ((mm + 2.0 * pad) * ppm).ceil().max(1.0) as usize;
+    (px(w), px(h))
+}
+
+/// A greyscale shadow mask, row-major from the top-left.
+struct ShadowMask {
+    width: usize,
+    height: usize,
+    data: Vec<u8>,
+}
+
+/// Rasterise the rounded rect `outline` (its size and corners, in mm) with
+/// `pad` mm around it at `ppm` pixels per mm, antialiased, then blur it with
+/// a Gaussian of `sigma` mm (approximated by three box blurs).
+fn shadow_mask(outline: &RRect, sigma: f32, pad: f32, ppm: f32) -> ShadowMask {
+    let (w, h, radii) = (outline.w, outline.h, outline.radii);
+    let (width, height) = shadow_mask_size(w, h, pad, ppm);
+    let (hw, hh) = (w / 2.0, h / 2.0);
+    let mut px = vec![0f32; width * height];
+    for j in 0..height {
+        let y = (j as f32 + 0.5) / ppm - pad - hh;
+        for i in 0..width {
+            let x = (i as f32 + 0.5) / ppm - pad - hw;
+            // Signed distance to the rounded rectangle (mm, negative inside),
+            // using the radius of the corner whose quadrant holds the pixel
+            // (y grows downward here, so y < 0 is the top half).
+            let radius = match (x < 0.0, y < 0.0) {
+                (true, true) => radii[0], (false, true) => radii[1],
+                (false, false) => radii[2], (true, false) => radii[3],
+            };
+            let qx = x.abs() - (hw - radius);
+            let qy = y.abs() - (hh - radius);
+            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+            let sd = outside + qx.max(qy).min(0.0) - radius;
+            px[j * width + i] = (0.5 - sd * ppm).clamp(0.0, 1.0);
+        }
+    }
+    let sigma_px = sigma * ppm;
+    if sigma_px > 0.0 {
+        let mut tmp = vec![0f32; px.len()];
+        for r in box_radii_for_gauss(sigma_px) {
+            box_blur_h(&px, &mut tmp, width, height, r);
+            box_blur_v(&tmp, &mut px, width, height, r);
+        }
+    }
+    let data = px.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+    ShadowMask { width, height, data }
+}
+
+/// Radii of three successive box blurs that approximate a Gaussian of
+/// standard deviation `sigma` px (W. Jarosz, "Fast image convolutions").
+fn box_radii_for_gauss(sigma: f32) -> [usize; 3] {
+    let n = 3.0;
+    let w_ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
+    let mut wl = w_ideal.floor() as i32;
+    if wl % 2 == 0 { wl -= 1; }
+    let wl = wl.max(1);
+    let wu = wl + 2;
+    let m_ideal = (12.0 * sigma * sigma - n * (wl * wl) as f32 - 4.0 * n * wl as f32 - 3.0 * n)
+        / (-4.0 * wl as f32 - 4.0);
+    let m = m_ideal.round() as i32;
+    std::array::from_fn(|k| (((if (k as i32) < m { wl } else { wu }) - 1) / 2).max(0) as usize)
+}
+
+/// Horizontal box blur of radius `r` (zero outside the image).
+fn box_blur_h(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize) {
+    let norm = 1.0 / (2 * r + 1) as f32;
+    for j in 0..h {
+        let row = &src[j * w..(j + 1) * w];
+        let mut acc: f32 = row[..r.min(w)].iter().sum();
+        for i in 0..w {
+            if i + r < w { acc += row[i + r]; }
+            if i > r { acc -= row[i - r - 1]; }
+            dst[j * w + i] = acc * norm;
+        }
+    }
+}
+
+/// Vertical box blur of radius `r` (zero outside the image).
+fn box_blur_v(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize) {
+    let norm = 1.0 / (2 * r + 1) as f32;
+    let mut acc = vec![0f32; w];
+    for j in 0..r.min(h) {
+        for i in 0..w { acc[i] += src[j * w + i]; }
+    }
+    for j in 0..h {
+        if j + r < h { for i in 0..w { acc[i] += src[(j + r) * w + i]; } }
+        if j > r { for i in 0..w { acc[i] -= src[(j - r - 1) * w + i]; } }
+        for i in 0..w { dst[j * w + i] = acc[i] * norm; }
+    }
+}
+
+/// The shadow as an image XObject: solid `color`, shaped by `mask` as its
+/// soft mask (same size, for the widest reader support; the flat colour
+/// compresses to almost nothing).
+fn shadow_xobject(mask: ShadowMask, color: &str) -> ImageXObject {
+    let (r, g, b) = parse_hex_color(color);
+    let rgb = [r, g, b].map(|c| (c * 255.0).round() as u8);
+    let n = mask.width * mask.height;
+    let mut image_data = Vec::with_capacity(n * 3);
+    for _ in 0..n { image_data.extend_from_slice(&rgb); }
+    ImageXObject {
+        width: Px(mask.width),
+        height: Px(mask.height),
+        color_space: ColorSpace::Rgb,
+        bits_per_component: ColorBits::Bit8,
+        interpolate: true,
+        image_data,
+        image_filter: None,
+        smask: Some(printpdf::SMask {
+            width: mask.width as i64,
+            height: mask.height as i64,
+            interpolate: true,
+            bits_per_component: 8,
+            matte: mask.data.into_iter().map(i64::from).collect(),
+        }),
+        clipping_bbox: None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -995,51 +1201,70 @@ fn frame_page_rect(spread_rect: &Rect, region_x: f32) -> Rect {
     Rect::new(spread_rect.x - region_x, spread_rect.y, spread_rect.w, spread_rect.h)
 }
 
-/// Emit a rounded-rectangle path into the layer (PDF points, Y-up coords).
-/// Falls back to the `re` operator when radius ≤ 0 for maximum compatibility.
-/// The caller is responsible for the paint/clip operator that follows (S, W+n, etc.).
-fn add_rounded_rect_path(layer: &PdfLayerReference, x: f32, y: f32, w: f32, h: f32, r: f32) {
+/// `r` (page mm, top-left origin, y down) in PDF points with y up: `x, y`
+/// become the bottom-left corner. The radii keep their visual order (TL, TR,
+/// BR, BL), which `rounded_rect_ops` maps onto the y-up edges.
+fn pdf_rrect(r: &RRect, bleed: f32, page_h_mm: f32) -> RRect {
+    RRect {
+        x: mm_to_pt(r.x + bleed),
+        y: mm_to_pt(page_h_mm + bleed - r.y - r.h),
+        w: mm_to_pt(r.w),
+        h: mm_to_pt(r.h),
+        radii: r.radii.map(mm_to_pt),
+    }
+}
+
+/// Path ops of a rounded rect in PDF space (see `pdf_rrect`; its radii
+/// already fit). Falls back to the `re` operator when every corner is sharp,
+/// for maximum compatibility. The caller adds the paint/clip operator.
+fn rounded_rect_ops(r: &RRect) -> Vec<printpdf::lopdf::content::Operation> {
     use printpdf::lopdf::content::Operation;
     use printpdf::lopdf::Object::Real;
 
-    if r <= 0.0 {
-        layer.add_operation(Operation::new("re", vec![Real(x), Real(y), Real(w), Real(h)]));
-        return;
+    let RRect { x, y, w, h, radii: [tl, tr, br, bl] } = *r;
+    if tl <= 0.0 && tr <= 0.0 && br <= 0.0 && bl <= 0.0 {
+        return vec![Operation::new("re", vec![Real(x), Real(y), Real(w), Real(h)])];
     }
-    // Clamp so opposite corners don't overlap.
-    let r = r.min(w / 2.0).min(h / 2.0);
+    let mut ops = Vec::with_capacity(10);
     // Bézier approximation constant for a quarter-circle arc.
     const K: f32 = 0.5523;
-    let kr = K * r;
 
-    // Clockwise path starting at the bottom-left of the bottom edge (Y-up coordinates).
-    layer.add_operation(Operation::new("m", vec![Real(x + r), Real(y)]));
-    layer.add_operation(Operation::new("l", vec![Real(x + w - r), Real(y)]));
-    layer.add_operation(Operation::new("c", vec![
-        Real(x + w - r + kr), Real(y),
-        Real(x + w), Real(y + kr),
-        Real(x + w), Real(y + r),
+    // Counter-clockwise path from the bottom edge (Y-up coordinates: the
+    // bottom edge carries the visual BL/BR corners, the top edge TL/TR).
+    // A zero radius degenerates its curve to the corner point.
+    ops.push(Operation::new("m", vec![Real(x + bl), Real(y)]));
+    ops.push(Operation::new("l", vec![Real(x + w - br), Real(y)]));
+    ops.push(Operation::new("c", vec![
+        Real(x + w - br + K * br), Real(y),
+        Real(x + w), Real(y + br - K * br),
+        Real(x + w), Real(y + br),
     ]));
-    layer.add_operation(Operation::new("l", vec![Real(x + w), Real(y + h - r)]));
-    layer.add_operation(Operation::new("c", vec![
-        Real(x + w), Real(y + h - r + kr),
-        Real(x + w - r + kr), Real(y + h),
-        Real(x + w - r), Real(y + h),
+    ops.push(Operation::new("l", vec![Real(x + w), Real(y + h - tr)]));
+    ops.push(Operation::new("c", vec![
+        Real(x + w), Real(y + h - tr + K * tr),
+        Real(x + w - tr + K * tr), Real(y + h),
+        Real(x + w - tr), Real(y + h),
     ]));
-    layer.add_operation(Operation::new("l", vec![Real(x + r), Real(y + h)]));
-    layer.add_operation(Operation::new("c", vec![
-        Real(x + r - kr), Real(y + h),
-        Real(x), Real(y + h - r + kr),
-        Real(x), Real(y + h - r),
+    ops.push(Operation::new("l", vec![Real(x + tl), Real(y + h)]));
+    ops.push(Operation::new("c", vec![
+        Real(x + tl - K * tl), Real(y + h),
+        Real(x), Real(y + h - tl + K * tl),
+        Real(x), Real(y + h - tl),
     ]));
-    layer.add_operation(Operation::new("l", vec![Real(x), Real(y + r)]));
-    layer.add_operation(Operation::new("c", vec![
-        Real(x), Real(y + r - kr),
-        Real(x + r - kr), Real(y),
-        Real(x + r), Real(y),
+    ops.push(Operation::new("l", vec![Real(x), Real(y + bl)]));
+    ops.push(Operation::new("c", vec![
+        Real(x), Real(y + bl - K * bl),
+        Real(x + bl - K * bl), Real(y),
+        Real(x + bl), Real(y),
     ]));
-    layer.add_operation(Operation::new("h", vec![]));
+    ops.push(Operation::new("h", vec![]));
+    ops
 }
+/// Add the path of `r` (page mm, top-left origin) to the layer.
+fn add_rrect_path(layer: &PdfLayerReference, r: &RRect, bleed: f32, page_h_mm: f32) {
+    for op in rounded_rect_ops(&pdf_rrect(r, bleed, page_h_mm)) { layer.add_operation(op); }
+}
+
 
 #[inline]
 fn mm_to_pt(mm: f32) -> f32 { mm * 72.0 / 25.4 }
@@ -1131,89 +1356,16 @@ fn draw_crop_marks(layer: &PdfLayerReference, bleed: f32, pw: f32, ph: f32) {
     }
 }
 
-/// Draw a stroked border rectangle around a frame (PDF bottom-left coords).
-fn draw_border_rect(
-    layer: &PdfLayerReference,
-    frame: &Rect,
-    bleed: f32,
-    page_h_mm: f32,
-    border: &Border,
-) {
-    let (wt, wr, wb, wl) = border.side_widths();
-    let (cr, cg, cb) = parse_hex_color(&border.color);
-    layer.set_outline_color(Color::Rgb(Rgb::new(cr, cg, cb, None)));
-
-    // When all sides are equal, use the rounded-rect path (supports border_radius).
-    if wt == wr && wr == wb && wb == wl {
-        let w = wt;
-        let hw = w / 2.0;
-        let (fx, fy, fw, fh) = match border.position {
-            BorderPosition::Inner => (
-                frame.x + hw, frame.y + hw,
-                (frame.w - w).max(0.0),
-                (frame.h - w).max(0.0),
-            ),
-            BorderPosition::Outer => (
-                frame.x - hw, frame.y - hw,
-                frame.w + w,
-                frame.h + w,
-            ),
-            BorderPosition::Centered => (frame.x, frame.y, frame.w, frame.h),
-        };
-        let (cr0, cr1, cr2, cr3) = border.corner_radii();
-        let base_r = cr0.max(cr1).max(cr2).max(cr3).max(0.0);
-        let stroke_r = match border.position {
-            BorderPosition::Inner  => (base_r - hw).max(0.0),
-            BorderPosition::Outer  => base_r + hw,
-            BorderPosition::Centered => base_r,
-        };
-        use printpdf::lopdf::content::Operation;
-        layer.set_outline_thickness(w * 72.0 / 25.4);
-        let x1_pt = mm_to_pt(fx + bleed);
-        let y1_pt = mm_to_pt(page_h_mm + bleed - fy - fh);
-        add_rounded_rect_path(layer, x1_pt, y1_pt, mm_to_pt(fw), mm_to_pt(fh), mm_to_pt(stroke_r));
-        layer.add_operation(Operation::new("S", vec![]));
-        return;
-    }
-
-    // Unequal sides: fill the ring between the border's outer and inner
-    // rectangles (even-odd), so the corners are covered too.
+/// Fill a border ring (page mm) with the even-odd rule.
+fn draw_border(layer: &PdfLayerReference, ring: &Ring, color: &str, bleed: f32, page_h_mm: f32) {
     use printpdf::lopdf::content::Operation;
-    use printpdf::lopdf::Object::Real;
-    let ((ox, oy, ow, oh), (ix, iy, iw, ih)) = border_ring(frame, border);
-    let ph = page_h_mm + bleed;
-    let rect = |x: f32, y: f32, w: f32, h: f32| {
-        layer.add_operation(Operation::new("re", vec![
-            Real(mm_to_pt(x + bleed)), Real(mm_to_pt(ph - y - h)), Real(mm_to_pt(w)), Real(mm_to_pt(h)),
-        ]));
-    };
-    layer.add_operation(Operation::new("q", vec![]));
+    let (cr, cg, cb) = parse_hex_color(color);
+    layer.save_graphics_state();
     layer.set_fill_color(Color::Rgb(Rgb::new(cr, cg, cb, None)));
-    rect(ox, oy, ow, oh);
-    if iw > 0.0 && ih > 0.0 { rect(ix, iy, iw, ih); }
+    add_rrect_path(layer, &ring.outer, bleed, page_h_mm);
+    if !ring.inner.is_empty() { add_rrect_path(layer, &ring.inner, bleed, page_h_mm); }
     layer.add_operation(Operation::new("f*", vec![]));
-    layer.add_operation(Operation::new("Q", vec![]));
-}
-
-/// Outer and inner rectangles `(x, y, w, h)` (top-left coords, mm) of a
-/// border with per-side widths: the border fills the ring between them.
-fn border_ring(frame: &Rect, border: &Border) -> ((f32, f32, f32, f32), (f32, f32, f32, f32)) {
-    let (wt, wr, wb, wl) = border.side_widths();
-    // How far the ring reaches outside / inside the frame edge, per side.
-    let (out, inn) = match border.position {
-        BorderPosition::Outer => (1.0, 0.0),
-        BorderPosition::Inner => (0.0, 1.0),
-        BorderPosition::Centered => (0.5, 0.5),
-    };
-    let outer = (
-        frame.x - wl * out, frame.y - wt * out,
-        frame.w + (wl + wr) * out, frame.h + (wt + wb) * out,
-    );
-    let inner = (
-        frame.x + wl * inn, frame.y + wt * inn,
-        (frame.w - (wl + wr) * inn).max(0.0), (frame.h - (wt + wb) * inn).max(0.0),
-    );
-    (outer, inner)
+    layer.restore_graphics_state();
 }
 
 // ---------------------------------------------------------------------------
@@ -1765,6 +1917,129 @@ mod tests {
         let needle = b"pdfxid:GTS_PDFXVersion";
         assert!(pdf.windows(needle.len()).any(|w| w == needle),
             "uncompressed XMP packet with pdfxid:GTS_PDFXVersion should be present");
+    }
+
+    /// Every dictionary in the file, including those nested inline.
+    fn all_dicts(parsed: &printpdf::lopdf::Document) -> Vec<printpdf::lopdf::Dictionary> {
+        use printpdf::lopdf::Object;
+        fn walk(o: &Object, out: &mut Vec<printpdf::lopdf::Dictionary>) {
+            match o {
+                Object::Dictionary(d) => { out.push(d.clone()); for (_, v) in d.iter() { walk(v, out); } }
+                Object::Stream(s) => walk(&Object::Dictionary(s.dict.clone()), out),
+                Object::Array(a) => for v in a { walk(v, out); },
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for o in parsed.objects.values() { walk(o, &mut out); }
+        out
+    }
+
+    fn doc_with_shadow(blur: f32) -> PhotobookDocument {
+        let mut doc = doc_single_frame(Some("img"));
+        let face = doc.spreads[1].layout.faces.values_mut().next().unwrap();
+        face.box_model.face_rotation_deg = 4.0;
+        face.box_model.border.radius_tl = 3.0;
+        face.box_model.shadow = crate::layout::Shadow {
+            distance: 2.0, angle: 135.0, blur, color: "#203040".into(), opacity: 0.4,
+        };
+        face.box_model.opacity = 0.6;
+        doc
+    }
+
+    /// A frame with a blurred shadow and opacity < 1 still exports as PDF/X-4:
+    /// the shadow is an image with an indirect soft mask, the opacity an
+    /// ExtGState alpha (scaled into the shadow's alpha too).
+    #[test]
+    fn pdf_shadow_and_opacity_stay_pdfx4() {
+        let (b64, _) = make_jpeg(100, 100);
+        let pdf = run_export(&doc_with_shadow(3.0), "img", &b64, 100, 100);
+        assert!(pdf.starts_with(b"%PDF-1.6"));
+        let parsed = printpdf::lopdf::Document::load_mem(&pdf).expect("parseable PDF");
+        let catalog = parsed.catalog().unwrap();
+        let intents = catalog.get(b"OutputIntents").unwrap().as_array().unwrap();
+        assert_eq!(intents[0].as_dict().unwrap().get(b"S").unwrap().as_name().unwrap(), b"GTS_PDFX");
+
+        let masked: Vec<_> = parsed.objects.values().filter_map(|o| o.as_stream().ok())
+            .filter(|s| s.dict.get(b"Subtype").and_then(|v| v.as_name()).ok() == Some(b"Image"))
+            .filter_map(|s| s.dict.get(b"SMask").ok().and_then(|m| m.as_reference().ok()).map(|r| (s, r)))
+            .collect();
+        assert_eq!(masked.len(), 1, "one shadow image with an indirect soft mask");
+        let (image, mask_ref) = masked[0];
+        let mask = parsed.get_object(mask_ref).unwrap().as_stream().unwrap();
+        assert_eq!(mask.dict.get(b"ColorSpace").unwrap().as_name().unwrap(), b"DeviceGray");
+        for key in [&b"Width"[..], b"Height"] {
+            assert_eq!(mask.dict.get(key).unwrap().as_i64().unwrap(), image.dict.get(key).unwrap().as_i64().unwrap());
+        }
+        assert_ne!(image.dict.get(b"Width").unwrap().as_i64().unwrap(), image.dict.get(b"Height").unwrap().as_i64().unwrap(),
+            "the mask follows the (non-square) outline");
+
+        let alphas: Vec<f32> = all_dicts(&parsed).iter()
+            .filter_map(|d| d.get(b"ca").ok().and_then(|v| v.as_float().ok())).collect();
+        assert!(alphas.iter().any(|a| (a - 0.6).abs() < 1e-3), "frame opacity: {alphas:?}");
+        assert!(alphas.iter().any(|a| (a - 0.24).abs() < 1e-3), "shadow alpha × frame opacity: {alphas:?}");
+    }
+
+    #[test]
+    fn pdf_hard_shadow_is_a_vector_fill() {
+        let (b64, _) = make_jpeg(100, 100);
+        let pdf = run_export(&doc_with_shadow(0.0), "img", &b64, 100, 100);
+        let parsed = printpdf::lopdf::Document::load_mem(&pdf).expect("parseable PDF");
+        assert!(!parsed.objects.values().filter_map(|o| o.as_stream().ok())
+            .any(|s| s.dict.get(b"SMask").map_or(false, |m| m.as_reference().is_ok())), "no mask image");
+        let alphas: Vec<f32> = all_dicts(&parsed).iter()
+            .filter_map(|d| d.get(b"ca").ok().and_then(|v| v.as_float().ok())).collect();
+        assert!(alphas.iter().any(|a| (a - 0.24).abs() < 1e-3), "{alphas:?}");
+    }
+
+    #[test]
+    fn shadow_mask_is_a_blurred_outline() {
+        // σ = 1 mm at 10 px/mm, 3σ padding: a 10 × 6 mm outline.
+        let m = shadow_mask(&RRect::new(0.0, 0.0, 10.0, 6.0, [1.0; 4]), 1.0, 3.0, 10.0);
+        assert_eq!((m.width, m.height), (160, 120));
+        let at = |x: usize, y: usize| m.data[y * m.width + x];
+        assert_eq!(at(80, 60), 255, "solid in the middle");
+        assert_eq!(at(0, 0), 0, "clear at the padding corner");
+        let edge = at(30, 60); // on the left edge of the outline
+        assert!((100..=155).contains(&edge), "half-covered at the edge: {edge}");
+        // Blurring keeps the shadow's mass (the 10 × 6 mm rounded rect).
+        let mass: f32 = m.data.iter().map(|&v| v as f32 / 255.0).sum::<f32>() / 100.0;
+        let area = 60.0 - (4.0 - std::f32::consts::PI);
+        assert!((mass - area).abs() < 0.5, "{mass} vs {area}");
+        // Three boxes reproduce the requested σ.
+        for sigma in [1.0f32, 4.0, 13.0] {
+            let var: f32 = box_radii_for_gauss(sigma).iter().map(|&r| { let w = (2 * r + 1) as f32; (w * w - 1.0) / 12.0 }).sum();
+            assert!((var.sqrt() - sigma).abs() < 0.5, "{sigma}: {}", var.sqrt());
+        }
+    }
+
+    #[test]
+    fn rounded_rect_path_rounds_each_corner_on_its_own() {
+        use printpdf::lopdf::Object;
+        let pts = |op: &printpdf::lopdf::content::Operation| -> Vec<f32> {
+            op.operands.iter().map(|o| match o { Object::Real(v) => *v, _ => f32::NAN }).collect()
+        };
+        assert_eq!(rounded_rect_ops(&RRect::new(0.0, 0.0, 20.0, 10.0, [0.0; 4]))[0].operator, "re");
+        // Only the visual top-left corner rounded (PDF y-up: top edge at y = 10).
+        let ops = rounded_rect_ops(&RRect::new(0.0, 0.0, 20.0, 10.0, [5.0, 0.0, 0.0, 0.0]));
+        assert_eq!(pts(&ops[0]), vec![0.0, 0.0], "sharp bottom-left corner");
+        let tl = ops.iter().filter(|o| o.operator == "c").nth(2).unwrap();
+        assert_eq!(pts(tl)[4..], [0.0, 5.0], "top-left arc ends 5 below the top edge");
+        assert_eq!(pts(&ops[5]), vec![5.0, 10.0], "top edge stops 5 short of the corner");
+        let br = ops.iter().find(|o| o.operator == "c").unwrap();
+        assert_eq!(pts(br)[4..], [20.0, 0.0], "bottom-right arc degenerates to the corner");
+    }
+
+    #[test]
+    fn shadow_mask_rounds_only_its_rounded_corners() {
+        // No blur: TL rounded with 3 mm, the others sharp, at 10 px/mm.
+        let m = shadow_mask(&RRect::new(0.0, 0.0, 10.0, 6.0, [3.0, 0.0, 0.0, 0.0]), 0.0, 1.0, 10.0);
+        let at = |x: usize, y: usize| m.data[y * m.width + x];
+        let (x0, y0, x1, y1) = (10, 10, 10 + 100 - 1, 10 + 60 - 1); // outline pixels
+        assert_eq!(at(x0, y0), 0, "rounded top-left corner is cut away");
+        assert_eq!(at(x1, y0), 255, "sharp top-right corner");
+        assert_eq!(at(x1, y1), 255, "sharp bottom-right corner");
+        assert_eq!(at(x0, y1), 255, "sharp bottom-left corner");
     }
 
     #[test]

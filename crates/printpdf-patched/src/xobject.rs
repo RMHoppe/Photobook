@@ -103,7 +103,17 @@ impl XObjectList {
         self.objects
             .into_iter()
             .map(|(name, object)| {
-                let obj: lopdf::Object = object.into();
+                let mut obj: lopdf::Object = object.into();
+                // Photobook patch: a soft mask is a stream and streams must be
+                // indirect objects; upstream left it inline in the image dict.
+                if let lopdf::Object::Stream(ref mut image) = obj {
+                    if matches!(image.dict.get(b"SMask"), Ok(lopdf::Object::Stream(_))) {
+                        if let Some(lopdf::Object::Stream(mask)) = image.dict.remove(b"SMask") {
+                            let mask_ref = doc.add_object(XObject::compress_stream(mask));
+                            image.dict.set("SMask", lopdf::Object::Reference(mask_ref));
+                        }
+                    }
+                }
                 let obj_ref = doc.add_object(obj);
                 (name, lopdf::Object::Reference(obj_ref))
             })
@@ -257,12 +267,14 @@ impl From<ImageXObject> for lopdf::Stream {
 
         let smask = if let Some(mask) = img.smask {
             // This is using the "Soft-Mask Images" approach. See page 447 of the adobe PDF 1.4 reference
+            // Photobook patch: the mask's own size (it may differ from the
+            // parent's without /Matte) — upstream wrote the parent width twice.
             XObject::Image(ImageXObject {
-                width: img.width,
-                height: img.width,
+                width: Px(mask.width as usize),
+                height: Px(mask.height as usize),
                 color_space: ColorSpace::Greyscale,
                 bits_per_component: ColorBits::Bit8,
-                interpolate: false,
+                interpolate: mask.interpolate,
                 image_data: mask.matte.into_iter().map(|i| i as u8).collect(),
                 image_filter: None,
                 smask: None,

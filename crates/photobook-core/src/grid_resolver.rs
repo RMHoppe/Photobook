@@ -90,8 +90,8 @@ impl<'a> GridResolver<'a> {
         let raw   = norm_to_px(fx, fy, fw, fh, root_rect);
         let gi    = self.gap_inset_px(face.id);
         let inner = raw.inset(&gi);
-        let (bwt, bwr, bwb, bwl) = face.box_model.border.side_widths();
-        let (crtl, crtr, crbr, crbl) = face.box_model.border.corner_radii();
+        let (sdx, sdy) = face.box_model.shadow.offset_mm();
+        let shapes = face.box_model.shapes(inner, mm_to_px);
         Some(ResolvedFrame {
             id:               face.id,
             rect:             inner,
@@ -105,17 +105,17 @@ impl<'a> GridResolver<'a> {
             flip_h:           face.image.flip_h,
             flip_v:           face.image.flip_v,
             is_selected:      self.selection.contains(&face.id),
-            border_width_top:    bwt * mm_to_px,
-            border_width_right:  bwr * mm_to_px,
-            border_width_bottom: bwb * mm_to_px,
-            border_width_left:   bwl * mm_to_px,
             border_color:     face.box_model.border.color.clone(),
-            border_position:  face.box_model.border.position.clone(),
-            border_radius:    crtl * mm_to_px,
-            border_radius_tr: crtr * mm_to_px,
-            border_radius_br: crbr * mm_to_px,
-            border_radius_bl: crbl * mm_to_px,
+            clip:             shapes.clip,
+            border:           shapes.border,
+            outline:          shapes.outline,
             face_rotation_deg: face.box_model.face_rotation_deg,
+            shadow_dx:        sdx * mm_to_px,
+            shadow_dy:        sdy * mm_to_px,
+            shadow_blur:      face.box_model.shadow.blur * mm_to_px,
+            shadow_color:     face.box_model.shadow.color.clone(),
+            shadow_opacity:   face.box_model.shadow.opacity,
+            opacity:          face.box_model.opacity,
         })
     }
 

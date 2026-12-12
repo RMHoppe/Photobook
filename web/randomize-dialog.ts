@@ -24,6 +24,10 @@ const DEFAULTS: Record<string, { title: string; min: string; max: string; step: 
   'radius-right':  { title: 'Randomize Top-Right',        min: '0',   max: '15',  step: '0.5' },
   'radius-bottom': { title: 'Randomize Bottom-Right',     min: '0',   max: '15',  step: '0.5' },
   'radius-left':   { title: 'Randomize Bottom-Left',      min: '0',   max: '15',  step: '0.5' },
+  'shadow-distance': { title: 'Randomize Shadow Distance', min: '0', max: '3',   step: '0.5' },
+  'shadow-blur':     { title: 'Randomize Shadow Blur',     min: '0', max: '4',   step: '0.5' },
+  'shadow-opacity':  { title: 'Randomize Shadow Opacity',  min: '0.2', max: '0.5', step: '0.05' },
+  opacity:           { title: 'Randomize Opacity',         min: '0.7', max: '1', step: '0.05' },
 };
 
 export class RandomizeDialog {

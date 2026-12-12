@@ -21,6 +21,8 @@ const TEST_NAMES: &[&str] = &[
     "divider_gap_reflected_in_half_gap",
     "set_border_width_stored_in_box_model",
     "set_rotation_stored_in_box_model",
+    "shadow_and_opacity_stored_in_box_model",
+    "box_model_merge_marks_mixed_shadow",
     "z_index_of_single_frame_is_zero",
     "move_up_increases_z_index",
     "select_all_selects_every_face",
@@ -94,6 +96,7 @@ const TEST_NAMES: &[&str] = &[
     "page_layout_preview_realises_recipe",
     "page_layout_steps_build_pinwheel",
     "page_layout_rejected_on_wraparound_cover",
+    "page_layout_recipe_round_trips_shadow",
 ];
 
 #[wasm_bindgen]
@@ -129,6 +132,8 @@ pub fn wasm_test_run(name: &str) {
         "divider_gap_reflected_in_half_gap"                 => et::divider_gap_reflected_in_half_gap(),
         "set_border_width_stored_in_box_model"              => et::set_border_width_stored_in_box_model(),
         "set_rotation_stored_in_box_model"                  => et::set_rotation_stored_in_box_model(),
+        "shadow_and_opacity_stored_in_box_model"            => et::shadow_and_opacity_stored_in_box_model(),
+        "box_model_merge_marks_mixed_shadow"                => et::box_model_merge_marks_mixed_shadow(),
         "z_index_of_single_frame_is_zero"                   => et::z_index_of_single_frame_is_zero(),
         "move_up_increases_z_index"                         => et::move_up_increases_z_index(),
         "select_all_selects_every_face"                     => et::select_all_selects_every_face(),
@@ -197,6 +202,7 @@ pub fn wasm_test_run(name: &str) {
         "page_layout_preview_realises_recipe"                => eplt::page_layout_preview_realises_recipe(),
         "page_layout_steps_build_pinwheel"                   => eplt::page_layout_steps_build_pinwheel(),
         "page_layout_rejected_on_wraparound_cover"           => eplt::page_layout_rejected_on_wraparound_cover(),
+        "page_layout_recipe_round_trips_shadow"              => eplt::page_layout_recipe_round_trips_shadow(),
         _ => panic!("unknown test: {name}"),
     }
 }

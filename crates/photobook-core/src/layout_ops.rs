@@ -59,8 +59,10 @@ pub struct OpContext {
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum LayoutOp {
     /// A box-model field, as typed into the frame panel: `margin-*`, `bw-*`,
-    /// `radius-*` (all/v/h/top/right/bottom/left) or `rotation`. `value`
-    /// replaces the field; `add` offsets each side's current value.
+    /// `radius-*` (all/v/h/top/right/bottom/left), `rotation`, `opacity`
+    /// (0..1) or `shadow-distance` / `shadow-blur` (mm) / `shadow-opacity`
+    /// (0..1). `value` replaces the field; `add` offsets each side's current
+    /// value.
     Set {
         field: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +89,16 @@ pub enum LayoutOp {
         color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position: Option<BorderPosition>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cells: Option<Vec<usize>>,
+    },
+    /// Shadow colour and light angle (degrees, see `layout::Shadow`), as in
+    /// the frame panel. The shadow shows once `shadow-opacity` is set.
+    ShadowStyle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cells: Option<Vec<usize>>,
     },
@@ -183,6 +195,14 @@ pub fn apply_ops(layout: &mut GridLayout, faces: &[FaceId], ops: &[LayoutOp], ct
                     }
                 }
             }
+            LayoutOp::ShadowStyle { color, angle, cells } => {
+                for id in pick(cells) {
+                    if let Some(f) = layout.faces.get_mut(&id) {
+                        if let Some(c) = color { f.box_model.shadow.color = c.clone(); }
+                        if let Some(a) = angle.filter(|a| a.is_finite()) { f.box_model.shadow.angle = a.rem_euclid(360.0); }
+                    }
+                }
+            }
             LayoutOp::RandomizeLayout { gap_min, gap_max, rot_min, rot_max, cells } => {
                 let ids = pick(cells);
                 let set: HashSet<FaceId> = ids.iter().copied().collect();
@@ -203,8 +223,24 @@ pub fn apply_ops(layout: &mut GridLayout, faces: &[FaceId], ops: &[LayoutOp], ct
 
 /// The current value of each component of `field` on `face`, replaced by
 /// `f(current)`. Margins are edge half-gaps (may go negative, as in the
-/// panel); border widths and radii stay ≥ 0.
+/// panel); border widths, radii and shadow lengths stay ≥ 0, opacities in 0..1.
 pub fn adjust_face_field(layout: &mut GridLayout, face: FaceId, field: &str, f: impl Fn(f32) -> f32) {
+    // Single-valued fields: no sides.
+    let scalar: Option<fn(&mut crate::layout::BoxModel) -> (&mut f32, f32, f32)> = match field {
+        "opacity" => Some(|bm| (&mut bm.opacity, 0.0, 1.0)),
+        "shadow-distance" => Some(|bm| (&mut bm.shadow.distance, 0.0, f32::MAX)),
+        "shadow-blur" => Some(|bm| (&mut bm.shadow.blur, 0.0, f32::MAX)),
+        "shadow-opacity" => Some(|bm| (&mut bm.shadow.opacity, 0.0, 1.0)),
+        _ => None,
+    };
+    if let Some(slot) = scalar {
+        if let Some(fc) = layout.faces.get_mut(&face) {
+            let (v, lo, hi) = slot(&mut fc.box_model);
+            let new = f(*v);
+            if new.is_finite() { *v = new.clamp(lo, hi); }
+        }
+        return;
+    }
     let Some(fc) = layout.faces.get(&face) else { return };
     let (top, right, bottom, left) = (fc.top_edge_id, fc.right_edge_id, fc.bottom_edge_id, fc.left_edge_id);
     let Some((kind, side)) = field.split_once('-').or(if field == "rotation" { Some(("rotation", "")) } else { None }) else { return };
@@ -344,12 +380,47 @@ mod tests {
             {"op":"set","field":"margin-left","add":"30%"},
             {"op":"randomize","field":"rotation","min":-5,"max":5},
             {"op":"border-style","color":"#fff","position":"outer","cells":[0]},
+            {"op":"shadow-style","color":"#202020","angle":120},
+            {"op":"set","field":"shadow-opacity","value":0.35},
             {"op":"randomize-layout","gap_min":0,"gap_max":6,"rot_min":-4,"rot_max":4},
             {"op":"shuffle-layers"},
             {"op":"order","cells":[1,0]}
         ]"##).unwrap();
-        assert_eq!(ops.len(), 6);
+        assert_eq!(ops.len(), 8);
         assert!(matches!(&ops[0], LayoutOp::Set { add: Some(Len::Rel(s)), .. } if s == "30%"));
+    }
+
+    fn two_frames() -> (GridLayout, Vec<FaceId>) {
+        let mut layout = GridLayout::new();
+        let first = *layout.faces.keys().next().unwrap();
+        layout.split_face(first, 0.5, crate::layout::SplitAxis::Vertical).unwrap();
+        let mut ids: Vec<FaceId> = layout.faces.keys().copied().collect();
+        ids.sort_unstable();
+        (layout, ids)
+    }
+
+    #[test]
+    fn shadow_and_opacity_ops_write_the_box_model() {
+        let (mut layout, ids) = two_frames();
+        let ctx = OpContext { content_w: 200.0, content_h: 300.0 };
+        let ops: Vec<LayoutOp> = serde_json::from_str(r##"[
+            {"op":"set","field":"shadow-distance","value":"1%"},
+            {"op":"set","field":"shadow-blur","value":2.5},
+            {"op":"set","field":"shadow-opacity","value":0.35},
+            {"op":"set","field":"shadow-opacity","add":5,"cells":[1]},
+            {"op":"set","field":"opacity","value":-1,"cells":[0]},
+            {"op":"shadow-style","color":"#123456","angle":-30,"cells":[1]},
+            {"op":"randomize","field":"shadow-blur","min":1,"max":3,"add":true,"cells":[1]}
+        ]"##).unwrap();
+        apply_ops(&mut layout, &ids, &ops, &ctx, &mut Rng::new(3));
+        let (a, b) = (&layout.faces[&ids[0]].box_model, &layout.faces[&ids[1]].box_model);
+        assert_eq!(a.shadow.distance, 2.0, "1 % of the 200 mm shorter side");
+        assert_eq!((a.shadow.blur, a.shadow.opacity, a.opacity), (2.5, 0.35, 0.0), "opacity clamps at 0");
+        assert_eq!(a.shadow.color, "#000000");
+        assert_eq!(b.shadow.opacity, 1.0, "shadow opacity clamps at 1");
+        assert_eq!((b.shadow.color.as_str(), b.shadow.angle), ("#123456", 330.0));
+        assert!((3.5..=5.5).contains(&b.shadow.blur), "randomized offset: {}", b.shadow.blur);
+        assert_eq!(b.opacity, 1.0);
     }
 
     #[test]

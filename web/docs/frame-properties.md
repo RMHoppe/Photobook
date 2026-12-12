@@ -7,6 +7,8 @@ Select one or more frames to show the styling controls in the right sidebar. The
 - [Margins](#margins)
 - [Borders](#borders)
 - [Corner radius](#corner-radius)
+- [Shadow](#shadow)
+- [Opacity](#opacity)
 - [Layer order (z-order)](#layer-order-z-order)
 - [Transforms](#transforms)
 - [Distributing frames](#distributing-frames)
@@ -45,6 +47,26 @@ Each side can have a border of its own width (mm) and colour. Toggle each side o
 ## Corner radius
 
 Round the corners of a frame with per-corner radius values (mm). The four corners can be linked or set individually, the same way as margins.
+
+The border follows the rounded corners, also when its sides have different widths. A border outside the photo rounds its outer edge more, and one inside rounds its inner edge less; a corner with radius 0 stays square.
+
+## Shadow
+
+Switch on **Shadow** to give a frame a drop shadow. It follows the frame's outline, including rounded corners, rotation, and a border that sits outside the photo.
+
+| Field | Effect |
+|-------|--------|
+| Distance (mm) | How far the shadow falls from the frame |
+| Light angle (°) | Where the light comes from, counter-clockwise from 3 o'clock. The default 135° lights the frame from the top left, so the shadow falls toward the bottom right |
+| Blur (mm) | How soft the shadow's edge is; 0 gives a hard edge |
+| Opacity (0–1) | How dark the shadow is; 0 means no shadow |
+| Color | The shadow's colour |
+
+The light angle belongs to the page, so a rotated frame still casts its shadow in the same direction as its neighbours. A frame's shadow falls on the frames below it in the layer order. In the exported PDF, empty frames cast no shadow, and blurred shadows are embedded as a soft image at moderate resolution, which is invisible once blurred.
+
+## Opacity
+
+**Opacity** (0–1, in the Transform section) fades the whole frame: photo, border, and shadow. At 1 the frame is fully opaque. The photo and the border are faded separately, so where a border overlaps the photo, the photo shows through it.
 
 ## Layer order (z-order)
 
@@ -131,5 +153,7 @@ Randomize works on:
 - Margins (per side)
 - Border widths (per side)
 - Corner radius (per corner)
+- Shadow distance, blur, and opacity
+- Frame opacity
 
 This is useful for creating organic, varied layouts quickly across a multi-frame selection.

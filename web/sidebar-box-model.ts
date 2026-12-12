@@ -5,13 +5,15 @@
 
 import type { BoxModel } from './types.js';
 import { debounce } from './utils.js';
-import { numFieldWithDice, colorField, selectField, bindInputs, setNumField, readNumField } from './ui-fields.js';
+import { numField, numFieldWithDice, colorField, selectField, bindInputs, setNumField, readNumField } from './ui-fields.js';
 import { MarginModeController, marginSectionHtml, type MarginMode, type Sides, type SideLabels, detectSidesMode } from './margin-mode-controller.js';
 
 // Defaults applied when a toggleable section is first enabled, so the effect is
 // immediately visible instead of a no-op zero.
 const BORDER_DEFAULT_MM = 3;
 const RADIUS_DEFAULT_MM = 10;
+/** A subtle drop shadow, for switching the Shadow section on. */
+const SHADOW_DEFAULT = { distance: 1, blur: 2, opacity: 0.35 };
 
 export class BoxModelEditor {
   private containerEl: HTMLElement;
@@ -26,6 +28,8 @@ export class BoxModelEditor {
   /** Widths a toggleable section had when it was switched off, restored when
    *  it is switched back on (instead of the default). */
   private _switchedOff: Partial<Record<string, Sides>> = {};
+  /** Shadow opacity when the Shadow section was switched off. */
+  private _shadowOffOpacity: number | null = null;
   /** Side mode the user picked per namespace, for the current selection:
    *  refreshes keep it instead of snapping back to the detected mode. */
   private _chosenMode: Partial<Record<string, MarginMode>> = {};
@@ -93,6 +97,15 @@ export class BoxModelEditor {
     this._updateSidesUI(this._radiusCtrl, 'radius', rad);
     this._set('border-color',    border.color    ?? null);
     this._set('border-position', border.position ?? null);
+
+    // Shadow (opacity 0 = none) and frame opacity
+    const sh = bm.shadow ?? {};
+    this._setOffset('shadow-distance', sh.distance);
+    this._setOffset('shadow-angle',    sh.angle);
+    this._setOffset('shadow-blur',     sh.blur);
+    this._setOffset('shadow-opacity',  sh.opacity);
+    this._set('shadow-color',          sh.color ?? null);
+    this._setOffset('opacity',         bm.opacity);
 
     // Node transform (undefined/null → show Mixed placeholder)
     this._setOffset('node-rotation', bm.face_rotation_deg);
@@ -168,6 +181,7 @@ export class BoxModelEditor {
   // -------------------------------------------------------------------------
 
   private _onEnableToggle(group: string, enabled: boolean): void {
+    if (group === 'shadow') { this._onShadowToggle(enabled); return; }
     const g = this._groups.find(g => g.group === group);
     if (!g) return;
     const ctrl = g.ctrl();
@@ -196,6 +210,27 @@ export class BoxModelEditor {
     this._emit();
   }
 
+  /** The shadow is on while its opacity is above 0; switching it on brings
+   *  back the opacity it had, or a subtle default shadow. */
+  private _onShadowToggle(enabled: boolean): void {
+    const opacity = this._gOffset('shadow-opacity');
+    if (enabled) {
+      if (opacity !== null && opacity <= 0) {
+        this._setOffset('shadow-opacity', this._shadowOffOpacity ?? SHADOW_DEFAULT.opacity);
+        if (this._gOffset('shadow-distance') === 0 && this._gOffset('shadow-blur') === 0) {
+          this._setOffset('shadow-distance', SHADOW_DEFAULT.distance);
+          this._setOffset('shadow-blur', SHADOW_DEFAULT.blur);
+        }
+      }
+      this._shadowOffOpacity = null;
+    } else {
+      if (opacity !== null && opacity > 0) this._shadowOffOpacity = opacity;
+      this._setOffset('shadow-opacity', 0);
+    }
+    this._applyEnableVisibility();
+    this._emit();
+  }
+
   /** Derive each toggleable section's enabled state from its current values and
    *  reflect it in the checkbox + body visibility. */
   private _applyEnableVisibility(): void {
@@ -205,6 +240,8 @@ export class BoxModelEditor {
         .some(k => cur[k] === null || (cur[k] as number) > 0);
       this._setSectionEnabled(group, on);
     }
+    const shadowOpacity = this._gOffset('shadow-opacity');
+    this._setSectionEnabled('shadow', shadowOpacity === null || shadowOpacity > 0);
   }
 
   private _setSectionEnabled(group: string, enabled: boolean): void {
@@ -249,10 +286,26 @@ export class BoxModelEditor {
           } as SideLabels)}
         </div>
       </div>
+      <div class="bm-section" data-section="shadow">
+        <div class="bm-section-header">
+          <h4>Shadow</h4>
+          <label class="bm-switch"><input type="checkbox" data-enable="shadow" /><span class="bm-switch-track"></span></label>
+        </div>
+        <div class="bm-enable-body">
+          <div class="bm-grid">
+            ${numFieldWithDice('shadow-distance', 'Distance (mm)', { max: 50 })}
+            ${numField('shadow-angle', 'Light angle (°)', { min: null, max: 360, step: 5 })}
+            ${numFieldWithDice('shadow-blur', 'Blur (mm)', { max: 50 })}
+            ${numFieldWithDice('shadow-opacity', 'Opacity (0–1)', { max: 1, step: 0.05 })}
+            ${colorField('shadow-color', 'Color')}
+          </div>
+        </div>
+      </div>
       <div class="bm-section">
         <h4>Transform</h4>
         <div class="bm-grid">
           ${numFieldWithDice('node-rotation', 'Rotation (°)', { min: null, max: undefined })}
+          ${numFieldWithDice('opacity', 'Opacity (0–1)', { max: 1, step: 0.05 })}
         </div>
       </div>
       <div class="bm-section">
@@ -411,6 +464,14 @@ export class BoxModelEditor {
         position: this._gSel('border-position'),
       },
       face_rotation_deg: this._gOffset('node-rotation'),
+      shadow: {
+        distance: this._gOffset('shadow-distance'),
+        angle:    this._gOffset('shadow-angle'),
+        blur:     this._gOffset('shadow-blur'),
+        color:    this._gColor('shadow-color'),
+        opacity:  this._gOffset('shadow-opacity'),
+      },
+      opacity: this._gOffset('opacity'),
     };
     this.onChange(JSON.stringify(bm));
   }, 150);

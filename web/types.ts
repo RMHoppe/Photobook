@@ -65,6 +65,20 @@ export interface PageSize {
 export type ObjectFit = 'cover' | 'contain' | 'fill';
 export type BorderPosition = 'inner' | 'centered' | 'outer';
 
+/** A rounded rect (y down) with corner radii TL, TR, BR, BL that already
+ *  fit (`RRect` in layout.rs) — pass straight to `roundRect`. */
+export interface RRect {
+  x: number; y: number; w: number; h: number;
+  radii: [number, number, number, number];
+}
+
+/** A border: the area between `outer` and `inner`, filled even-odd.
+ *  `inner` may be empty (zero width or height). */
+export interface Ring {
+  outer: RRect;
+  inner: RRect;
+}
+
 /** A single rendered frame from get_render_list(). */
 export interface RenderFrame {
   id: number;
@@ -81,18 +95,22 @@ export interface RenderFrame {
   flip_v: boolean;
   is_selected: boolean;
   object_fit: ObjectFit;
-  border_width_top: number;
-  border_width_right: number;
-  border_width_bottom: number;
-  border_width_left: number;
   border_color: string;
-  border_position: BorderPosition;
-  /** Per-corner radii in canvas px (TL/TR/BR/BL). */
-  border_radius: number;
-  border_radius_tr: number;
-  border_radius_br: number;
-  border_radius_bl: number;
+  /** The frame's shapes in canvas px, resolved by Rust: photo clip, border
+   *  ring (null = no border) and the outline that casts the shadow. */
+  clip: RRect;
+  border: Ring | null;
+  outline: RRect;
   face_rotation_deg: number;
+  /** Drop shadow of `outline`, in canvas px: offset (y down), blur radius;
+   *  opacity 0..1, 0 = none. */
+  shadow_dx: number;
+  shadow_dy: number;
+  shadow_blur: number;
+  shadow_color: string;
+  shadow_opacity: number;
+  /** Frame opacity 0..1. */
+  opacity: number;
 }
 
 /** Resizable divider line between two rooms. */
@@ -205,11 +223,28 @@ export interface InnerGaps {
   v: number | null;  // half_gap on horizontal dividers (gap between stacked frames)
 }
 
+/** Drop shadow of the box-model DTO; null = mixed (read) / unchanged (write). */
+export interface Shadow {
+  /** Offset in mm. */
+  distance?: number | null;
+  /** Direction the light comes from, degrees counter-clockwise from 3 o'clock
+   *  (135 = top left, shadow toward the bottom right). */
+  angle?: number | null;
+  /** Blur radius in mm. */
+  blur?: number | null;
+  color?: string | null;
+  /** 0..1; 0 = no shadow. */
+  opacity?: number | null;
+}
+
 /** Full box model for a face or the merged multi-selection. */
 export interface BoxModel {
   border: Border;
   /** Face-level rotation in degrees counter-clockwise. Absent/null = mixed (multi-selection). */
   face_rotation_deg?: number | null;
+  shadow?: Shadow;
+  /** Frame opacity 0..1. null = mixed / unchanged. */
+  opacity?: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -347,10 +382,13 @@ export type TilingStep =
  *  box — `'12%'` of its shorter side, `'12%w'` of its width, `'12%h'` of its height. */
 export type LayoutLen = number | `${number}%` | `${number}%w` | `${number}%h`;
 
-/** A frame field as the frame panel and the Randomize dialog name it. */
+/** A frame field as the frame panel and the Randomize dialog name it.
+ *  Opacities are 0..1; shadow distance and blur are lengths. */
 export type FrameField =
   | `${'margin' | 'bw' | 'radius'}-${'all' | 'v' | 'h' | 'top' | 'right' | 'bottom' | 'left'}`
-  | 'rotation';
+  | 'rotation'
+  | 'opacity'
+  | 'shadow-distance' | 'shadow-blur' | 'shadow-opacity';
 
 /** One frame operation (`LayoutOp` in layout_ops.rs) — the editor's frame
  *  tools as data. `cells` picks frames by index (a layout's cell order, or
@@ -362,6 +400,8 @@ export type LayoutOp =
   | { op: 'randomize'; field: FrameField; min: LayoutLen; max: LayoutLen; add?: boolean; cells?: number[] }
   /** Frame panel: border colour / position. */
   | { op: 'border-style'; color?: string; position?: BorderPosition; cells?: number[] }
+  /** Frame panel: shadow colour / light angle (degrees, see `Shadow`). */
+  | { op: 'shadow-style'; color?: string; angle?: number; cells?: number[] }
   /** Randomize Layout tool: random inner gaps (total, mm), rotations, shuffled layers. */
   | { op: 'randomize-layout'; gap_min: number; gap_max: number; rot_min: number; rot_max: number; cells?: number[] }
   /** "Randomize layering" button. */
@@ -390,11 +430,17 @@ export interface LayoutPreviewFrame {
   x: number; y: number; w: number; h: number;
   rotation_deg: number;
   z: number;
-  border: {
-    width_top: number; width_right: number; width_bottom: number; width_left: number;
-    color: string; position: BorderPosition;
-    radius_tl: number; radius_tr: number; radius_br: number; radius_bl: number;
-  };
+  /** The frame's shapes in page mm (as on RenderFrame). */
+  clip: RRect;
+  border: Ring | null;
+  outline: RRect;
+  border_color: string;
+  /** Widest border side in mm. */
+  border_width: number;
+  shadow: { distance: number; angle: number; blur: number; color: string; opacity: number };
+  /** Resolved shadow offset in mm (y down). */
+  shadow_offset: [number, number];
+  opacity: number;
 }
 
 export type TilingFromStepsResult =
