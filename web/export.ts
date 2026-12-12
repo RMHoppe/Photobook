@@ -14,9 +14,10 @@ import type { ExportedPdf, ExportWorkerTimings, SpreadPhases } from './export-wo
 
 export type { ExportedPdf };
 
-/** Image-buffer source: yields the original encoded bytes for each used id. */
-export type BufferSource = (usedIds: ReadonlySet<string>) =>
-  AsyncIterable<{ id: string; buffer: ArrayBuffer; width_px: number; height_px: number }>;
+/** The original file (or its bytes as a Blob) for each used id that has one.
+ *  The worker reads them page by page, so nothing is loaded up front. */
+export type ImageFileSource = (usedIds: ReadonlySet<string>) =>
+  Promise<{ id: string; blob: Blob }[]>;
 
 // --- Worker lifecycle (lazily created, recreated after a crash) ---------------
 
@@ -102,7 +103,7 @@ export interface GeneratePdfOptions {
  *  without delivering them anywhere. Throws on worker failure or abort. */
 export async function generatePdfs(
   editor: PhotobookEditor,
-  getBuffers: BufferSource,
+  getFiles: ImageFileSource,
   opts: GeneratePdfOptions,
 ): Promise<ExportedPdf[]> {
   const { onProgress, signal } = opts;
@@ -113,10 +114,7 @@ export async function generatePdfs(
   const documentJson = editor.save_state();
 
   const tImagesStart = performance.now();
-  const images: { id: string; buffer: ArrayBuffer; width_px: number; height_px: number }[] = [];
-  for await (const entry of getBuffers(usedIds)) {
-    images.push({ id: entry.id, buffer: entry.buffer, width_px: entry.width_px, height_px: entry.height_px });
-  }
+  const images = await getFiles(usedIds);
   const collectImagesMs = performance.now() - tImagesStart;
 
   // The worker's editor needs the same registered fonts as this one (text
@@ -128,8 +126,8 @@ export async function generatePdfs(
   if (signal?.aborted) throw new Error('Export cancelled');
   onProgress(0.1);
 
-  // --- Hand off to the worker. Image/font buffers are COPIED (structured
-  // clone, not transferred) so the sidebar's cached buffers stay intact. ---
+  // --- Hand off to the worker. Files and Blobs are posted as handles (no
+  // bytes copied); font buffers are copied so the editor's stay intact. ---
   const reqId = ++_exportSeq;
   const w = getWorker();
   const tWorkerStart = performance.now();
@@ -172,7 +170,7 @@ export async function generatePdfs(
 
 export async function exportPdf(
   editor: PhotobookEditor,
-  getBuffers: BufferSource,
+  getFiles: ImageFileSource,
 ): Promise<void> {
   const btn       = document.getElementById('btn-export-pdf') as HTMLButtonElement;
   const cancelBtn = document.getElementById('btn-cancel-export') as HTMLButtonElement | null;
@@ -193,7 +191,7 @@ export async function exportPdf(
   progress.hidden = false;
 
   try {
-    const pdfs = await generatePdfs(editor, getBuffers, {
+    const pdfs = await generatePdfs(editor, getFiles, {
       onProgress: setProgress,
       signal: controller.signal,
     });

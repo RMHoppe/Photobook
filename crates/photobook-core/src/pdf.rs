@@ -145,6 +145,20 @@ fn build_jobs(doc: &PhotobookDocument, target: ExportTarget) -> Vec<PageJob> {
     jobs
 }
 
+/// Ids of the photos a page job may draw: its spread's frames and background
+/// photos. A single-page job also lists the facing page's photos, which only
+/// means they are read a page early.
+fn job_image_ids<'a>(doc: &'a PhotobookDocument, job: &PageJob) -> Vec<&'a str> {
+    let Some(spread) = doc.spreads.get(job.spread_idx) else { return Vec::new() };
+    let mut ids: Vec<&str> = spread.layout.faces.values()
+        .filter_map(|f| f.image.image_id.as_deref())
+        .chain(spread.bg_images.iter().filter_map(|bg| bg.image.image_id.as_deref()))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 // ---------------------------------------------------------------------------
 // Staged export state
 // ---------------------------------------------------------------------------
@@ -156,8 +170,12 @@ fn build_jobs(doc: &PhotobookDocument, target: ExportTarget) -> Vec<PageJob> {
 pub(crate) struct PdfExportState {
     pub pdf_doc:       PdfDocumentReference,
     pub layers:        Vec<PdfLayerReference>,
-    /// Raw encoded image bytes, decoded on demand (keyed by image id).
+    /// Raw encoded image bytes, decoded on demand (keyed by image id). The
+    /// caller may stage them all up front or page by page (see
+    /// `pending_images`); each is dropped after the last job that draws it.
     pub(crate) image_src: HashMap<String, Vec<u8>>,
+    /// Index of the last job that draws each image.
+    last_use:          HashMap<String, usize>,
     /// LRU cache of decoded images, bounded by `DECODED_IMAGE_BUDGET_BYTES`.
     decoded:           HashMap<String, DecodedImage>,
     decoded_order:     std::collections::VecDeque<String>,
@@ -201,9 +219,14 @@ impl PdfExportState {
             }
         }
         let Some(bytes) = self.image_src.get(id) else { return; };
-        let decoded = jpeg_scaled_decode(bytes, need_w, need_h)
+        // The need is in displayed orientation; a quarter turn swaps the axes
+        // of the stored pixels.
+        let orientation = exif_orientation(bytes);
+        let (dec_w, dec_h) = if orientation >= 5 { (need_h, need_w) } else { (need_w, need_h) };
+        let decoded = jpeg_scaled_decode(bytes, dec_w, dec_h)
             .or_else(|| decode_image_bytes(bytes));
         let Some(decoded) = decoded else { return; };
+        let decoded = apply_orientation(decoded, orientation);
         let sz = decoded_size_bytes(&decoded);
         self.decoded.insert(id.to_string(), decoded);
         self.decoded_order.push_back(id.to_string());
@@ -215,6 +238,32 @@ impl PdfExportState {
         if let Some(pos) = self.decoded_order.iter().position(|x| x == id) {
             if let Some(s) = self.decoded_order.remove(pos) {
                 self.decoded_order.push_back(s);
+            }
+        }
+    }
+
+    /// Ids the next job draws that are not staged yet (empty when done).
+    pub(crate) fn pending_images(&self, doc: &PhotobookDocument) -> Vec<String> {
+        let Some(job) = self.jobs.get(self.next_job) else { return Vec::new() };
+        job_image_ids(doc, job).into_iter()
+            .filter(|id| !self.image_src.contains_key(*id))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Free the source bytes and decoded pixels of every image whose last
+    /// job was `job`, so memory follows the pages in flight.
+    fn release_after(&mut self, job: usize) {
+        let done: Vec<String> = self.last_use.iter()
+            .filter(|&(_, &last)| last <= job)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in done {
+            self.last_use.remove(&id);
+            self.image_src.remove(&id);
+            if let Some(d) = self.decoded.remove(&id) {
+                self.decoded_bytes = self.decoded_bytes.saturating_sub(decoded_size_bytes(&d));
+                self.decoded_order.retain(|x| *x != id);
             }
         }
     }
@@ -286,10 +335,18 @@ pub(crate) fn pdf_export_begin_with_bytes(
         layers.push(pdf_doc.get_page(pi).get_layer(li));
     }
 
+    let mut last_use = HashMap::new();
+    for (i, job) in jobs.iter().enumerate() {
+        for id in job_image_ids(doc, job) {
+            last_use.insert(id.to_string(), i);
+        }
+    }
+
     Some(PdfExportState {
         pdf_doc,
         layers,
         image_src,
+        last_use,
         decoded: HashMap::new(),
         decoded_order: std::collections::VecDeque::new(),
         decoded_bytes: 0,
@@ -596,6 +653,7 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
         );
     }
 
+    state.release_after(i);
     state.next_job += 1;
     times
 }
@@ -684,6 +742,73 @@ fn jpeg_scaled_decode(bytes: &[u8], need_w: u32, need_h: u32) -> Option<DecodedI
         _ => return None, // CMYK or other — caller falls back to full decode
     };
     Some(DecodedImage { img, is_jpeg: true, orig_w, orig_h, icc_profile: dec.icc_profile() })
+}
+
+/// Turn stored pixels into the displayed orientation (EXIF 1–8), as browsers
+/// do for every photo the editor shows. A quarter turn swaps the full-size
+/// dimensions too, so placement maths sees the photo as the canvas does.
+fn apply_orientation(d: DecodedImage, orientation: u8) -> DecodedImage {
+    let img = match orientation {
+        2 => d.img.fliph(),
+        3 => d.img.rotate180(),
+        4 => d.img.flipv(),
+        5 => d.img.rotate90().fliph(),  // transpose
+        6 => d.img.rotate90(),
+        7 => d.img.rotate90().flipv(),  // transverse
+        8 => d.img.rotate270(),
+        _ => return d,
+    };
+    let (orig_w, orig_h) = if orientation >= 5 { (d.orig_h, d.orig_w) } else { (d.orig_w, d.orig_h) };
+    DecodedImage { img, orig_w, orig_h, ..d }
+}
+
+/// EXIF orientation (1–8) of a JPEG, 1 when it has none.
+fn exif_orientation(bytes: &[u8]) -> u8 {
+    jpeg_exif(bytes).and_then(tiff_orientation).unwrap_or(1)
+}
+
+/// The TIFF block of a JPEG's EXIF segment (APP1 "Exif\0\0").
+fn jpeg_exif(b: &[u8]) -> Option<&[u8]> {
+    if b.get(0..2)? != [0xFF, 0xD8] { return None; }
+    let mut i = 2;
+    while i + 4 <= b.len() {
+        if b[i] != 0xFF { return None; }
+        let marker = b[i + 1];
+        match marker {
+            0xFF => { i += 1; continue; }                    // fill byte
+            0xDA | 0xD9 => return None,                      // scan data / end
+            0x01 | 0xD0..=0xD7 => { i += 2; continue; }      // no length
+            _ => {}
+        }
+        let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
+        if len < 2 { return None; }
+        let seg = b.get(i + 4..i + 2 + len)?;
+        if marker == 0xE1 && seg.starts_with(b"Exif\0\0") { return Some(&seg[6..]); }
+        i += 2 + len;
+    }
+    None
+}
+
+/// Orientation tag (0x0112) of IFD0 in a TIFF block.
+fn tiff_orientation(t: &[u8]) -> Option<u8> {
+    let le = match t.get(0..2)? { b"II" => true, b"MM" => false, _ => return None };
+    let u16_at = |o: usize| t.get(o..o + 2).map(|s| {
+        if le { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) }
+    });
+    let u32_at = |o: usize| t.get(o..o + 4).map(|s| {
+        let a = [s[0], s[1], s[2], s[3]];
+        if le { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) }
+    });
+    let ifd = u32_at(4)? as usize;
+    for k in 0..u16_at(ifd)? as usize {
+        let entry = ifd + 2 + 12 * k;
+        if u16_at(entry)? == 0x0112 {
+            // A SHORT value sits left-justified in the entry's value field.
+            let v = u16_at(entry + 8)?;
+            return (1..=8).contains(&v).then_some(v as u8);
+        }
+    }
+    None
 }
 
 /// Convert only the final print-sized pixels. Untagged images keep the existing
@@ -1679,6 +1804,92 @@ mod tests {
         let doc = doc_single_frame(None);
         let pdf = export_pdf(&doc, "[]", &FontRegistry::new());
         assert_valid_pdf(&pdf);
+    }
+
+    /// A 40×20 JPEG, red on the left half and blue on the right, with an EXIF
+    /// orientation tag in the given byte order.
+    fn oriented_jpeg(orientation: u16, little_endian: bool) -> Vec<u8> {
+        use image::codecs::jpeg::JpegEncoder;
+        let img = image::RgbImage::from_fn(40, 20, |x, _| {
+            if x < 20 { image::Rgb([255, 0, 0]) } else { image::Rgb([0, 0, 255]) }
+        });
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 95).encode_image(&img).unwrap();
+        let (w16, w32): (fn(u16) -> [u8; 2], fn(u32) -> [u8; 4]) = if little_endian {
+            (u16::to_le_bytes, u32::to_le_bytes)
+        } else {
+            (u16::to_be_bytes, u32::to_be_bytes)
+        };
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(if little_endian { b"II" } else { b"MM" });
+        tiff.extend_from_slice(&w16(42));
+        tiff.extend_from_slice(&w32(8));
+        tiff.extend_from_slice(&w16(1));                    // one entry
+        tiff.extend_from_slice(&w16(0x0112));
+        tiff.extend_from_slice(&w16(3));                    // SHORT
+        tiff.extend_from_slice(&w32(1));
+        tiff.extend_from_slice(&w16(orientation));
+        tiff.extend_from_slice(&[0, 0]);
+        tiff.extend_from_slice(&w32(0));                    // no next IFD
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&tiff);
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        out.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    #[test]
+    fn exif_orientation_turns_the_decoded_photo_upright() {
+        for le in [true, false] {
+            let bytes = oriented_jpeg(6, le);
+            assert_eq!(exif_orientation(&bytes), 6);
+            let d = apply_orientation(decode_image_bytes(&bytes).unwrap(), 6);
+            assert_eq!((d.img.width(), d.img.height()), (20, 40));
+            assert_eq!((d.orig_w, d.orig_h), (20, 40));
+            // A quarter turn clockwise puts the stored left (red) half on top.
+            let rgb = d.img.to_rgb8();
+            let top = rgb.get_pixel(10, 5);
+            let bottom = rgb.get_pixel(10, 35);
+            assert!(top[0] > 200 && top[2] < 60, "top {top:?}");
+            assert!(bottom[2] > 200 && bottom[0] < 60, "bottom {bottom:?}");
+        }
+        assert_eq!(exif_orientation(&oriented_jpeg(1, true)), 1);
+        let (b64, _) = make_jpeg(8, 8);
+        use base64::Engine;
+        let plain = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        assert_eq!(exif_orientation(&plain), 1);
+    }
+
+    #[test]
+    fn staged_images_follow_the_pages() {
+        let mut doc = doc_single_frame(Some("a"));
+        doc.add_spread();
+        let last = doc.spreads.len() - 1;
+        let face_id = *doc.spreads[last].layout.faces.keys().next().unwrap();
+        doc.spreads[last].layout.faces.get_mut(&face_id).unwrap().image.image_id = Some("b".into());
+        let (b64, _) = make_jpeg(64, 64);
+        use base64::Engine;
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+
+        let mut state = pdf_export_begin_with_bytes(
+            &doc, HashMap::new(), FontRegistry::new(), ExportTarget::All,
+        ).unwrap();
+        let mut seen = Vec::new();
+        while state.next_job < state.jobs.len() {
+            for id in state.pending_images(&doc) {
+                seen.push(id.clone());
+                state.image_src.insert(id, jpeg.clone());
+            }
+            assert!(state.image_src.len() <= 1, "only the page in flight is held");
+            pdf_export_spread_one(&mut state, &doc);
+            // Each photo sits on one page, so it is gone once that page is done.
+            assert!(state.image_src.is_empty());
+        }
+        assert_eq!(seen, ["a", "b"]);
+        assert!(state.image_src.is_empty() && state.decoded.is_empty());
+        assert_valid_pdf(&pdf_export_finish(state));
     }
 
     #[test]

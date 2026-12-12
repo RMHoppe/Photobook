@@ -49,13 +49,6 @@ import { decodeProxy } from './proxy-decode.js';
 import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, IMAGE_EXTS, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
 import { LruCache, rasterBytes } from './lru.js';
 
-export interface ImageBufferEntry {
-  id: string;
-  buffer: ArrayBuffer;
-  width_px: number;
-  height_px: number;
-}
-
 /** Image browser order: file name (natural: IMG_2 before IMG_10), capture
  *  time (EXIF, else file time, as auto-layout reads it) or file size. */
 export type ImageSortKey = 'name' | 'date' | 'size';
@@ -1039,7 +1032,7 @@ export class ImageSidebar {
 
   /**
    * Returns the raw file bytes for `id`, reading from disk on first call.
-   * Used for PDF export. May return null if the handle is no longer valid.
+   * May return null if the handle is no longer valid.
    */
   async getBuffer(id: string): Promise<ArrayBuffer | null> {
     if (this._buffers.has(id)) return this._buffers.get(id)!;
@@ -1174,23 +1167,18 @@ export class ImageSidebar {
   }
 
   /**
-   * Async generator that yields buffer entries for the given set of image IDs.
-   * All files are fetched in parallel to minimise I/O wait. Suitable for PDF export.
+   * The file (or, for a buffer-loaded image, its bytes as a Blob) of each
+   * used image that has one, for PDF export. Nothing is read here: the export
+   * worker reads each photo when its page comes up.
    */
-  async *buffersForExport(usedIds: ReadonlySet<string>): AsyncGenerator<ImageBufferEntry> {
+  async filesForExport(usedIds: ReadonlySet<string>): Promise<{ id: string; blob: Blob }[]> {
     const allIds = [...new Set([...this._handles.keys(), ...this._fallbackFiles.keys(), ...this._loadedIds])];
     const ids = allIds.filter(id => usedIds.has(id));
-
-    const results = await Promise.all(ids.map(async (id) => {
-      const buf = await this.getBuffer(id);
-      if (!buf) return null;
-      const dims = await this.ensureDimensions(id);
-      return { id, buffer: buf, width_px: dims?.[0] ?? 0, height_px: dims?.[1] ?? 0 };
+    const files = await Promise.all(ids.map(async id => {
+      const blob = await this._fileOrBlob(id).catch(() => null);
+      return blob ? { id, blob } : null;
     }));
-
-    for (const entry of results) {
-      if (entry) yield entry;
-    }
+    return files.filter((f): f is { id: string; blob: Blob } => f !== null);
   }
 }
 

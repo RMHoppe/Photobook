@@ -1929,7 +1929,7 @@ document.getElementById('btn-export-pdf')!.addEventListener('click', async () =>
   const orderBtn = document.getElementById('btn-order-book') as HTMLButtonElement;
   orderBtn.disabled = true;
   try {
-    await exportPdf(editor, (usedIds) => sidebar.buffersForExport(usedIds));
+    await exportPdf(editor, (usedIds) => sidebar.filesForExport(usedIds));
   } finally {
     refreshOrderButton();
   }
@@ -1941,7 +1941,7 @@ document.getElementById('btn-export-pdf')!.addEventListener('click', async () =>
 
 const orderDialog = new OrderDialog({
   editor,
-  getBuffers: (usedIds) => sidebar.buffersForExport(usedIds),
+  getFiles: (usedIds) => sidebar.filesForExport(usedIds),
   getSettings: currentProjectSettings,
   getProjectName: () => lastSaveName,
   // The export worker is shared — while an order is generating, block plain export.

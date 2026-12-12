@@ -1,8 +1,11 @@
 // export-worker.ts — runs the PDF export off the main thread.
 //
 // The main thread stays responsive: this worker owns its own WASM instance,
-// rebuilds the document via `load_state`, stages raw image bytes and registers
-// the main thread's fonts (no base64 overhead), and runs PDF generation here. A Rust panic aborts only
+// rebuilds the document via `load_state`, registers the main thread's fonts
+// and runs PDF generation here. Photos arrive as File/Blob handles (posting
+// them copies no pixels); each page reads only the photos it draws, and Rust
+// frees them after their last page, so memory stays flat for any book size.
+// A Rust panic aborts only
 // this worker (the main editor survives); the orchestrator recreates the worker
 // on error.
 
@@ -16,7 +19,7 @@ interface WorkerCtx {
 }
 const ctx = self as unknown as WorkerCtx;
 
-interface ExportImage { id: string; buffer: ArrayBuffer; width_px: number; height_px: number; }
+interface ExportImage { id: string; blob: Blob; }
 interface ExportFont  { family: string; bold: boolean; italic: boolean; buffer: ArrayBuffer; }
 interface ExportRequest {
   type: 'export';
@@ -80,12 +83,21 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
     }
     const loadStateMs = performance.now() - t;
 
-    // Stage raw bytes directly — no base64 encoding, no intermediate JSON string.
-    t = performance.now();
-    for (const im of msg.images) {
-      editor.pdf_stage_image(im.id, new Uint8Array(im.buffer));
-    }
-    const stageImagesMs = performance.now() - t;
+    const blobs = new Map(msg.images.map(im => [im.id, im.blob]));
+    let stageImagesMs = 0;
+    // Read the photos the next page draws (raw encoded bytes, no base64). An
+    // unreadable file leaves its frames empty, as a missing photo does.
+    const stagePending = async (): Promise<void> => {
+      const t0 = performance.now();
+      const ids = JSON.parse(editor.pdf_export_pending_images()) as string[];
+      const reads = await Promise.all(ids.map(async id => {
+        const blob = blobs.get(id);
+        try { return blob ? { id, bytes: new Uint8Array(await blob.arrayBuffer()) } : null; }
+        catch { return null; }
+      }));
+      for (const r of reads) if (r) editor.pdf_stage_image(r.id, r.bytes);
+      stageImagesMs += performance.now() - t0;
+    };
 
     t = performance.now();
     for (const f of msg.fonts) {
@@ -96,9 +108,8 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
     // 0.0–0.15 covers staging/setup; spreads fill the remaining 0.15–1.0.
     ctx.postMessage({ type: 'progress', reqId, fraction: 0.15 });
 
-    // A split export runs the staged pipeline twice (cover, then body); the
-    // staged image bytes are handed back by pdf_export_finish (fonts stay
-    // registered) so the second pass needs no re-staging.
+    // A split export runs the pipeline twice (cover, then body); fonts stay
+    // registered and each pass stages its own pages' photos.
     const settings = JSON.parse(editor.get_export_settings()) as { split_cover: boolean };
     const passes: { target: string; name: string }[] = settings.split_cover
       ? [{ target: 'cover', name: 'photobook-cover.pdf' },
@@ -117,6 +128,7 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
       beginMs += performance.now() - t;
 
       for (let i = 0; i < total; i++) {
+        await stagePending();
         const ts = performance.now();
         const phasesJson = editor.pdf_export_spread();
         perSpreadMs.push(performance.now() - ts);

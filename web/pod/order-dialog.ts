@@ -8,7 +8,7 @@
 import type { PhotobookEditor } from '../pkg/photobook_core.js';
 import type { PrintShopSpec, ProjectSettingsData } from '../types.js';
 import { getSpreadsInfo, getPageSizeMm } from '../wasm-bridge.js';
-import { generatePdfs, type BufferSource } from '../export.js';
+import { generatePdfs, type ImageFileSource } from '../export.js';
 import { showToast } from '../toast.js';
 import { readPodOrders, upsertPodOrder, type PodOrderRecord } from '../persist.js';
 import type { OrderProvider, ProviderProduct, Quote, OrderPhase } from './provider.js';
@@ -21,7 +21,7 @@ const TERMINAL_PHASES: ReadonlySet<string> = new Set(['paid', 'failed', 'cancell
 
 export interface OrderDialogDeps {
   editor: PhotobookEditor;
-  getBuffers: BufferSource;
+  getFiles: ImageFileSource;
   getSettings: () => ProjectSettingsData;
   getProjectName: () => string;
   /** Called while an order is generating so the export button can be disabled. */
@@ -286,7 +286,7 @@ export class OrderDialog {
     const phase = () => this.dialog.querySelector<HTMLElement>('#od-phase');
     try {
       const ph = phase(); if (ph) ph.textContent = 'Rendering print-ready PDF…';
-      const pdfs = await generatePdfs(this.deps.editor, this.deps.getBuffers, {
+      const pdfs = await generatePdfs(this.deps.editor, this.deps.getFiles, {
         onProgress: (f) => { const b = bar(); if (b) b.style.width = `${Math.round(f * 100)}%`; },
         signal: this.abort.signal,
       });
@@ -341,7 +341,7 @@ export class OrderDialog {
     try {
       // PDF generation maps to 0–50 % of the bar.
       setPhase('Rendering PDF…');
-      const pdfs = await generatePdfs(this.deps.editor, this.deps.getBuffers, {
+      const pdfs = await generatePdfs(this.deps.editor, this.deps.getFiles, {
         onProgress: (f) => setBar(f * 0.5),
         signal: this.abort.signal,
       });

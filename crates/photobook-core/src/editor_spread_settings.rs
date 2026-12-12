@@ -368,10 +368,24 @@ impl PhotobookEditor {
         crate::pdf::export_pdf(&self.doc, images_json, &self.fonts)
     }
 
-    /// Stage raw image bytes for the next `pdf_export_begin_v2` call.
+    /// Stage raw image bytes: before `pdf_export_begin_target` for the whole
+    /// export, or during it for the next page (see `pdf_export_pending_images`).
     /// The bytes are the original encoded file (JPEG, PNG, …); no base64 needed.
     pub fn pdf_stage_image(&mut self, id: &str, bytes: Vec<u8>) {
-        self.pdf_staged_images.insert(id.to_string(), bytes);
+        match self.pdf_state.as_mut() {
+            Some(state) => { state.image_src.insert(id.to_string(), bytes); }
+            None => { self.pdf_staged_images.insert(id.to_string(), bytes); }
+        }
+    }
+
+    /// JSON array of the image ids the next `pdf_export_spread` draws that are
+    /// not staged yet. Staging page by page keeps only the photos in flight in
+    /// memory; each is freed after its last page.
+    pub fn pdf_export_pending_images(&self) -> String {
+        let ids = self.pdf_state.as_ref()
+            .map(|s| s.pending_images(&self.doc))
+            .unwrap_or_default();
+        serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())
     }
 
     /// Phase 1 of the staged export using pre-staged raw bytes (no base64/JSON overhead).
