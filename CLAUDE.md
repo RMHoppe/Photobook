@@ -112,7 +112,7 @@ web/
   docs-panel.ts                 # In-app documentation modal (fetches web/docs/*.md)
   fonts.ts                      # Bundled Noto Sans + local fonts: FontFace registration and font bytes into the Rust registry
   lru.ts                        # Generic LRU cache used for image proxies and buffers
-  margin-mode-controller.ts     # Linked/per-side margin mode toggle UI
+  margin-mode-controller.ts     # SidesEditor: the one All/Paired/Each (or All/H/V) editor for border widths, radii, outer margins, inner gaps, divider gaps
   randomize-dialog.ts           # Per-field min/max randomize dialog
   auto-layout-dialog.ts         # Footer photo drop → settings, live plan preview, insert spreads / re-flow a spread
   image-drop.ts                 # Reads image drags (sidebar tiles / OS files) from a DataTransfer

@@ -700,9 +700,15 @@ function wireRightSidebar() {
 
   const dividerPanel = new DividerPanel(
     panelDivider,
-    (halfV) => { undoManager.snapshot(); editor.set_selected_segment_half_gap_a(halfV); editor.set_selected_segment_half_gap_b(halfV); redraw(); },
-    (axis, v) => { undoManager.snapshot(); setSelectedSegmentHalfGapAAxis(editor, axis, v); redraw(); },
-    (axis, v) => { undoManager.snapshot(); setSelectedSegmentHalfGapBAxis(editor, axis, v); redraw(); },
+    (gaps) => {
+      undoManager.snapshot();
+      for (const axis of ['h', 'v'] as const) {
+        const g = gaps[axis];
+        if (g?.a != null) setSelectedSegmentHalfGapAAxis(editor, axis, g.a);
+        if (g?.b != null) setSelectedSegmentHalfGapBAxis(editor, axis, g.b);
+      }
+      redraw();
+    },
     (v) => { undoManager.snapshot(); editor.set_boundary_chain_gap(editor.get_selected_segment(), v); redraw(); },
   );
 

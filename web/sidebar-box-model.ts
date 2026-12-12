@@ -6,7 +6,7 @@
 import type { BoxModel } from './types.js';
 import { debounce } from './utils.js';
 import { numField, numFieldWithDice, colorField, selectField, bindInputs, setNumField, readNumField } from './ui-fields.js';
-import { MarginModeController, marginSectionHtml, type MarginMode, type Sides, type SideLabels, detectSidesMode } from './margin-mode-controller.js';
+import { SidesEditor, sidesModes, sidesValues, type Sides, type SideKey } from './margin-mode-controller.js';
 
 // Defaults applied when a toggleable section is first enabled, so the effect is
 // immediately visible instead of a no-op zero.
@@ -23,22 +23,20 @@ export class BoxModelEditor {
   private _multiSel = false;
   private onLayerRandomize: () => void;
   private _built = false;
-  private _borderWidthCtrl!: MarginModeController;
-  private _radiusCtrl!: MarginModeController;
+  private readonly _bw = new SidesEditor<SideKey>('bw', sidesModes(), (name, label) => numFieldWithDice(name, label));
+  private readonly _radius = new SidesEditor<SideKey>('radius', sidesModes({
+    v: 'TL + BR', h: 'TR + BL',
+    top: 'Top-left', right: 'Top-right', bottom: 'Bot-right', left: 'Bot-left', corners: true,
+  }), (name, label) => numFieldWithDice(name, label));
   /** Widths a toggleable section had when it was switched off, restored when
    *  it is switched back on (instead of the default). */
   private _switchedOff: Partial<Record<string, Sides>> = {};
   /** Shadow opacity when the Shadow section was switched off. */
   private _shadowOffOpacity: number | null = null;
-  /** Side mode the user picked per namespace, for the current selection:
-   *  refreshes keep it instead of snapping back to the detected mode. */
-  private _chosenMode: Partial<Record<string, MarginMode>> = {};
   private _selectionKey: string | undefined;
-  /** Per-side values the fields were last filled from, per namespace. */
-  private _shownSides: Partial<Record<string, Sides>> = {};
   private readonly _groups = [
-    { group: 'border', ctrl: () => this._borderWidthCtrl, ns: 'bw',     def: BORDER_DEFAULT_MM },
-    { group: 'radius', ctrl: () => this._radiusCtrl,      ns: 'radius', def: RADIUS_DEFAULT_MM },
+    { group: 'border', sides: this._bw,     def: BORDER_DEFAULT_MM },
+    { group: 'radius', sides: this._radius, def: RADIUS_DEFAULT_MM },
   ];
 
   constructor(
@@ -64,10 +62,9 @@ export class BoxModelEditor {
    *  modes to what the values show. */
   update(boxModelJson: string, zIndex?: number, selectionCount = 1, selectionKey?: string): void {
     const bm = JSON.parse(boxModelJson) as BoxModel;
-    if (selectionKey !== this._selectionKey) {
-      this._selectionKey = selectionKey;
-      this._chosenMode = {};
-    }
+    // A new selection shows each group in the mode its values call for.
+    const reset = selectionKey !== this._selectionKey;
+    this._selectionKey = selectionKey;
 
     if (!this._built || this.containerEl.dataset.panel !== 'boxmodel') this._build();
 
@@ -87,14 +84,14 @@ export class BoxModelEditor {
       bottom: border.width_bottom ?? null,
       left:   border.width_left   ?? null,
     };
-    this._updateSidesUI(this._borderWidthCtrl, 'bw', bw);
+    this._bw.show(sidesValues(bw), { reset });
     const rad: Sides = {
       top:    border.radius_tl ?? null,
       right:  border.radius_tr ?? null,
       bottom: border.radius_br ?? null,
       left:   border.radius_bl ?? null,
     };
-    this._updateSidesUI(this._radiusCtrl, 'radius', rad);
+    this._radius.show(sidesValues(rad), { reset });
     this._set('border-color',    border.color    ?? null);
     this._set('border-position', border.position ?? null);
 
@@ -184,18 +181,16 @@ export class BoxModelEditor {
     if (group === 'shadow') { this._onShadowToggle(enabled); return; }
     const g = this._groups.find(g => g.group === group);
     if (!g) return;
-    const ctrl = g.ctrl();
     const sides = ['top', 'right', 'bottom', 'left'] as const;
-    const cur = this._readCurrentSides(ctrl, g.ns);
+    const cur = g.sides.read();
     if (enabled) {
       const allZero = sides.every(k => cur[k] !== null && (cur[k] as number) <= 0);
       if (allZero) {
         const prev = this._switchedOff[group];
         if (prev) {
-          this._updateSidesUI(ctrl, g.ns, prev);
+          g.sides.show(sidesValues(prev), { reset: true });
         } else {
-          ctrl.setMode('all');
-          this._setOffset(`${g.ns}-all`, g.def);
+          g.sides.show({ top: g.def, right: g.def, bottom: g.def, left: g.def }, { mode: 'all' });
         }
       }
       delete this._switchedOff[group];
@@ -203,8 +198,7 @@ export class BoxModelEditor {
       // Remember concrete, non-zero widths (a mixed selection can't be restored).
       const known = sides.every(k => cur[k] !== null) && sides.some(k => (cur[k] as number) > 0);
       if (known) this._switchedOff[group] = { ...cur };
-      ctrl.setMode('all');
-      this._setOffset(`${g.ns}-all`, 0);
+      g.sides.show({ top: 0, right: 0, bottom: 0, left: 0 }, { mode: 'all' });
     }
     this._applyEnableVisibility();
     this._emit();
@@ -234,8 +228,8 @@ export class BoxModelEditor {
   /** Derive each toggleable section's enabled state from its current values and
    *  reflect it in the checkbox + body visibility. */
   private _applyEnableVisibility(): void {
-    for (const { group, ctrl, ns } of this._groups) {
-      const cur = this._readCurrentSides(ctrl(), ns);
+    for (const { group, sides } of this._groups) {
+      const cur = sides.read();
       const on = (['top', 'right', 'bottom', 'left'] as const)
         .some(k => cur[k] === null || (cur[k] as number) > 0);
       this._setSectionEnabled(group, on);
@@ -263,7 +257,7 @@ export class BoxModelEditor {
           <label class="bm-switch"><input type="checkbox" data-enable="border" /><span class="bm-switch-track"></span></label>
         </div>
         <div class="bm-enable-body">
-          ${marginSectionHtml('Width (mm)', (name, label) => numFieldWithDice(name, label), 'bw')}
+          ${this._bw.sectionHtml('Width (mm)')}
           <div class="bm-grid" style="margin-top:4px">
             ${colorField('border-color', 'Color')}
             ${selectField('border-position', 'Position', [
@@ -280,10 +274,7 @@ export class BoxModelEditor {
           <label class="bm-switch"><input type="checkbox" data-enable="radius" /><span class="bm-switch-track"></span></label>
         </div>
         <div class="bm-enable-body">
-          ${marginSectionHtml('Radius (mm)', (name, label) => numFieldWithDice(name, label), 'radius', {
-            v: 'TL + BR', h: 'TR + BL',
-            top: 'Top-left', right: 'Top-right', bottom: 'Bot-right', left: 'Bot-left', corners: true,
-          } as SideLabels)}
+          ${this._radius.sectionHtml('Radius (mm)')}
         </div>
       </div>
       <div class="bm-section" data-section="shadow">
@@ -359,11 +350,9 @@ export class BoxModelEditor {
       if (btn) setTimeout(() => { btn.hidden = true; }, 150);
     });
 
-    this._borderWidthCtrl = new MarginModeController(this.containerEl, 'bw');
-    this._borderWidthCtrl.bindButtons(mode => this._setSidesMode(this._borderWidthCtrl, 'bw', mode));
-
-    this._radiusCtrl = new MarginModeController(this.containerEl, 'radius');
-    this._radiusCtrl.bindButtons(mode => this._setSidesMode(this._radiusCtrl, 'radius', mode));
+    // Edits reach _emit through bindInputs above.
+    this._bw.bind(this.containerEl);
+    this._radius.bind(this.containerEl);
   }
 
   // ---------------------------------------------------------------------------
@@ -386,70 +375,9 @@ export class BoxModelEditor {
     return readNumField(this.containerEl, name);
   }
 
-  // ---------------------------------------------------------------------------
-  // Shared sides helpers — used for both margin ('margin') and border width ('bw')
-  // ---------------------------------------------------------------------------
-
-  private _updateSidesUI(ctrl: MarginModeController, ns: string, m: Sides): void {
-    this._shownSides[ns] = { ...m };
-    ctrl.setMode(this._chosenMode[ns] ?? detectSidesMode(m));
-    this._renderSides(ctrl, ns, m);
-  }
-
-  /** Fill the active pane's fields from the per-side values; a coarser mode
-   *  than the values need shows the differing fields as mixed (writing a
-   *  value there sets every side it covers). */
-  private _renderSides(ctrl: MarginModeController, ns: string, m: Sides): void {
-    if (ctrl.mode === 'all') {
-      const same = m.top === m.right && m.right === m.bottom && m.bottom === m.left;
-      this._setOffset(`${ns}-all`, same ? m.top : null);
-    } else if (ctrl.mode === 'xy') {
-      this._setOffset(`${ns}-v`, m.top === m.bottom ? m.top : null);
-      this._setOffset(`${ns}-h`, m.right === m.left ? m.right : null);
-    } else {
-      this._setOffset(`${ns}-top`,    m.top);
-      this._setOffset(`${ns}-right`,  m.right);
-      this._setOffset(`${ns}-bottom`, m.bottom);
-      this._setOffset(`${ns}-left`,   m.left);
-    }
-  }
-
-  /** Switching the side mode only changes how the values are shown — it never
-   *  writes them, so All ↔ Each round-trips keep per-side values. Only a value
-   *  typed in a field is written. */
-  private _setSidesMode(ctrl: MarginModeController, ns: string, mode: MarginMode): void {
-    // Values typed but not yet reported by a refresh win over the last shown ones.
-    const typed = this._readCurrentSides(ctrl, ns);
-    const last = this._shownSides[ns];
-    const sides = (['top', 'right', 'bottom', 'left'] as const);
-    const m = Object.fromEntries(sides.map(k => [k, typed[k] ?? last?.[k] ?? null])) as Sides;
-    this._shownSides[ns] = m;
-    ctrl.setMode(mode);
-    this._chosenMode[ns] = mode;
-    this._renderSides(ctrl, ns, m);
-  }
-
-  private _readCurrentSides(ctrl: MarginModeController, ns: string): Sides {
-    if (ctrl.mode === 'all') {
-      const v = this._gOffset(`${ns}-all`);
-      return { top: v, right: v, bottom: v, left: v };
-    }
-    if (ctrl.mode === 'xy') {
-      const v = this._gOffset(`${ns}-v`);
-      const h = this._gOffset(`${ns}-h`);
-      return { top: v, right: h, bottom: v, left: h };
-    }
-    return {
-      top:    this._gOffset(`${ns}-top`),
-      right:  this._gOffset(`${ns}-right`),
-      bottom: this._gOffset(`${ns}-bottom`),
-      left:   this._gOffset(`${ns}-left`),
-    };
-  }
-
   private _emit = debounce(() => {
-    const bw  = this._readCurrentSides(this._borderWidthCtrl, 'bw');
-    const rad = this._readCurrentSides(this._radiusCtrl, 'radius');
+    const bw  = this._bw.read();
+    const rad = this._radius.read();
     const bm = {
       border: {
         width_top:    bw.top,

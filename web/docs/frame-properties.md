@@ -26,9 +26,10 @@ The four sides (top, right, bottom, left) can be controlled independently or lin
 | Link mode | Behaviour |
 |-----------|-----------|
 | **All** | One value applies to all four sides |
-| **X / Y** | Horizontal pair and vertical pair controlled separately |
-| **Paired** | Opposite sides linked (top↔bottom, left↔right) |
-| *(unlinked)* | Each side set independently |
+| **Paired** | Opposite sides linked: *Vertical* sets top and bottom, *Horizontal* left and right |
+| **Each** | Each side set independently |
+
+Switching the mode only changes how the values are shown; it never changes the frame. A field reads *Mixed* when the sides it covers differ (or the selected frames do), and typing a value there sets them all. Border widths, corner radii, outer margins, inner gaps and divider gaps all work this way.
 
 Negative margins are supported — useful for intentionally bleeding an image beyond the frame edge.
 
@@ -123,7 +124,7 @@ Enter a value in mm to apply a uniform inset margin to all selected frames at on
 | Mode | Behaviour |
 |------|-----------|
 | All | One value for all four sides |
-| X / Y | Horizontal and vertical pairs set separately |
+| Paired | Top + bottom and left + right set separately |
 | Each | All four sides set independently |
 
 The dialog stays open while you continue working. Click the button again or deselect all frames to close it.
@@ -134,8 +135,8 @@ Select two or more frames and click the **Inner Gaps** button (border-inner icon
 
 | Mode | Behaviour |
 |------|-----------|
-| All | Same gap for horizontal and vertical dividers |
-| H / V | Horizontal and vertical gaps set separately |
+| All | Same gap everywhere |
+| Paired | The gaps between columns (↔) and between rows (↕) set separately |
 
 The dialog stays open while you work. Click the button again or reduce the selection to fewer than two frames to close it.
 

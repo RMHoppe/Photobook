@@ -65,7 +65,7 @@ A **divider** is the boundary line between two frames. You can drag it to resize
 
 ### Selecting a divider
 
-Click on any divider line to select it. The right sidebar shows a **Gap** control — the visible spacing between the two frames in millimetres (0–50 mm).
+Click on any divider line to select it. The right sidebar shows the **Gap** on each side of the divider in millimetres: the space between the line and the frame on that side, so the visible gap between the two frames is the sum of both. **All** sets every side of every selected divider to one value; **H** shows the gaps above and below the horizontal dividers, **V** the gaps left and right of the vertical ones. A field reads *Mixed* when the dividers it covers differ; typing a value there sets them all.
 
 Ctrl/Cmd + Click adds a divider to an existing selection.
 
