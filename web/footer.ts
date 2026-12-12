@@ -341,11 +341,15 @@ export class Footer {
     // Pure read — does not mutate current_spread or selection.
     const renderList = getThumbnailData(editor, spreadIdx, layoutW, H);
 
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, W, H);
+    // Page colours (single pages keep left == right), then background photos,
+    // resolved against the whole thumbnail (trim only).
+    const bgs = getThumbnailBackgrounds(editor, spreadIdx, W);
+    ctx.fillStyle = bgs?.left_bg || '#fff';
+    ctx.fillRect(0, 0, W / 2, H);
+    ctx.fillStyle = bgs?.right_bg || '#fff';
+    ctx.fillRect(W / 2, 0, W - W / 2, H);
 
-    // Background photos, resolved against the whole thumbnail (trim only).
-    for (const bg of getThumbnailBackgrounds(editor, spreadIdx, W)) {
+    for (const bg of bgs?.images ?? []) {
       if (bg.opacity <= 0) continue;
       const img = imageCache.get(bg.image_id);
       if (!img) { this._awaitImage(bg.image_id, spreadIdx); continue; }

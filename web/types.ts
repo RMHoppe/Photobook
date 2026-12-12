@@ -152,6 +152,14 @@ export interface BackgroundImage {
   opacity: number;
 }
 
+/** Page colours and background photos of one footer thumbnail
+ *  (get_thumbnail_backgrounds); photos in thumbnail px, trim only. */
+export interface ThumbnailBackground {
+  left_bg: string;
+  right_bg: string;
+  images: ResolvedBackground[];
+}
+
 /** A background photo resolved in canvas px: `rect` is its page(s) incl.
  *  bleed, the rect it is cover-fitted into and clipped to. */
 export interface ResolvedBackground {

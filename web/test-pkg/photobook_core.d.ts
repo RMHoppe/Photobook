@@ -303,7 +303,8 @@ export class PhotobookEditor {
      */
     get_text_elements(): string;
     /**
-     * Background photos of a spread for its footer thumbnail, in px of a
+     * Page colours and background photos of a spread for its footer
+     * thumbnail (`ThumbnailBackground` in types.ts), photos in px of a
      * `thumb_w`-wide thumbnail of the whole spread (trim only, no bleed).
      */
     get_thumbnail_backgrounds(spread_idx: number, thumb_w: number): string;

@@ -854,7 +854,11 @@ pub(crate) mod test_impls {
         assert_eq!(delta["full"]["backgrounds"][0]["opacity"].as_f64(), Some(0.5));
         // Footer thumbnails get the trim-only rects.
         let thumbs: serde_json::Value = serde_json::from_str(&ed.get_thumbnail_backgrounds(1, 84.0)).unwrap();
-        assert_eq!(thumbs[0]["rect"]["x"].as_f64(), Some(42.0));
+        assert_eq!(thumbs["images"][0]["rect"]["x"].as_f64(), Some(42.0));
+        // ... together with the page colours, which the strip has no other fresh source for.
+        ed.set_spread_left_bg("#123456");
+        let thumbs: serde_json::Value = serde_json::from_str(&ed.get_thumbnail_backgrounds(1, 84.0)).unwrap();
+        assert_eq!(thumbs["left_bg"], "#123456");
     }
 
     pub fn bg_image_edits_are_undoable() {

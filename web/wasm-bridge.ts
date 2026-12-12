@@ -10,7 +10,7 @@ import type {
   SpreadInfo, SpreadSummary, PageSize, ExportSettings,
   PreflightRules, PreflightIssue,
   RenderFrame, Divider, LowDpiFrame, FrameImageInfo,
-  BoxModel, FrameTransform, BackgroundImage, ResolvedBackground, ImageTarget,
+  BoxModel, FrameTransform, BackgroundImage, ResolvedBackground, ThumbnailBackground, ImageTarget,
   ImageCoverResult, TextElement, ResolvedTextElement, FontFaceRef, PageNumbering,
   ResolvedSpread, SpreadDelta, XJunction, ChainHalfGaps, MultiDividerGaps,
   MarginInsets,
@@ -275,8 +275,8 @@ export function getThumbnailData(editor: PhotobookEditor, spreadIdx: number, w: 
 }
 
 /** Background photos of a spread in px of a `w`-wide thumbnail of the whole spread. */
-export function getThumbnailBackgrounds(editor: PhotobookEditor, spreadIdx: number, w: number): ResolvedBackground[] {
-  return JSON.parse(editor.get_thumbnail_backgrounds(spreadIdx, w)) as ResolvedBackground[];
+export function getThumbnailBackgrounds(editor: PhotobookEditor, spreadIdx: number, w: number): ThumbnailBackground | null {
+  return JSON.parse(editor.get_thumbnail_backgrounds(spreadIdx, w)) as ThumbnailBackground | null;
 }
 
 export function getDirtySpreadIndices(editor: PhotobookEditor): number[] {

@@ -202,14 +202,19 @@ impl PhotobookEditor {
         serde_json::to_string(&frames).unwrap_or_else(|_| "[]".into())
     }
 
-    /// Background photos of a spread for its footer thumbnail, in px of a
+    /// Page colours and background photos of a spread for its footer
+    /// thumbnail (`ThumbnailBackground` in types.ts), photos in px of a
     /// `thumb_w`-wide thumbnail of the whole spread (trim only, no bleed).
     pub fn get_thumbnail_backgrounds(&self, spread_idx: usize, thumb_w: f32) -> String {
-        let Some(spread) = self.doc.spreads.get(spread_idx) else { return "[]".into() };
+        let Some(spread) = self.doc.spreads.get(spread_idx) else { return "null".into() };
         let spread_w_mm = self.doc.spread_width_mm(spread);
         let mm_to_px = if spread_w_mm > 0.0 { thumb_w / spread_w_mm } else { 1.0 };
-        let bgs = self.resolve_backgrounds(spread_idx, mm_to_px, 0.0, 0.0);
-        serde_json::to_string(&bgs).unwrap_or_else(|_| "[]".into())
+        let images = self.resolve_backgrounds(spread_idx, mm_to_px, 0.0, 0.0);
+        serde_json::json!({
+            "left_bg": spread.left_bg,
+            "right_bg": spread.right_bg,
+            "images": images,
+        }).to_string()
     }
 
     /// Drain the dirty-thumbnail set, returning the affected spread *indices*
