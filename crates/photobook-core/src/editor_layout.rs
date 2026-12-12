@@ -162,9 +162,18 @@ impl PhotobookEditor {
 
         if self.structure_dirty || canvas_changed {
             let visible_bleed_px = if self.bleed_visible { self.doc.bleed_mm * mm_to_px } else { 0.0 };
-            let resolved = GridResolver::new(&spread.layout, &self.selection, mm_to_px)
+            let mut resolved = GridResolver::new(&spread.layout, &self.selection, mm_to_px)
                 .with_visible_bleed(visible_bleed_px)
                 .resolve_all(rect);
+            // Canvas coords are relative to the layout rect, which starts at
+            // the printable page on a left-endpaper spread.
+            let origin_mm = if self.doc.endpaper_side(self.doc.current_spread) == Some("left") {
+                self.doc.page_size.width_mm
+            } else {
+                0.0
+            };
+            resolved.backgrounds = self.resolve_backgrounds(
+                self.doc.current_spread, mm_to_px, origin_mm, self.doc.bleed_mm);
             self.structure_dirty = false;
             self.leaf_dirty.clear();
             let delta = SpreadDelta { full: Some(&resolved), updated_frames: None };
@@ -191,6 +200,16 @@ impl PhotobookEditor {
         let frames = GridResolver::new(&spread.layout, &[], mm_to_px)
             .resolve_frames(root_rect);
         serde_json::to_string(&frames).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// Background photos of a spread for its footer thumbnail, in px of a
+    /// `thumb_w`-wide thumbnail of the whole spread (trim only, no bleed).
+    pub fn get_thumbnail_backgrounds(&self, spread_idx: usize, thumb_w: f32) -> String {
+        let Some(spread) = self.doc.spreads.get(spread_idx) else { return "[]".into() };
+        let spread_w_mm = self.doc.spread_width_mm(spread);
+        let mm_to_px = if spread_w_mm > 0.0 { thumb_w / spread_w_mm } else { 1.0 };
+        let bgs = self.resolve_backgrounds(spread_idx, mm_to_px, 0.0, 0.0);
+        serde_json::to_string(&bgs).unwrap_or_else(|_| "[]".into())
     }
 
     /// Drain the dirty-thumbnail set, returning the affected spread *indices*

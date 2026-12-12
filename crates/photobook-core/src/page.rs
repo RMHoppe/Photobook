@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
-use crate::grid_layout::GridLayout;
-use crate::layout::SplitAxis;
+use crate::grid_layout::{GridLayout, ImageContent};
+use crate::layout::{Rect, SplitAxis};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum SpreadKind {
@@ -77,6 +77,47 @@ impl TextElement {
 }
 
 // ---------------------------------------------------------------------------
+// Background photos — behind the frames, covering whole pages incl. bleed
+// ---------------------------------------------------------------------------
+
+/// Which page(s) of a spread a background photo covers. On the wraparound
+/// cover Left = back cover, Right = front cover and Spread = back + spine +
+/// front. Single-page spreads only use Spread (= the whole page).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BgSpan { Left, Right, Spread }
+
+impl BgSpan {
+    pub fn parse(s: &str) -> Option<BgSpan> {
+        match s {
+            "left"   => Some(BgSpan::Left),
+            "right"  => Some(BgSpan::Right),
+            "spread" => Some(BgSpan::Spread),
+            _        => None,
+        }
+    }
+
+    /// True when the two spans cover a common page.
+    fn overlaps(self, other: BgSpan) -> bool {
+        self == other || self == BgSpan::Spread || other == BgSpan::Spread
+    }
+}
+
+/// A photo filling a page (or the whole spread) behind the frames. `image`
+/// carries the same pan/zoom/rotation/flip semantics as a frame's photo, with
+/// the page rect incl. bleed as its frame. `opacity` fades it into the page's
+/// background colour (0 = invisible, but the entry stays until removed).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BackgroundImage {
+    pub span: BgSpan,
+    pub image: ImageContent,
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
+}
+
+fn default_opacity() -> f32 { 1.0 }
+
+// ---------------------------------------------------------------------------
 // Spread
 // ---------------------------------------------------------------------------
 
@@ -99,6 +140,9 @@ pub struct Spread {
     /// Background fill colour for the right page (front cover for cover spreads). Empty = transparent.
     #[serde(default)]
     pub right_bg: String,
+    /// Background photos, at most one per page (see `set_bg_image`).
+    #[serde(default)]
+    pub bg_images: Vec<BackgroundImage>,
 }
 
 impl Spread {
@@ -125,7 +169,41 @@ impl Spread {
             pinwheel_centers: Vec::new(),
             left_bg: String::new(),
             right_bg: String::new(),
+            bg_images: Vec::new(),
         }
+    }
+
+    /// The span a background on this spread actually takes: single pages
+    /// have one page, so every span means the whole page.
+    pub fn normalize_bg_span(&self, span: BgSpan) -> BgSpan {
+        if self.kind.is_single_page() { BgSpan::Spread } else { span }
+    }
+
+    pub fn bg_image(&self, span: BgSpan) -> Option<&BackgroundImage> {
+        let span = self.normalize_bg_span(span);
+        self.bg_images.iter().find(|b| b.span == span)
+    }
+
+    pub fn bg_image_mut(&mut self, span: BgSpan) -> Option<&mut BackgroundImage> {
+        let span = self.normalize_bg_span(span);
+        self.bg_images.iter_mut().find(|b| b.span == span)
+    }
+
+    /// Install a background, keeping at most one per page: it replaces every
+    /// background that shares a page with it (Spread replaces Left and Right,
+    /// and vice versa).
+    pub fn set_bg_image(&mut self, mut bg: BackgroundImage) {
+        bg.span = self.normalize_bg_span(bg.span);
+        self.bg_images.retain(|b| !b.span.overlaps(bg.span));
+        self.bg_images.push(bg);
+    }
+
+    /// Returns true when a background was removed.
+    pub fn remove_bg_image(&mut self, span: BgSpan) -> bool {
+        let span = self.normalize_bg_span(span);
+        let before = self.bg_images.len();
+        self.bg_images.retain(|b| b.span != span);
+        self.bg_images.len() != before
     }
 }
 
@@ -394,13 +472,55 @@ impl PhotobookDocument {
         }
     }
 
+    /// Rect a background photo is cover-fitted to, in spread mm (top-left
+    /// origin at the trim corner): its page(s) plus `bleed` on every side. On
+    /// a two-page spread a Left/Right photo's rect also takes the fold-side
+    /// bleed, so a single-page export continues the same crop into its gutter
+    /// bleed; in the spread view it is clipped at the fold (`bg_clip_mm`). The
+    /// cover's Left/Right stop at the spine.
+    pub fn bg_rect_mm(&self, spread: &Spread, span: BgSpan, bleed: f32) -> Rect {
+        let page_w = self.page_size.width_mm;
+        let spread_w = self.spread_width_mm(spread);
+        let fold = if spread.kind == SpreadKind::Content { bleed } else { 0.0 };
+        let (x0, x1) = match spread.normalize_bg_span(span) {
+            BgSpan::Left   => (-bleed, page_w + fold),
+            BgSpan::Right  => (spread_w - page_w - fold, spread_w + bleed),
+            BgSpan::Spread => (-bleed, spread_w + bleed),
+        };
+        Rect::new(x0, -bleed, x1 - x0, self.page_size.height_mm + 2.0 * bleed)
+    }
+
+    /// Part of `bg_rect_mm` shown when the whole spread is drawn (canvas,
+    /// spread-page export): a Left/Right photo stops at the fold, like the
+    /// colour fills.
+    pub fn bg_clip_mm(&self, spread: &Spread, span: BgSpan, bleed: f32) -> Rect {
+        let page_w = self.page_size.width_mm;
+        let spread_w = self.spread_width_mm(spread);
+        let r = self.bg_rect_mm(spread, span, bleed);
+        let (x0, x1) = match spread.normalize_bg_span(span) {
+            BgSpan::Left   => (r.x, page_w),
+            BgSpan::Right  => (spread_w - page_w, r.x + r.w),
+            BgSpan::Spread => (r.x, r.x + r.w),
+        };
+        Rect::new(x0, r.y, x1 - x0, r.h)
+    }
+
+    /// True when `span` lies entirely on the non-printable page of an
+    /// endpaper spread (drawn in the editor, never exported).
+    pub fn bg_on_endpaper(&self, spread_idx: usize, span: BgSpan) -> bool {
+        matches!((self.endpaper_side(spread_idx), span),
+            (Some("left"), BgSpan::Left) | (Some("right"), BgSpan::Right))
+    }
+
     /// Restructure the cover to match the cover-as-pages export mode:
     /// `true`  → split the wraparound cover into a standalone front-cover page
     ///           (first spread) and back-cover page (last spread),
     /// `false` → merge the two cover pages back into one wraparound spread.
     ///
-    /// Background colours and text elements are carried over; the cover's
-    /// frame layout is reset (a wraparound layout cannot be split losslessly).
+    /// Background colours, background photos and text elements are carried
+    /// over; the cover's frame layout is reset (a wraparound layout cannot be
+    /// split losslessly). Back- and front-cover photos move to their page; a
+    /// photo across the whole wraparound cover is dropped like the frames.
     /// Returns true when the structure changed.
     pub fn set_cover_pages_mode(&mut self, pages: bool) -> bool {
         let page_w = self.page_size.width_mm;
@@ -418,6 +538,13 @@ impl PhotobookDocument {
             front.right_bg = old.right_bg;
             back.left_bg = old.left_bg.clone();
             back.right_bg = old.left_bg;
+            for bg in old.bg_images {
+                match bg.span {
+                    BgSpan::Right  => front.set_bg_image(bg),
+                    BgSpan::Left   => back.set_bg_image(bg),
+                    BgSpan::Spread => {}
+                }
+            }
 
             // Texts right of the spine centre belong to the front cover.
             for mut t in old.text_elements {
@@ -442,6 +569,9 @@ impl PhotobookDocument {
             let mut cover = Spread::new(self.next_spread_id, SpreadKind::Cover);
             self.next_spread_id += 1;
             cover.right_bg = front.right_bg;
+            for bg in front.bg_images {
+                cover.set_bg_image(BackgroundImage { span: BgSpan::Right, ..bg });
+            }
             let spine = self.spine_mm();
             for mut t in front.text_elements {
                 t.x_mm += page_w + spine;
@@ -449,6 +579,9 @@ impl PhotobookDocument {
             }
             if let Some(back) = back {
                 cover.left_bg = back.left_bg;
+                for bg in back.bg_images {
+                    cover.set_bg_image(BackgroundImage { span: BgSpan::Left, ..bg });
+                }
                 cover.text_elements.extend(back.text_elements);
             }
 

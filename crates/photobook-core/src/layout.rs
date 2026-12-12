@@ -354,12 +354,34 @@ pub struct ResolvedDivider {
     pub is_boundary: bool,
 }
 
+/// A page background photo resolved into canvas px: `rect` is the page(s)
+/// incl. bleed — the rect the photo is cover-fitted into and clipped to.
+#[derive(Clone, Debug, Serialize)]
+pub struct ResolvedBackground {
+    pub span: crate::page::BgSpan,
+    /// Rect the photo is cover-fitted to (pan/zoom maths).
+    pub rect: Rect,
+    /// Part of `rect` that is drawn (a Left/Right photo stops at the fold).
+    pub clip: Rect,
+    pub image_id: String,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub scale: f32,
+    pub rotation_deg: f32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    /// 0..1 — fades the photo into the page's background colour.
+    pub opacity: f32,
+}
+
 /// All resolved geometry for one spread.
 #[derive(Serialize)]
 pub struct ResolvedSpread {
     pub frames:       Vec<ResolvedFrame>,
     pub dividers:     Vec<ResolvedDivider>,
     pub twin_handles: Vec<ResolvedTwinHandle>,
+    /// Filled by the editor (backgrounds live on the spread, not the layout).
+    pub backgrounds:  Vec<ResolvedBackground>,
 }
 
 /// A twin handle shown at the midpoint of a divider segment in a multi-pair chain.

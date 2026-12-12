@@ -9,6 +9,7 @@
 - [Reordering spreads](#reordering-spreads)
 - [Deleting spreads](#deleting-spreads)
 - [Spread settings](#spread-settings)
+- [Background photos](#background-photos)
 - [Endpapers](#endpapers)
 
 ## What is a spread?
@@ -48,6 +49,19 @@ Click on empty canvas (deselecting all frames and text) to show **Spread Setting
 | **Margins** | Top, right, bottom, left insets (mm) applied to all frames on this spread. Can be linked or set per-side. |
 | **Left page background** | Background colour for the left page |
 | **Right page background** | Background colour for the right page |
+| **Background photo** | A photo behind the frames of a page or the whole spread (see below) |
+
+## Background photos
+
+A background photo sits behind all frames, on top of the background colour, and fills the page or spread up to the bleed edge.
+
+- **Adding** — drag a photo from the sidebar (or your file manager) onto a slot under **Background photo** in Spread Settings. Each page has its own slot; the larger zone shown when no background exists covers the whole spread.
+- **Left, right or whole spread** — each page holds at most one background photo. Choosing *Whole spread* replaces any per-page photos, and a per-page photo replaces a whole-spread one. Single pages (covers in front & back mode, endpapers) only offer the whole page.
+- **Opacity** — fades the photo towards the background colour. With a white page colour a low opacity gives a washed-out look that keeps text readable.
+- **Flip and remove** — the buttons next to each slot mirror the photo or take it off the page.
+- **Adjust background** — click the button, then drag on the canvas to pan the photo and use the scroll wheel to zoom, exactly as with a framed photo. Frames turn translucent while this mode is on. Press **Esc** or click the button again to finish.
+
+Background photos count towards the low-resolution check before export. On an endpaper spread only the printed page shows its background; when *Cover as front & back pages* is switched on, a photo spanning the whole wraparound cover is dropped, and per-page cover photos move to the front and back pages.
 
 ## Endpapers
 

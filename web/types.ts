@@ -129,11 +129,57 @@ export interface BoundaryGap {
   side: 'top' | 'bottom' | 'left' | 'right';
 }
 
+/** Which page(s) a background photo covers. Wraparound cover: left = back
+ *  cover, right = front cover, spread = across both and the spine. Single-page
+ *  spreads store 'spread' (= the page); every span addresses it. */
+export type BgSpan = 'left' | 'right' | 'spread';
+
+/** A stored page background photo (get_bg_images()). `image` is the same
+ *  placement as a frame's photo, with the page(s) incl. bleed as its frame. */
+export interface BackgroundImage {
+  span: BgSpan;
+  image: {
+    image_id: string | null;
+    object_fit: ObjectFit;
+    pan_x: number;
+    pan_y: number;
+    scale: number;
+    rotation_deg: number;
+    flip_h: boolean;
+    flip_v: boolean;
+  };
+  /** 0..1 — fades the photo into the page's background colour. */
+  opacity: number;
+}
+
+/** A background photo resolved in canvas px: `rect` is its page(s) incl.
+ *  bleed, the rect it is cover-fitted into and clipped to. */
+export interface ResolvedBackground {
+  span: BgSpan;
+  /** Rect the photo is cover-fitted to (pan/zoom maths). */
+  rect: Rect;
+  /** Part of `rect` that is drawn (a Left/Right photo stops at the fold). */
+  clip: Rect;
+  image_id: string;
+  pan_x: number;
+  pan_y: number;
+  scale: number;
+  rotation_deg: number;
+  flip_h: boolean;
+  flip_v: boolean;
+  opacity: number;
+}
+
+/** What a photo pan/zoom acts on: a frame's photo or a page background. */
+export type ImageTarget = { kind: 'face'; id: number } | { kind: 'bg'; span: BgSpan };
+
 /** All resolved geometry for one spread. */
 export interface ResolvedSpread {
   frames: RenderFrame[];
   dividers: Divider[];
   twin_handles: TwinHandle[];
+  /** Background photos, relative to the layout rect like the frames. */
+  backgrounds: ResolvedBackground[];
 }
 
 /** Incremental delta returned by get_resolved_spread_delta(). */

@@ -131,6 +131,16 @@ export class PhotobookEditor {
      */
     flip_selection_v(): void;
     get_all_selected(): string;
+    /**
+     * The current spread's background photos as JSON (`BackgroundImage[]`
+     * in types.ts), with spans as stored.
+     */
+    get_bg_images(): string;
+    /**
+     * Pan/zoom/rotation/flips of the background of `span` (`FrameTransform`
+     * JSON), or "null" when there is none.
+     */
+    get_bg_transform(span: string): string;
     get_bleed_mm(): number;
     /**
      * Returns `{gap, side}` for an all-boundary chain.
@@ -268,11 +278,18 @@ export class PhotobookEditor {
      * Return JSON array of all text elements on the current spread.
      */
     get_text_elements(): string;
+    /**
+     * Background photos of a spread for its footer thumbnail, in px of a
+     * `thumb_w`-wide thumbnail of the whole spread (trim only, no bleed).
+     */
+    get_thumbnail_backgrounds(spread_idx: number, thumb_w: number): string;
     get_thumbnail_data(spread_idx: number, thumb_w: number, thumb_h: number): string;
     get_transform_box_model(): string;
     /**
-     * Returns a JSON array of all image IDs that are assigned to at least one
-     * face across all spreads in the document.
+     * Returns a JSON array of all image IDs that are placed in at least one
+     * frame or page background across all spreads in the document — the one
+     * list export, missing-image detection/re-link and the sidebar's "used"
+     * badges read.
      */
     get_used_image_ids(): string;
     /**
@@ -388,6 +405,7 @@ export class PhotobookEditor {
      */
     reflow_auto_layout_spread(plan_json: string, spread_idx: number): string;
     register_image_size(image_id: string, width_px: number, height_px: number): void;
+    remove_bg_image(span: string): boolean;
     /**
      * Remove the given spread (plus trailing spreads when the print spec
      * demands a page multiple). Returns false when the spec's minimum page
@@ -439,6 +457,22 @@ export class PhotobookEditor {
      * Returns true if ≥2 selected faces tile a complete rectangle (no gaps).
      */
     selection_is_rectangular(): boolean;
+    /**
+     * Put `image_id` behind the page(s) of `span`, centred at cover-fit.
+     * Replaces any background sharing a page with it; replacing the photo
+     * of the same span keeps its opacity and flips.
+     */
+    set_bg_image(span: string, image_id: string): boolean;
+    set_bg_opacity(span: string, opacity: number): boolean;
+    /**
+     * Move the background of `from` to `to`, keeping photo, pan and opacity
+     * (backgrounds already on the pages of `to` are replaced).
+     */
+    set_bg_span(from: string, to: string): boolean;
+    /**
+     * Same clamping as a frame's `set_image_transform`.
+     */
+    set_bg_transform(span: string, pan_x: number, pan_y: number, scale: number, rotation_deg: number, flip_h: boolean, flip_v: boolean): boolean;
     set_bleed_visible(visible: boolean): void;
     /**
      * Set half_gap on every edge in the all-boundary chain containing `edge_id`.
@@ -645,6 +679,8 @@ export interface InitOutput {
     readonly photobookeditor_flip_selection_h: (a: number) => void;
     readonly photobookeditor_flip_selection_v: (a: number) => void;
     readonly photobookeditor_get_all_selected: (a: number) => [number, number];
+    readonly photobookeditor_get_bg_images: (a: number) => [number, number];
+    readonly photobookeditor_get_bg_transform: (a: number, b: number, c: number) => [number, number];
     readonly photobookeditor_get_bleed_mm: (a: number) => number;
     readonly photobookeditor_get_boundary_chain_gap: (a: number, b: number) => [number, number];
     readonly photobookeditor_get_box_model: (a: number) => [number, number];
@@ -691,6 +727,7 @@ export interface InitOutput {
     readonly photobookeditor_get_spread_spacing: (a: number, b: number) => [number, number];
     readonly photobookeditor_get_spreads_info: (a: number) => [number, number];
     readonly photobookeditor_get_text_elements: (a: number) => [number, number];
+    readonly photobookeditor_get_thumbnail_backgrounds: (a: number, b: number, c: number) => [number, number];
     readonly photobookeditor_get_thumbnail_data: (a: number, b: number, c: number, d: number) => [number, number];
     readonly photobookeditor_get_transform_box_model: (a: number) => [number, number];
     readonly photobookeditor_get_used_image_ids: (a: number) => [number, number];
@@ -721,6 +758,7 @@ export interface InitOutput {
     readonly photobookeditor_redo: (a: number) => number;
     readonly photobookeditor_reflow_auto_layout_spread: (a: number, b: number, c: number, d: number) => [number, number];
     readonly photobookeditor_register_image_size: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly photobookeditor_remove_bg_image: (a: number, b: number, c: number) => number;
     readonly photobookeditor_remove_page: (a: number, b: number) => number;
     readonly photobookeditor_reset_undo: (a: number) => void;
     readonly photobookeditor_rotate_selection_ccw: (a: number) => void;
@@ -733,6 +771,10 @@ export interface InitOutput {
     readonly photobookeditor_select_segment: (a: number, b: number) => void;
     readonly photobookeditor_selection_has_transformations: (a: number) => number;
     readonly photobookeditor_selection_is_rectangular: (a: number) => number;
+    readonly photobookeditor_set_bg_image: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly photobookeditor_set_bg_opacity: (a: number, b: number, c: number, d: number) => number;
+    readonly photobookeditor_set_bg_span: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly photobookeditor_set_bg_transform: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
     readonly photobookeditor_set_bleed_visible: (a: number, b: number) => void;
     readonly photobookeditor_set_boundary_chain_gap: (a: number, b: number, c: number) => void;
     readonly photobookeditor_set_box_model: (a: number, b: number, c: number) => void;

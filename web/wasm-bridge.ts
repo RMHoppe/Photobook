@@ -10,7 +10,7 @@ import type {
   SpreadInfo, SpreadSummary, PageSize, ExportSettings,
   PreflightRules, PreflightIssue,
   RenderFrame, Divider, LowDpiFrame, FrameImageInfo,
-  BoxModel, FrameTransform,
+  BoxModel, FrameTransform, BackgroundImage, ResolvedBackground, ImageTarget,
   ImageCoverResult, TextElement,
   ResolvedSpread, SpreadDelta, XJunction, ChainHalfGaps, MultiDividerGaps,
   MarginInsets,
@@ -111,6 +111,31 @@ export function getFrameTransform(editor: PhotobookEditor, faceId: number): Fram
 }
 
 // ---------------------------------------------------------------------------
+// Background photos (current spread)
+// ---------------------------------------------------------------------------
+
+export function getBgImages(editor: PhotobookEditor): BackgroundImage[] {
+  return JSON.parse(editor.get_bg_images()) as BackgroundImage[];
+}
+
+/** Pan/zoom/rotation/flips of a frame's photo or a page background. */
+export function getImageTransform(editor: PhotobookEditor, target: ImageTarget): FrameTransform | null {
+  const json = target.kind === 'face'
+    ? editor.get_frame_transform(target.id)
+    : editor.get_bg_transform(target.span);
+  return JSON.parse(json) as FrameTransform | null;
+}
+
+/** Write a transform back (Rust clamps both kinds the same way). */
+export function setImageTransform(editor: PhotobookEditor, target: ImageTarget, t: FrameTransform): void {
+  if (target.kind === 'face') {
+    editor.set_image_transform(target.id, t.pan_x, t.pan_y, t.scale, t.rotation_deg, t.flip_h, t.flip_v);
+  } else {
+    editor.set_bg_transform(target.span, t.pan_x, t.pan_y, t.scale, t.rotation_deg, t.flip_h, t.flip_v);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Selection
 // ---------------------------------------------------------------------------
 
@@ -205,6 +230,11 @@ export function getResolvedSpreadDelta(editor: PhotobookEditor, w: number, h: nu
 
 export function getThumbnailData(editor: PhotobookEditor, spreadIdx: number, w: number, h: number): RenderFrame[] {
   return JSON.parse(editor.get_thumbnail_data(spreadIdx, w, h)) as RenderFrame[];
+}
+
+/** Background photos of a spread in px of a `w`-wide thumbnail of the whole spread. */
+export function getThumbnailBackgrounds(editor: PhotobookEditor, spreadIdx: number, w: number): ResolvedBackground[] {
+  return JSON.parse(editor.get_thumbnail_backgrounds(spreadIdx, w)) as ResolvedBackground[];
 }
 
 export function getDirtySpreadIndices(editor: PhotobookEditor): number[] {

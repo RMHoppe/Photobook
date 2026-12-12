@@ -14,7 +14,7 @@ import { isSinglePageKind } from './types.js';
 import type {
   SpreadInfo, SpreadRect, RenderFrame, RRect,
   DpiBadge, Overlays, ObjectFit, TextElement, TwinHandle, LayoutDropTarget,
-  Divider, SpreadDelta, XJunction, ImageDropPreview,
+  Divider, SpreadDelta, XJunction, ImageDropPreview, ResolvedBackground, BgSpan,
 } from './types.js';
 
 // ---------------------------------------------------------------------------
@@ -26,10 +26,12 @@ class SpreadGeometryCache {
   private _frameIndex = new Map<number, number>();
   dividers: Divider[] = [];
   twinHandles: TwinHandle[] = [];
+  backgrounds: ResolvedBackground[] = [];
 
   applyDelta(delta: SpreadDelta): void {
     if (delta.full !== null) {
       const full = delta.full;
+      this.backgrounds = full.backgrounds;
       this._frames = full.frames;
       this._frameIndex.clear();
       for (let i = 0; i < full.frames.length; i++) {
@@ -183,6 +185,9 @@ export class CanvasRenderer {
   lastLayoutRect: SpreadRect = { x: 0, y: 0, w: 0, h: 0 };
   /** Canvas X of the full spread's left edge (differs from lastLayoutRect.x on left-endpaper spreads). */
   fullSpreadOriginX: number = 0;
+  /** "Adjust background" mode: frames are dimmed and the background photos
+   *  outlined, so drags and wheel pan/zoom the photo behind the frames. */
+  bgAdjust = false;
   private _geoCache = new SpreadGeometryCache();
 
   getFrameById(id: number): RenderFrame | undefined {
@@ -303,7 +308,9 @@ export class CanvasRenderer {
     const multiSegmentSelected = editor.get_selected_segment_count() > 1;
 
     this._drawSpreadBackground(ctx, spreadRect, spreadInfo, metrics);
+    this._drawBackgroundImages(ctx, spreadRect, layoutRect, metrics);
     this._drawFrames(ctx, layoutRect, drawList, lowDpiMap, printDpi, metrics, endpaperSide);
+    if (this.bgAdjust && !this.previewMode) this._drawBackgroundOutlines(ctx, layoutRect);
 
     if (!this.previewMode) {
       // Grey overlay on the non-printable page.
@@ -442,6 +449,60 @@ export class CanvasRenderer {
       );
       ctx.setLineDash([]);
     }
+  }
+
+  /** Background photos over the colour fills, under the frames — clipped to
+   *  the visible spread area (endpaper pages included: the "Not printed"
+   *  overlay covers them like their colour fill). */
+  private _drawBackgroundImages(
+    ctx: CanvasRenderingContext2D,
+    spreadRect: SpreadRect,
+    layoutRect: SpreadRect,
+    metrics: DrawMetrics,
+  ): void {
+    const { visibleBleedPx } = metrics;
+    for (const bg of this._geoCache.backgrounds) {
+      const img = this.imageCache.get(bg.image_id);
+      if (!img || bg.opacity <= 0) continue;
+      const x = layoutRect.x + bg.rect.x;
+      const y = layoutRect.y + bg.rect.y;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(spreadRect.x - visibleBleedPx, spreadRect.y - visibleBleedPx,
+               spreadRect.w + visibleBleedPx * 2, spreadRect.h + visibleBleedPx * 2);
+      ctx.clip();
+      ctx.beginPath();
+      ctx.rect(layoutRect.x + bg.clip.x, layoutRect.y + bg.clip.y, bg.clip.w, bg.clip.h);
+      ctx.clip();
+      ctx.globalAlpha = Math.min(1, bg.opacity);
+      this._drawImageCover(ctx, img, x, y, bg.rect.w, bg.rect.h,
+        bg.pan_x, bg.pan_y, 'cover', bg.scale, bg.rotation_deg, bg.flip_h, bg.flip_v);
+      ctx.restore();
+    }
+  }
+
+  private _drawBackgroundOutlines(ctx: CanvasRenderingContext2D, layoutRect: SpreadRect): void {
+    ctx.save();
+    ctx.strokeStyle = SELECTED_COLOR;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    for (const bg of this._geoCache.backgrounds) {
+      ctx.strokeRect(layoutRect.x + bg.clip.x + 1, layoutRect.y + bg.clip.y + 1, bg.clip.w - 2, bg.clip.h - 2);
+    }
+    ctx.restore();
+  }
+
+  /** The background photo under a canvas point (last draw's geometry). */
+  backgroundAt(canvasX: number, canvasY: number): ResolvedBackground | null {
+    const lr = this.lastLayoutRect;
+    const x = canvasX - lr.x, y = canvasY - lr.y;
+    return this._geoCache.backgrounds.find(b =>
+      x >= b.clip.x && x <= b.clip.x + b.clip.w && y >= b.clip.y && y <= b.clip.y + b.clip.h) ?? null;
+  }
+
+  /** The resolved background photo for `span`, if the spread has one. */
+  backgroundFor(span: BgSpan): ResolvedBackground | null {
+    return this._geoCache.backgrounds.find(b => b.span === span) ?? null;
   }
 
   private _drawFrames(
@@ -796,7 +857,7 @@ export class CanvasRenderer {
 
     // Frame opacity covers shadow, image and border; the editor aids below
     // (empty-frame outline, DPI badge) stay fully visible.
-    const opacity = Math.min(1, Math.max(0, frame.opacity ?? 1));
+    const opacity = Math.min(1, Math.max(0, frame.opacity ?? 1)) * (this.bgAdjust ? 0.25 : 1);
     ctx.globalAlpha = opacity;
     if ((frame.shadow_opacity ?? 0) > 0 && opacity > 0) {
       this._drawFrameShadow(ctx, frame, ox, oy);

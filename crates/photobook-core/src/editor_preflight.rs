@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::grid_resolver::resolve_frames_mm;
 use crate::utils::image_cover_factors;
 use crate::page::SpreadKind;
+use crate::grid_layout::ImageContent;
 use crate::PhotobookEditor;
 
 #[derive(Deserialize, Default)]
@@ -43,6 +44,16 @@ struct PreflightIssue {
 /// Natural image resolution assumed when computing effective dpi — matches
 /// the convention used by `get_low_dpi_frames` and the PDF placement math.
 const NAT_DPI: f32 = 300.0;
+
+/// Print resolution of `image` (natural size `size` px) cover-fitted into a
+/// `w × h` mm rect at its zoom and rotation; None for degenerate input.
+fn effective_dpi((img_w, img_h): (u32, u32), w: f32, h: f32, image: &ImageContent) -> Option<f32> {
+    if img_w == 0 || img_h == 0 || w <= 0.0 || h <= 0.0 { return None; }
+    let nat_w_mm = img_w as f32 / NAT_DPI * 25.4;
+    let nat_h_mm = img_h as f32 / NAT_DPI * 25.4;
+    let (_, _, total_scale) = image_cover_factors(w, h, nat_w_mm, nat_h_mm, image.rotation_deg, image.scale);
+    Some(NAT_DPI / total_scale)
+}
 
 #[wasm_bindgen]
 impl PhotobookEditor {
@@ -95,32 +106,35 @@ impl PhotobookEditor {
             let _ = layout_offset_x; // frames are checked in layout-local coords
 
             let mut empty_frame_ids: Vec<u32> = Vec::new();
-            let mut worst_dpi: Option<(u32, u32)> = None; // (effective_dpi_rounded, face_id)
-
-            for (face_id, rect) in resolve_frames_mm(&spread.layout, layout_w, ph, doc.bleed_mm) {
-                let Some(face) = spread.layout.faces.get(&face_id) else { continue };
-                let Some(ref image_id) = face.image.image_id else {
-                    empty_frame_ids.push(face_id);
-                    continue;
-                };
-                if rules.min_effective_dpi <= 0.0 { continue; }
-                let Some(&(img_w, img_h)) = self.image_sizes.get(image_id.as_str()) else { continue };
-                if img_w == 0 || img_h == 0 || rect.w <= 0.0 || rect.h <= 0.0 { continue; }
-
-                let nat_w_mm = img_w as f32 / NAT_DPI * 25.4;
-                let nat_h_mm = img_h as f32 / NAT_DPI * 25.4;
-                if nat_w_mm <= 0.0 || nat_h_mm <= 0.0 { continue; }
-                let (_, _, total_scale) = image_cover_factors(
-                    rect.w, rect.h, nat_w_mm, nat_h_mm,
-                    face.image.rotation_deg, face.image.scale,
-                );
-                let effective_dpi = NAT_DPI / total_scale;
-                if effective_dpi < rules.min_effective_dpi {
-                    let rounded = effective_dpi.round() as u32;
+            // (effective_dpi_rounded, face_id — None for a background photo)
+            let mut worst_dpi: Option<(u32, Option<u32>)> = None;
+            let mut note_dpi = |image: &ImageContent, rect_w: f32, rect_h: f32, face_id: Option<u32>| {
+                if rules.min_effective_dpi <= 0.0 { return; }
+                let Some(image_id) = image.image_id.as_deref() else { return };
+                let Some(&size) = self.image_sizes.get(image_id) else { return };
+                let Some(dpi) = effective_dpi(size, rect_w, rect_h, image) else { return };
+                if dpi < rules.min_effective_dpi {
+                    let rounded = dpi.round() as u32;
                     if worst_dpi.is_none_or(|(d, _)| rounded < d) {
                         worst_dpi = Some((rounded, face_id));
                     }
                 }
+            };
+
+            for (face_id, rect) in resolve_frames_mm(&spread.layout, layout_w, ph, doc.bleed_mm) {
+                let Some(face) = spread.layout.faces.get(&face_id) else { continue };
+                if face.image.image_id.is_none() {
+                    empty_frame_ids.push(face_id);
+                    continue;
+                }
+                note_dpi(&face.image, rect.w, rect.h, Some(face_id));
+            }
+            // A background photo is stretched over a whole page (or spread),
+            // so it is often the lowest-resolution image on the page.
+            for bg in &spread.bg_images {
+                if doc.bg_on_endpaper(i, bg.span) || bg.opacity <= 0.0 { continue; }
+                let rect = doc.bg_rect_mm(spread, bg.span, doc.bleed_mm);
+                note_dpi(&bg.image, rect.w, rect.h, None);
             }
 
             // One empty-frame warning per spread (avoids a wall of identical messages).
@@ -141,11 +155,12 @@ impl PhotobookEditor {
 
             // One low-DPI warning per spread (show the worst offender).
             if let Some((dpi, face_id)) = worst_dpi {
+                let what = if face_id.is_some() { "an image" } else { "the background photo" };
                 issues.push(PreflightIssue {
                     severity: "warning", code: "low-dpi",
-                    message: format!("{}: an image prints at ~{} dpi (shop minimum {} dpi).",
-                                     spread.label, dpi, rules.min_effective_dpi.round() as u32),
-                    spread_idx: Some(i), face_id: Some(face_id),
+                    message: format!("{}: {} prints at ~{} dpi (shop minimum {} dpi).",
+                                     spread.label, what, dpi, rules.min_effective_dpi.round() as u32),
+                    spread_idx: Some(i), face_id,
                 });
             }
 

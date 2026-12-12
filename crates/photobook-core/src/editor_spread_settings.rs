@@ -1,7 +1,7 @@
 use wasm_bindgen::prelude::*;
-use crate::page::SpreadKind;
-use crate::layout::SplitAxis;
-use crate::grid_layout::GridLayout;
+use crate::page::{BackgroundImage, BgSpan, SpreadKind};
+use crate::layout::{Rect, ResolvedBackground, SplitAxis};
+use crate::grid_layout::{GridLayout, ImageContent};
 use crate::PhotobookEditor;
 
 /// Kind string crossing the WASM boundary (mirrored in web/types.ts).
@@ -39,6 +39,45 @@ impl PhotobookEditor {
                 spread.layout.split_face(face_id, 0.5, SplitAxis::Vertical);
             }
         }
+    }
+}
+
+impl PhotobookEditor {
+    /// Background photos of spread `spread_idx` in canvas px: spread mm
+    /// shifted by `origin_mm` (where the canvas origin sits in spread mm) and
+    /// scaled by `mm_to_px`, each covering its page(s) plus `bleed_mm`.
+    pub(crate) fn resolve_backgrounds(
+        &self, spread_idx: usize, mm_to_px: f32, origin_mm: f32, bleed_mm: f32,
+    ) -> Vec<ResolvedBackground> {
+        let Some(spread) = self.doc.spreads.get(spread_idx) else { return Vec::new() };
+        spread.bg_images.iter().filter_map(|bg| {
+            let image_id = bg.image.image_id.clone()?;
+            let to_px = |r: Rect| Rect::new((r.x - origin_mm) * mm_to_px, r.y * mm_to_px, r.w * mm_to_px, r.h * mm_to_px);
+            Some(ResolvedBackground {
+                span: bg.span,
+                rect: to_px(self.doc.bg_rect_mm(spread, bg.span, bleed_mm)),
+                clip: to_px(self.doc.bg_clip_mm(spread, bg.span, bleed_mm)),
+                image_id,
+                pan_x: bg.image.pan_x,
+                pan_y: bg.image.pan_y,
+                scale: bg.image.scale,
+                rotation_deg: bg.image.rotation_deg,
+                flip_h: bg.image.flip_h,
+                flip_v: bg.image.flip_v,
+                opacity: bg.opacity,
+            })
+        }).collect()
+    }
+
+    /// Run `f` on the current spread's background for `span` (if any) and
+    /// mark the canvas for a full resend (backgrounds travel in the full
+    /// payload). Returns whether a background was found.
+    fn edit_bg(&mut self, span: &str, f: impl FnOnce(&mut BackgroundImage)) -> bool {
+        let Some(span) = BgSpan::parse(span) else { return false };
+        let Some(bg) = self.doc.current_spread_mut().bg_image_mut(span) else { return false };
+        f(bg);
+        self.mark_structure_dirty();
+        true
     }
 }
 
@@ -247,6 +286,77 @@ impl PhotobookEditor {
     pub fn set_spread_right_bg(&mut self, color: &str) {
         self.doc.current_spread_mut().right_bg = color.to_string();
         self.mark_structure_dirty();
+    }
+
+    // -----------------------------------------------------------------------
+    // Background photos (current spread). Callers snapshot undo first.
+    // `span` is "left" | "right" | "spread"; on single-page spreads every
+    // span means the whole page.
+    // -----------------------------------------------------------------------
+
+    /// The current spread's background photos as JSON (`BackgroundImage[]`
+    /// in types.ts), with spans as stored.
+    pub fn get_bg_images(&self) -> String {
+        serde_json::to_string(&self.doc.current_spread().bg_images).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// Put `image_id` behind the page(s) of `span`, centred at cover-fit.
+    /// Replaces any background sharing a page with it; replacing the photo
+    /// of the same span keeps its opacity and flips.
+    pub fn set_bg_image(&mut self, span: &str, image_id: &str) -> bool {
+        let Some(span) = BgSpan::parse(span) else { return false };
+        let spread = self.doc.current_spread_mut();
+        let mut bg = spread.bg_image(span).cloned().unwrap_or(BackgroundImage {
+            span,
+            image: ImageContent::default(),
+            opacity: 1.0,
+        });
+        bg.span = span;
+        bg.image.place(image_id);
+        spread.set_bg_image(bg);
+        self.mark_structure_dirty();
+        true
+    }
+
+    /// Move the background of `from` to `to`, keeping photo, pan and opacity
+    /// (backgrounds already on the pages of `to` are replaced).
+    pub fn set_bg_span(&mut self, from: &str, to: &str) -> bool {
+        let (Some(from), Some(to)) = (BgSpan::parse(from), BgSpan::parse(to)) else { return false };
+        let spread = self.doc.current_spread_mut();
+        let Some(mut bg) = spread.bg_image(from).cloned() else { return false };
+        spread.remove_bg_image(from);
+        bg.span = to;
+        spread.set_bg_image(bg);
+        self.mark_structure_dirty();
+        true
+    }
+
+    pub fn remove_bg_image(&mut self, span: &str) -> bool {
+        let Some(span) = BgSpan::parse(span) else { return false };
+        if !self.doc.current_spread_mut().remove_bg_image(span) { return false; }
+        self.mark_structure_dirty();
+        true
+    }
+
+    pub fn set_bg_opacity(&mut self, span: &str, opacity: f32) -> bool {
+        self.edit_bg(span, |bg| bg.opacity = opacity.clamp(0.0, 1.0))
+    }
+
+    /// Pan/zoom/rotation/flips of the background of `span` (`FrameTransform`
+    /// JSON), or "null" when there is none.
+    pub fn get_bg_transform(&self, span: &str) -> String {
+        BgSpan::parse(span)
+            .and_then(|s| self.doc.current_spread().bg_image(s))
+            .map(|bg| serde_json::to_string(&bg.image.transform()).unwrap_or_default())
+            .unwrap_or_else(|| "null".into())
+    }
+
+    /// Same clamping as a frame's `set_image_transform`.
+    pub fn set_bg_transform(
+        &mut self, span: &str,
+        pan_x: f32, pan_y: f32, scale: f32, rotation_deg: f32, flip_h: bool, flip_v: bool,
+    ) -> bool {
+        self.edit_bg(span, |bg| bg.image.set_transform(pan_x, pan_y, scale, rotation_deg, flip_h, flip_v))
     }
 
     // -----------------------------------------------------------------------
@@ -477,6 +587,7 @@ fn estimate_doc_bytes(doc: &crate::page::PhotobookDocument) -> usize {
         bytes += s.layout.faces.len() * 512;
         bytes += s.layout.edges.len() * 128;
         bytes += s.text_elements.len() * 256;
+        bytes += s.bg_images.len() * 256;
     }
     bytes
 }

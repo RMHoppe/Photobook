@@ -6,7 +6,7 @@ use printpdf::{
     path,
 };
 use crate::layout::{BoxModel, RRect, Rect, Ring};
-use crate::page::{PhotobookDocument, SpreadKind, TextElement};
+use crate::page::{BgSpan, PhotobookDocument, SpreadKind, TextElement};
 use crate::grid_resolver::resolve_frames_mm;
 use crate::utils::image_cover_factors;
 use serde::{Deserialize, Serialize};
@@ -380,23 +380,34 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
     layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
     fill_rect(&layer, 0.0, 0.0, total_w, total_h);
 
+    // A single-page job on a two-page spread prints one page: its gutter-side
+    // bleed continues that page's own background, never the facing page's.
+    let job_page = (spread.kind == SpreadKind::Content && trim_w < spread_w - 0.01)
+        .then(|| if origin_x < page_w * 0.5 { BgSpan::Left } else { BgSpan::Right });
+
     // Per-page background colors — skip the non-printable side for endpaper spreads.
     // Off-page fills are clipped away by the page's MediaBox.
     let draw_left_bg  = endpaper_side != Some("left");
     let draw_right_bg = endpaper_side != Some("right");
-    if draw_left_bg && !spread.left_bg.is_empty() {
+    if let Some(side) = job_page {
+        let (draw, color) = match side {
+            BgSpan::Left => (draw_left_bg, &spread.left_bg),
+            _            => (draw_right_bg, &spread.right_bg),
+        };
+        if draw && !color.is_empty() {
+            let (r, g, b) = parse_hex_color(color);
+            layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
+            fill_rect(&layer, 0.0, 0.0, total_w, total_h);
+        }
+    } else if draw_left_bg && !spread.left_bg.is_empty() {
         let (r, g, b) = parse_hex_color(&spread.left_bg);
         layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
         fill_rect(&layer, to_page_x(-bleed), 0.0, page_w + bleed, total_h);
     }
-    if draw_right_bg && !spread.right_bg.is_empty() {
+    if job_page.is_none() && draw_right_bg && !spread.right_bg.is_empty() {
         let (r, g, b) = parse_hex_color(&spread.right_bg);
         layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
         fill_rect(&layer, to_page_x(spread_w - page_w), 0.0, page_w + bleed, total_h);
-    }
-
-    if doc.export_crop_marks {
-        draw_crop_marks(&layer, bleed, trim_w, ph);
     }
 
     // Resolve frames against the printable page width, then shift into spread-mm space.
@@ -428,12 +439,73 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
         }
     }
 
-    // Pass 1: prepare per-frame placement data and deduplicate crops.
-    // Images are decoded on demand immediately before use so the LRU budget
-    // never evicts an image before it has been rendered.
+    // Background photos: each is fitted to its page(s) incl. bleed. A spread
+    // job clips Left/Right photos at the fold and never prints the endpaper's
+    // blank page; a single-page job prints only its own page's photo (plus a
+    // Spread one), over the whole media incl. the gutter bleed. The decode
+    // need follows the whole background rect — the photo is fitted to it.
+    let printed_x = match endpaper_side {
+        Some("left")  => Rect::new(page_w, -bleed, spread_w - page_w + bleed, total_h),
+        Some("right") => Rect::new(-bleed, -bleed, page_w + bleed, total_h),
+        _             => Rect::new(-bleed, -bleed, spread_w + 2.0 * bleed, total_h),
+    };
+    let backgrounds: Vec<(&crate::page::BackgroundImage, Rect, Rect)> = spread.bg_images.iter()
+        .filter(|bg| bg.opacity > 0.0 && bg.image.image_id.is_some())
+        .filter_map(|bg| {
+            let rect = doc.bg_rect_mm(spread, bg.span, bleed);
+            let shown = match job_page {
+                Some(side) if bg.span != BgSpan::Spread && bg.span != side => return None,
+                Some(_) => rect,
+                None => intersect_rect(&doc.bg_clip_mm(spread, bg.span, bleed), &printed_x)?,
+            };
+            let visible = intersect_rect(&shown, &window)?;
+            Some((bg, frame_page_rect(&rect, origin_x), frame_page_rect(&visible, origin_x)))
+        })
+        .collect();
+    for (bg, rect, _) in &backgrounds {
+        let Some(img_id) = bg.image.image_id.as_deref() else { continue };
+        let need_w = ((rect.w / 25.4 * state.print_dpi) * 1.5).ceil() as u32;
+        let need_h = ((rect.h / 25.4 * state.print_dpi) * 1.5).ceil() as u32;
+        let e = image_need.entry(img_id).or_insert((0, 0));
+        e.0 = e.0.max(need_w);
+        e.1 = e.1.max(need_h);
+    }
+
     type CropKey = (String, u32, u32, u32, u32);
     let mut xobj_cache: HashMap<CropKey, XObjectRef> = HashMap::new();
     let mut times = SpreadTimes::default();
+
+    // Pass 0: background photos, over the colour fills and under every frame.
+    for (bg, rect, visible) in &backgrounds {
+        let Some(img_id) = bg.image.image_id.as_deref() else { continue };
+        let (need_w, need_h) = image_need.get(img_id).copied().unwrap_or((0, 0));
+        let t = now_ms();
+        state.ensure_decoded_scaled(img_id, need_w, need_h);
+        times.decode_ms += now_ms() - t;
+        let Some(decoded_img) = state.decoded.get(img_id) else { continue };
+        let im = &bg.image;
+        let Some(prep) = prepare_image(
+            decoded_img, rect, visible, bleed, ph,
+            im.pan_x, im.pan_y, im.scale, im.rotation_deg, im.flip_h, im.flip_v,
+            state.print_dpi, &mut times,
+        ) else { continue };
+        let key: CropKey = (img_id.to_string(), prep.crop.left, prep.crop.top, prep.crop.width, prep.crop.height);
+        let xobj_ref = xobj_cache.entry(key).or_insert_with(|| layer.add_image(prep.xobj.clone())).clone();
+        let opacity = bg.opacity.min(1.0);
+        if opacity < 1.0 {
+            layer.save_graphics_state();
+            layer.set_fill_and_stroke_alpha(opacity, opacity);
+        }
+        let clip = RRect::new(visible.x, visible.y, visible.w, visible.h, [0.0; 4]);
+        paint_image(&layer, xobj_ref, &prep, &clip, 0.0, bleed, ph);
+        if opacity < 1.0 { layer.restore_graphics_state(); }
+        times.image_count += 1;
+    }
+
+    // Crop marks sit over the page backgrounds (colour and photo), as before frames.
+    if doc.export_crop_marks {
+        draw_crop_marks(&layer, bleed, trim_w, ph);
+    }
 
     // Pass 1: prepare per-frame placement data and deduplicate crops.
     // Images are decoded on demand immediately before use so the LRU budget
@@ -454,7 +526,7 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
 
             if let Some(decoded_img) = state.decoded.get(img_id.as_str()) {
                 if let Some(prep) = prepare_image(
-                    decoded_img, &frame_page, bleed, ph,
+                    decoded_img, &frame_page, &frame_page, bleed, ph,
                     face.image.pan_x, face.image.pan_y,
                     face.image.scale, face.image.rotation_deg,
                     face.image.flip_h, face.image.flip_v,
@@ -795,12 +867,15 @@ fn compute_crop(
 }
 
 /// Compute the crop, resample, and encode the image for one frame.
+/// `frame_rect` places the image (cover fit + pan); `visible` — the frame
+/// itself, or the part of it inside the page — bounds the crop.
 /// Returns `None` if the image is degenerate. The caller embeds the
 /// `ImageXObject` once and may reuse it across frames with the same crop.
 #[allow(clippy::too_many_arguments)]
 fn prepare_image(
     decoded: &DecodedImage,
     frame_rect: &Rect,
+    visible: &Rect,
     bleed: f32,
     page_h_mm: f32,
     pan_x: f32,
@@ -842,9 +917,11 @@ fn prepare_image(
     let y_img_center = frame_cy_pdf + (pan_y - 0.5) * overflow_y;
     let y_mm = y_img_center - sh / 2.0;
 
-    // 5. Compute the crop rectangle in original-image pixel coords.
+    // 5. Compute the crop rectangle in original-image pixel coords — only the
+    //    part of the frame that is visible (a page background on a single-page
+    //    job keeps just that page's share).
     let crop = compute_crop(
-        frame_rect, bleed, page_h_mm,
+        visible, bleed, page_h_mm,
         orig_w, orig_h, sw, sh, x_mm, y_mm, rotation_deg,
     );
 
@@ -1571,8 +1648,9 @@ mod tests {
             assert_eq!(decoded.icc_profile.as_deref(), Some(profile.as_slice()));
             // Decoding must retain the source colour values, not convert early.
             assert!(decoded.img.to_rgb8().get_pixel(0, 0)[0].abs_diff(128) <= 1);
+            let rect = Rect::new(0.0, 0.0, 25.4, 25.4);
             let prepared = prepare_image(
-                &decoded, &Rect::new(0.0, 0.0, 25.4, 25.4), 0.0, 25.4,
+                &decoded, &rect, &rect, 0.0, 25.4,
                 0.0, 0.0, 1.0, 0.0, false, false, 24.0, &mut SpreadTimes::default(),
             ).unwrap();
             assert_eq!((prepared.xobj.width.0, prepared.xobj.height.0), (24, 24));
@@ -1978,6 +2056,106 @@ mod tests {
             .filter_map(|d| d.get(b"ca").ok().and_then(|v| v.as_float().ok())).collect();
         assert!(alphas.iter().any(|a| (a - 0.6).abs() < 1e-3), "frame opacity: {alphas:?}");
         assert!(alphas.iter().any(|a| (a - 0.24).abs() < 1e-3), "shadow alpha × frame opacity: {alphas:?}");
+    }
+
+    /// Image XObjects in the file: (width, height) in pixels.
+    fn image_sizes(parsed: &printpdf::lopdf::Document) -> Vec<(i64, i64)> {
+        parsed.objects.values().filter_map(|o| o.as_stream().ok())
+            .filter(|s| s.dict.get(b"Subtype").and_then(|v| v.as_name()).ok() == Some(b"Image"))
+            .map(|s| (s.dict.get(b"Width").unwrap().as_i64().unwrap(), s.dict.get(b"Height").unwrap().as_i64().unwrap()))
+            .collect()
+    }
+
+    /// Single-page jobs: each page's gutter-side bleed continues its own
+    /// colour and Left/Right photo; the facing page's are not drawn at all.
+    #[test]
+    fn pdf_body_pages_keep_gutter_bleed_to_their_own_page() {
+        let (b64, _) = make_jpeg(400, 300);
+        let mut doc = doc_with_background(crate::page::BgSpan::Right, 0.7);
+        doc.spreads[1].left_bg = "#ff0000".into();
+        doc.spreads[1].right_bg = "#00ff00".into();
+        doc.export_body_pages = true;
+        let pdf = run_export(&doc, "bg", &b64, 400, 300);
+        let parsed = printpdf::lopdf::Document::load_mem(&pdf).unwrap();
+        let pages: Vec<String> = parsed.get_pages().values()
+            .map(|id| String::from_utf8_lossy(&parsed.get_page_content(*id).unwrap()).into_owned())
+            .collect();
+        let (left, right) = (&pages[pages.len() - 2], &pages[pages.len() - 1]);
+        assert!(left.contains("1 0 0 rg") && !left.contains("0 1 0 rg"), "left page: own colour only\n{left}");
+        assert!(!left.contains(" Do"), "left page: no facing photo\n{left}");
+        assert!(right.contains("0 1 0 rg") && !right.contains("1 0 0 rg"), "right page: own colour only\n{right}");
+        // The photo's clip starts at the media's gutter edge (x = 0).
+        let clip = right.lines().skip_while(|l| !l.contains("/GS")).find(|l| l.ends_with(" re")).unwrap();
+        assert!(clip.starts_with("0 0 "), "photo covers the gutter bleed: {clip}");
+        // Fitted to page + bleed on all sides: the same crop as the spread
+        // view, which only clips it at the fold.
+        let r = doc.bg_rect_mm(&doc.spreads[1], crate::page::BgSpan::Right, 3.0);
+        assert_eq!((r.x, r.w), (207.0, 216.0));
+        let c = doc.bg_clip_mm(&doc.spreads[1], crate::page::BgSpan::Right, 3.0);
+        assert_eq!((c.x, c.w), (210.0, 213.0));
+    }
+
+    fn doc_with_background(span: crate::page::BgSpan, opacity: f32) -> PhotobookDocument {
+        let mut doc = PhotobookDocument::new(210.0, 297.0, 3.0);
+        let mut image = crate::grid_layout::ImageContent::default();
+        image.place("bg");
+        doc.spreads[1].left_bg = "#203040".into();
+        doc.spreads[1].set_bg_image(crate::page::BackgroundImage { span, image, opacity });
+        doc
+    }
+
+    /// A background photo with opacity < 1 is drawn behind the (empty) frames
+    /// of a spread and the file stays PDF/X-4: the photo is an image XObject,
+    /// the fade an ExtGState constant alpha.
+    #[test]
+    fn pdf_background_photo_with_opacity_stays_pdfx4() {
+        let (b64, _) = make_jpeg(400, 300);
+        let doc = doc_with_background(crate::page::BgSpan::Spread, 0.5);
+        let pdf = run_export(&doc, "bg", &b64, 400, 300);
+        assert!(pdf.starts_with(b"%PDF-1.6"));
+        let parsed = printpdf::lopdf::Document::load_mem(&pdf).expect("parseable PDF");
+        let intents = parsed.catalog().unwrap().get(b"OutputIntents").unwrap().as_array().unwrap();
+        assert_eq!(intents[0].as_dict().unwrap().get(b"S").unwrap().as_name().unwrap(), b"GTS_PDFX");
+        // The whole photo is visible across the spread (cover-fit to 426 × 303 mm).
+        let sizes = image_sizes(&parsed);
+        assert_eq!(sizes.len(), 1, "{sizes:?}");
+        assert!(sizes[0].0 >= 395, "uncropped width: {sizes:?}");
+        let alphas: Vec<f32> = all_dicts(&parsed).iter()
+            .filter_map(|d| d.get(b"ca").ok().and_then(|v| v.as_float().ok())).collect();
+        assert!(alphas.iter().any(|a| (a - 0.5).abs() < 1e-3), "background opacity: {alphas:?}");
+    }
+
+    /// Single-page interior jobs crop a spread background to their page, a
+    /// page background is cropped to what reaches the other page's bleed, and
+    /// nothing is drawn on an endpaper's blank page.
+    #[test]
+    fn pdf_background_photo_follows_page_jobs() {
+        let (b64, _) = make_jpeg(400, 300);
+        let mut doc = doc_with_background(crate::page::BgSpan::Spread, 1.0);
+        doc.export_body_pages = true;
+        let pdf = run_export(&doc, "bg", &b64, 400, 300);
+        let parsed = printpdf::lopdf::Document::load_mem(&pdf).unwrap();
+        let sizes = image_sizes(&parsed);
+        assert_eq!(sizes.len(), 2, "one crop per page: {sizes:?}");
+        assert!(sizes.iter().all(|&(w, _)| w > 190 && w < 215), "each page holds half: {sizes:?}");
+        assert!(all_dicts(&parsed).iter().all(|d| d.get(b"ca").is_err()), "opaque: no alpha");
+
+        let mut doc = doc_with_background(crate::page::BgSpan::Right, 1.0);
+        doc.export_body_pages = true;
+        let pdf = run_export(&doc, "bg", &b64, 400, 300);
+        let parsed = printpdf::lopdf::Document::load_mem(&pdf).unwrap();
+        // Only the right page carries it (incl. its gutter bleed).
+        let widths: Vec<i64> = image_sizes(&parsed).iter().map(|s| s.0).collect();
+        assert_eq!(widths.len(), 1, "{widths:?}");
+        assert!(widths[0] > 200, "{widths:?}");
+
+        // On the endpaper's blank page it is not exported at all.
+        let mut doc = doc_with_background(crate::page::BgSpan::Left, 1.0);
+        doc.add_spread();
+        doc.endpapers = true;
+        let pdf = run_export(&doc, "bg", &b64, 400, 300);
+        let parsed = printpdf::lopdf::Document::load_mem(&pdf).unwrap();
+        assert!(image_sizes(&parsed).is_empty());
     }
 
     #[test]

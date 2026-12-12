@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
-use crate::layout::{BoxModel, ObjectFit};
+use crate::layout::{BoxModel, FrameTransform, ObjectFit};
 /// Re-exported so out-of-crate callers (examples, tools) can drive `split_face`.
 pub use crate::layout::SplitAxis;
 
@@ -59,6 +59,42 @@ impl Default for ImageContent {
             rotation_deg: 0.0,
             flip_h: false,
             flip_v: false,
+        }
+    }
+}
+
+/// Placement and transform maths shared by a frame's photo and a page
+/// background photo — both are an `ImageContent` cover-fitted into a rect.
+impl ImageContent {
+    /// Put `image_id` in, centred at cover-fit (scale 1) and unrotated. Flips
+    /// and object fit are kept, so replacing a photo keeps the frame's setup.
+    pub fn place(&mut self, image_id: &str) {
+        self.image_id     = Some(image_id.to_string());
+        self.pan_x        = 0.5;
+        self.pan_y        = 0.5;
+        self.scale        = 1.0;
+        self.rotation_deg = 0.0;
+    }
+
+    /// Set pan/zoom/rotation/flips, clamped to the valid range (pan 0..1,
+    /// zoom ≥ 1 so the photo always covers its rect).
+    pub fn set_transform(&mut self, pan_x: f32, pan_y: f32, scale: f32, rotation_deg: f32, flip_h: bool, flip_v: bool) {
+        self.pan_x        = pan_x.clamp(0.0, 1.0);
+        self.pan_y        = pan_y.clamp(0.0, 1.0);
+        self.scale        = scale.max(1.0);
+        self.rotation_deg = rotation_deg;
+        self.flip_h       = flip_h;
+        self.flip_v       = flip_v;
+    }
+
+    pub fn transform(&self) -> FrameTransform {
+        FrameTransform {
+            pan_x:        self.pan_x,
+            pan_y:        self.pan_y,
+            scale:        self.scale,
+            rotation_deg: self.rotation_deg,
+            flip_h:       self.flip_h,
+            flip_v:       self.flip_v,
         }
     }
 }

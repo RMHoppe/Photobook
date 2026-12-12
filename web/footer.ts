@@ -3,7 +3,7 @@
 import type { PhotobookEditor } from './pkg/photobook_core.js';
 import type { SpreadSummary } from './types.js';
 import { isSinglePageKind } from './types.js';
-import { getSpreadsInfo, getThumbnailData, getDirtySpreadIndices } from './wasm-bridge.js';
+import { getSpreadsInfo, getThumbnailData, getThumbnailBackgrounds, getDirtySpreadIndices } from './wasm-bridge.js';
 import type { CanvasRenderer } from './canvas.js';
 import { isImageDrag, readImageDrop, type ImageDropPayload, type ImageDropTarget } from './image-drop.js';
 
@@ -321,6 +321,20 @@ export class Footer {
 
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, W, H);
+
+    // Background photos, resolved against the whole thumbnail (trim only).
+    for (const bg of getThumbnailBackgrounds(editor, spreadIdx, W)) {
+      const img = imageCache.get(bg.image_id);
+      if (!img || bg.opacity <= 0) continue;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(bg.clip.x, bg.clip.y, bg.clip.w, bg.clip.h);
+      ctx.clip();
+      ctx.globalAlpha = Math.min(1, bg.opacity);
+      this._renderer._drawImageCover(ctx, img, bg.rect.x, bg.rect.y, bg.rect.w, bg.rect.h,
+        bg.pan_x, bg.pan_y, 'cover', bg.scale, bg.rotation_deg, bg.flip_h, bg.flip_v);
+      ctx.restore();
+    }
 
     for (const frame of renderList) {
       const x = frame.rect.x + layoutOffX;

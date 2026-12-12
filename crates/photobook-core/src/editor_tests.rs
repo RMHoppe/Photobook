@@ -742,6 +742,186 @@ pub(crate) mod test_impls {
         assert_eq!(ed2.doc.spreads[0].kind, SpreadKind::CoverFront);
         assert_eq!(ed2.doc.spreads.last().unwrap().kind, SpreadKind::CoverBack);
     }
+
+    // -----------------------------------------------------------------------
+    // Background photos
+    // -----------------------------------------------------------------------
+
+    use crate::page::BgSpan;
+
+    fn bg_spans(ed: &PhotobookEditor) -> Vec<BgSpan> {
+        let mut spans: Vec<BgSpan> = ed.doc.current_spread().bg_images.iter().map(|b| b.span).collect();
+        spans.sort_by_key(|s| *s as u8);
+        spans
+    }
+
+    pub fn bg_images_default_empty_for_old_projects() {
+        let mut ed1 = ed();
+        ed1.set_bg_image("right", "photo.jpg");
+        let mut v: serde_json::Value = serde_json::from_str(&ed1.save_state()).unwrap();
+        assert_eq!(v["spreads"][1]["bg_images"][0]["span"], "right");
+        // A project saved before background photos has no `bg_images` key.
+        for s in v["spreads"].as_array_mut().unwrap() {
+            s.as_object_mut().unwrap().remove("bg_images");
+        }
+        let mut ed2 = ed();
+        assert!(ed2.load_state(&v.to_string()));
+        assert!(ed2.doc.spreads.iter().all(|s| s.bg_images.is_empty()));
+        // An entry without opacity loads fully opaque.
+        let bg: crate::page::BackgroundImage = serde_json::from_str(
+            r#"{"span":"spread","image":{"image_id":"a","object_fit":"cover","pan_x":0.5,"pan_y":0.5,"scale":1,"rotation_deg":0}}"#,
+        ).unwrap();
+        assert_eq!((bg.span, bg.opacity), (BgSpan::Spread, 1.0));
+    }
+
+    pub fn bg_image_one_per_page() {
+        let mut ed = ed();
+        assert!(ed.set_bg_image("left", "a"));
+        assert!(ed.set_bg_image("right", "b"));
+        assert_eq!(bg_spans(&ed), vec![BgSpan::Left, BgSpan::Right]);
+        // A spread background replaces both page backgrounds…
+        assert!(ed.set_bg_image("spread", "c"));
+        assert_eq!(bg_spans(&ed), vec![BgSpan::Spread]);
+        // …and a page background replaces the spread background.
+        assert!(ed.set_bg_image("left", "d"));
+        assert_eq!(bg_spans(&ed), vec![BgSpan::Left]);
+        // Replacing the photo of a span keeps its opacity.
+        assert!(ed.set_bg_opacity("left", 0.4));
+        assert!(ed.set_bg_image("left", "e"));
+        let bg = &ed.doc.current_spread().bg_images[0];
+        assert_eq!((bg.image.image_id.as_deref(), bg.opacity), (Some("e"), 0.4));
+        // Moving to another span keeps the photo and opacity.
+        assert!(ed.set_bg_image("right", "f"));
+        assert!(ed.set_bg_span("left", "spread"));
+        let bg = &ed.doc.current_spread().bg_images;
+        assert_eq!(bg.len(), 1);
+        assert_eq!((bg[0].span, bg[0].image.image_id.as_deref(), bg[0].opacity), (BgSpan::Spread, Some("e"), 0.4));
+        assert!(ed.remove_bg_image("spread"));
+        assert!(ed.doc.current_spread().bg_images.is_empty());
+        assert!(!ed.remove_bg_image("spread"));
+        assert!(!ed.set_bg_image("middle", "x"), "unknown span");
+        // Opacity clamps into 0..1; 0 keeps the entry.
+        ed.set_bg_image("left", "g");
+        ed.set_bg_opacity("left", -2.0);
+        assert_eq!(ed.doc.current_spread().bg_images[0].opacity, 0.0);
+        assert!(ed.get_used_image_ids().contains("\"g\""), "backgrounds count as used images");
+    }
+
+    pub fn bg_image_single_page_uses_whole_page() {
+        let mut ed = ed();
+        enable_cover_pages(&mut ed);
+        ed.set_current_spread(0); // front cover page
+        ed.set_bg_image("left", "a");
+        assert_eq!(bg_spans(&ed), vec![BgSpan::Spread]);
+        ed.set_bg_image("right", "b");
+        let bgs = &ed.doc.current_spread().bg_images;
+        assert_eq!((bgs.len(), bgs[0].image.image_id.as_deref()), (1, Some("b")));
+        assert!(ed.get_bg_transform("left") != "null", "every span addresses the one page");
+        // The rect covers the page plus bleed on all four sides.
+        let r = ed.doc.bg_rect_mm(ed.doc.current_spread(), BgSpan::Left, 3.0);
+        assert_eq!((r.x, r.y, r.w, r.h), (-3.0, -3.0, 216.0, 303.0));
+    }
+
+    pub fn bg_transform_shares_frame_maths() {
+        let mut ed = ed();
+        let f = first_face(&ed);
+        ed.assign_image(f, "a");
+        ed.set_bg_image("right", "a");
+        let placed: serde_json::Value = serde_json::from_str(&ed.get_bg_transform("right")).unwrap();
+        assert_eq!(placed, serde_json::from_str::<serde_json::Value>(&ed.get_frame_transform(f)).unwrap(),
+            "placed like a frame: centred, cover-fit");
+        // Out-of-range values clamp identically.
+        ed.set_image_transform(f, -1.0, 2.0, 0.5, 30.0, true, false);
+        assert!(ed.set_bg_transform("right", -1.0, 2.0, 0.5, 30.0, true, false));
+        assert_eq!(ed.get_bg_transform("right"), ed.get_frame_transform(f));
+        let t: serde_json::Value = serde_json::from_str(&ed.get_bg_transform("right")).unwrap();
+        assert_eq!((t["pan_x"].as_f64(), t["pan_y"].as_f64(), t["scale"].as_f64()), (Some(0.0), Some(1.0), Some(1.0)));
+        assert_eq!(ed.get_bg_transform("left"), "null");
+        assert!(!ed.set_bg_transform("left", 0.5, 0.5, 1.0, 0.0, false, false));
+
+        // Resolved for the canvas in the full payload: the right page plus
+        // bleed (0 here), in canvas px.
+        let delta: serde_json::Value = serde_json::from_str(&ed.get_resolved_spread_delta(840.0, 594.0)).unwrap();
+        let bgs = delta["full"]["backgrounds"].as_array().unwrap();
+        assert_eq!(bgs.len(), 1);
+        assert_eq!(bgs[0]["span"], "right");
+        assert_eq!(bgs[0]["image_id"], "a");
+        let r = &bgs[0]["rect"];
+        assert_eq!((r["x"].as_f64(), r["w"].as_f64(), r["h"].as_f64()), (Some(420.0), Some(420.0), Some(594.0)));
+        // A background edit resends the full payload.
+        ed.set_bg_opacity("right", 0.5);
+        let delta: serde_json::Value = serde_json::from_str(&ed.get_resolved_spread_delta(840.0, 594.0)).unwrap();
+        assert_eq!(delta["full"]["backgrounds"][0]["opacity"].as_f64(), Some(0.5));
+        // Footer thumbnails get the trim-only rects.
+        let thumbs: serde_json::Value = serde_json::from_str(&ed.get_thumbnail_backgrounds(1, 84.0)).unwrap();
+        assert_eq!(thumbs[0]["rect"]["x"].as_f64(), Some(42.0));
+    }
+
+    pub fn bg_image_edits_are_undoable() {
+        let mut ed = ed();
+        ed.snapshot_undo();
+        ed.set_bg_image("spread", "a");
+        ed.snapshot_undo();
+        ed.set_bg_transform("spread", 0.2, 0.3, 1.5, 0.0, false, true);
+        assert!(ed.undo());
+        let bg = &ed.doc.current_spread().bg_images[0];
+        assert_eq!((bg.image.pan_x, bg.image.scale, bg.image.flip_v), (0.5, 1.0, false));
+        assert!(ed.undo());
+        assert!(ed.doc.current_spread().bg_images.is_empty());
+        assert!(ed.redo());
+        assert_eq!(ed.doc.current_spread().bg_images.len(), 1);
+    }
+
+    pub fn cover_pages_mode_carries_background_photos() {
+        let mut ed = ed();
+        ed.set_current_spread(0);
+        ed.set_bg_image("left", "back");
+        ed.set_bg_image("right", "front");
+        ed.set_bg_transform("right", 0.2, 0.7, 1.3, 0.0, true, false);
+        enable_cover_pages(&mut ed);
+        let front = &ed.doc.spreads[0];
+        let back = ed.doc.spreads.last().unwrap();
+        assert_eq!(front.bg_images.len(), 1);
+        assert_eq!((front.bg_images[0].span, front.bg_images[0].image.image_id.as_deref()), (BgSpan::Spread, Some("front")));
+        assert_eq!((front.bg_images[0].image.pan_x, front.bg_images[0].image.flip_h), (0.2, true));
+        assert_eq!(back.bg_images[0].image.image_id.as_deref(), Some("back"));
+
+        // Back to the wraparound cover: each page photo returns to its half.
+        ed.set_export_settings(false, false, false, false, 0.0);
+        let cover = &ed.doc.spreads[0];
+        assert_eq!(cover.bg_image(BgSpan::Right).and_then(|b| b.image.image_id.as_deref()), Some("front"));
+        assert_eq!(cover.bg_image(BgSpan::Left).and_then(|b| b.image.image_id.as_deref()), Some("back"));
+
+        // A photo across the whole wraparound cover cannot be split onto two
+        // pages; it is dropped like the cover's frames.
+        ed.set_current_spread(0);
+        ed.set_bg_image("spread", "wrap");
+        enable_cover_pages(&mut ed);
+        assert!(ed.doc.spreads[0].bg_images.is_empty());
+        assert!(ed.doc.spreads.last().unwrap().bg_images.is_empty());
+    }
+
+    pub fn preflight_reports_low_dpi_background() {
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 3.0);
+        ed.set_current_spread(1);
+        ed.set_bg_image("spread", "small");
+        // 1200 px across a 426 mm wide spread ≈ 72 dpi.
+        ed.register_image_size("small", 1200, 900);
+        let rules = r#"{"min_effective_dpi":200}"#;
+        let issues: serde_json::Value = serde_json::from_str(&ed.get_preflight_report(rules)).unwrap();
+        let low: Vec<_> = issues.as_array().unwrap().iter().filter(|i| i["code"] == "low-dpi").collect();
+        assert_eq!(low.len(), 1, "{issues}");
+        assert_eq!(low[0]["spread_idx"], 1);
+        assert!(low[0]["face_id"].is_null());
+        assert!(low[0]["message"].as_str().unwrap().contains("background"));
+        let dpi: f32 = 1200.0 / (426.0 / 25.4);
+        assert!(low[0]["message"].as_str().unwrap().contains(&format!("~{}", dpi.round() as u32)));
+        // Large enough on one page only: no warning.
+        ed.set_bg_span("spread", "left");
+        ed.register_image_size("small", 6000, 4500);
+        let issues: serde_json::Value = serde_json::from_str(&ed.get_preflight_report(rules)).unwrap();
+        assert!(!issues.as_array().unwrap().iter().any(|i| i["code"] == "low-dpi"), "{issues}");
+    }
 }
 
 #[cfg(test)]
@@ -790,4 +970,11 @@ mod tests {
     #[test] fn cover_pages_export_jobs_front_first_back_last() { t::cover_pages_export_jobs_front_first_back_last(); }
     #[test] fn cover_pages_normalized_on_load() { t::cover_pages_normalized_on_load(); }
     #[test] fn hover_detects_center_divider() { t::hover_detects_center_divider(); }
+    #[test] fn bg_images_default_empty_for_old_projects() { t::bg_images_default_empty_for_old_projects(); }
+    #[test] fn bg_image_one_per_page() { t::bg_image_one_per_page(); }
+    #[test] fn bg_image_single_page_uses_whole_page() { t::bg_image_single_page_uses_whole_page(); }
+    #[test] fn bg_transform_shares_frame_maths() { t::bg_transform_shares_frame_maths(); }
+    #[test] fn bg_image_edits_are_undoable() { t::bg_image_edits_are_undoable(); }
+    #[test] fn cover_pages_mode_carries_background_photos() { t::cover_pages_mode_carries_background_photos(); }
+    #[test] fn preflight_reports_low_dpi_background() { t::preflight_reports_low_dpi_background(); }
 }

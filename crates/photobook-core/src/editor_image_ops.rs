@@ -1,5 +1,5 @@
 use wasm_bindgen::prelude::*;
-use crate::layout::{FrameTransform, SplitAxis};
+use crate::layout::SplitAxis;
 use crate::grid_layout::FaceId;
 use crate::grid_resolver::GridResolver;
 use crate::utils::image_cover_factors;
@@ -26,11 +26,7 @@ impl PhotobookEditor {
 
     pub fn assign_image(&mut self, node_id: u32, image_id: &str) {
         if let Some(face) = self.doc.current_spread_mut().layout.faces.get_mut(&node_id) {
-            face.image.image_id  = Some(image_id.to_string());
-            face.image.pan_x     = 0.5;
-            face.image.pan_y     = 0.5;
-            face.image.scale     = 1.0;
-            face.image.rotation_deg = 0.0;
+            face.image.place(image_id);
         }
         self.mark_leaf_dirty(node_id);
     }
@@ -46,27 +42,15 @@ impl PhotobookEditor {
         flip_v: bool,
     ) {
         if let Some(face) = self.doc.current_spread_mut().layout.faces.get_mut(&node_id) {
-            face.image.pan_x        = pan_x.clamp(0.0, 1.0);
-            face.image.pan_y        = pan_y.clamp(0.0, 1.0);
-            face.image.scale        = scale.max(1.0);
-            face.image.rotation_deg = rotation_deg;
-            face.image.flip_h       = flip_h;
-            face.image.flip_v       = flip_v;
+            face.image.set_transform(pan_x, pan_y, scale, rotation_deg, flip_h, flip_v);
         }
         self.mark_leaf_dirty(node_id);
     }
 
     pub fn get_frame_transform(&self, face_id: u32) -> String {
         let t = self.doc.current_spread().layout.faces.get(&face_id)
-            .map(|f| FrameTransform {
-                pan_x:        f.image.pan_x,
-                pan_y:        f.image.pan_y,
-                scale:        f.image.scale,
-                rotation_deg: f.image.rotation_deg,
-                flip_h:       f.image.flip_h,
-                flip_v:       f.image.flip_v,
-            })
-            .unwrap_or(FrameTransform { pan_x: 0.5, pan_y: 0.5, scale: 1.0, rotation_deg: 0.0, flip_h: false, flip_v: false });
+            .map(|f| f.image.transform())
+            .unwrap_or_else(|| crate::grid_layout::ImageContent::default().transform());
         serde_json::to_string(&t).unwrap_or_default()
     }
 
@@ -112,13 +96,17 @@ impl PhotobookEditor {
         serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())
     }
 
-    /// Returns a JSON array of all image IDs that are assigned to at least one
-    /// face across all spreads in the document.
+    /// Returns a JSON array of all image IDs that are placed in at least one
+    /// frame or page background across all spreads in the document — the one
+    /// list export, missing-image detection/re-link and the sidebar's "used"
+    /// badges read.
     pub fn get_used_image_ids(&self) -> String {
         let mut ids: std::collections::HashSet<&str> = Default::default();
         for spread in &self.doc.spreads {
-            for face in spread.layout.faces.values() {
-                if let Some(id) = &face.image.image_id {
+            let faces = spread.layout.faces.values().map(|f| &f.image);
+            let backgrounds = spread.bg_images.iter().map(|b| &b.image);
+            for image in faces.chain(backgrounds) {
+                if let Some(id) = &image.image_id {
                     ids.insert(id.as_str());
                 }
             }

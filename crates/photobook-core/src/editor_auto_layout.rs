@@ -459,6 +459,7 @@ pub(crate) mod test_impls {
         }
         ed.doc.current_spread = 1;
         ed.add_text_element(50.0, 50.0);
+        ed.set_bg_image("left", "paper");
         ed.register_image_size("old", 4000, 3000);
         let imgs: serde_json::Value = serde_json::from_str(&ed.get_spread_images(1)).unwrap();
         assert_eq!(imgs, serde_json::json!([{ "id": "old", "width": 4000, "height": 3000 }]));
@@ -479,8 +480,12 @@ pub(crate) mod test_impls {
         let s = &ed.doc.spreads[1];
         assert_eq!((s.id, s.label.as_str(), s.left_bg.as_str()), (target_id, "Holiday", "#112233"));
         assert_eq!(s.text_elements.len(), 1);
+        assert_eq!(s.bg_images.len(), 1, "re-flow keeps the background photo");
+        assert_eq!(s.bg_images[0].image.image_id.as_deref(), Some("paper"));
         for new in &ed.doc.spreads[2..4] {
             assert_eq!((new.left_bg.as_str(), new.right_bg.as_str()), ("#112233", "#445566"));
+            // Overflow spreads take the colours only — never a copy of the photo.
+            assert!(new.bg_images.is_empty());
         }
         assert_eq!(ed.doc.spreads[4].id, after_id);
         assert!(!placed_ids(&ed).contains(&"old".to_string()), "plan replaces the old frames");

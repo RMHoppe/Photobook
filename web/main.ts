@@ -8,10 +8,10 @@ import { BoxModelEditor, DividerPanel, ProjectSettingsPanel, SpreadSettingsPanel
 import type { ProjectSettingsData, SpreadSettingsData } from './sidebar-right.js';
 import { Footer } from './footer.js';
 import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
-import { idleMode, splitPreviewMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive } from './interaction.js';
+import { idleMode, splitPreviewMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
-import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, type PageLayoutRequest} from './wasm-bridge.js';
-import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets } from './types.js';
+import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, type PageLayoutRequest} from './wasm-bridge.js';
+import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets, ImageTarget } from './types.js';
 import { isSinglePageKind } from './types.js';
 import { getPrintShopSpec, PRINT_SHOP_SPECS, DEFAULT_PREFLIGHT_RULES } from './print-shop-specs.js';
 import { OuterMarginDialog } from './outer-margin-dialog.js';
@@ -457,6 +457,15 @@ function currentProjectSettings(): ProjectSettingsData {
   };
 }
 
+/** "Adjust background" mode: canvas drags and wheel act on the background
+ *  photo under the pointer (frames are dimmed and can't be selected). */
+function setBgAdjust(active: boolean): void {
+  setBgAdjustActive(active);
+  renderer.bgAdjust = active;
+  canvasEl.style.cursor = 'default';
+  commit();
+}
+
 function currentSpreadSettings(): SpreadSettingsData {
   return {
     left_bg:  editor.get_spread_left_bg(),
@@ -508,6 +517,32 @@ function wireRightSidebar() {
       editor.set_spread_left_bg(data.left_bg);
       editor.set_spread_right_bg(data.right_bg);
       redraw();
+    },
+    {
+      onDrop: (span, payload) => {
+        void imageIdsFromDrop(payload).then(ids => {
+          const id = ids[0];
+          if (!id) return;
+          undoManager.snapshot();
+          editor.set_bg_image(span, id);
+          const proxy = sidebar.getProxy(id);
+          if (proxy) renderer.cacheImage(id, proxy);
+          commit();
+          void registerImageSizes([id]);
+        });
+      },
+      onSpan: (from, to) => { undoManager.snapshot(); editor.set_bg_span(from, to); commit(); },
+      onOpacity: (span, v) => { undoManager.snapshot(); editor.set_bg_opacity(span, v); redraw(); },
+      onFlip: (span, axis) => {
+        const target: ImageTarget = { kind: 'bg', span };
+        const t = getImageTransform(editor, target);
+        if (!t) return;
+        undoManager.snapshot();
+        setImageTransform(editor, target, axis === 'h' ? { ...t, flip_h: !t.flip_h } : { ...t, flip_v: !t.flip_v });
+        redraw();
+      },
+      onRemove: (span) => { undoManager.snapshot(); editor.remove_bg_image(span); commit(); },
+      onAdjust: (active) => setBgAdjust(active),
     },
   );
 
@@ -698,7 +733,16 @@ function refreshBoxModel(): void {
     }
   }
   if (showPhoto)  photoPanel.show(sidebarIds);
-  if (hasNothing) spreadPanel.show(currentSpreadSettings(), isSinglePageKind(getSpreadInfo(editor).kind));
+  if (hasNothing) {
+    const kind = getSpreadInfo(editor).kind;
+    const images = getBgImages(editor);
+    // The adjust mode ends with the panel, or when there is nothing to adjust.
+    if (isBgAdjustActive() && images.length === 0) { setBgAdjustActive(false); renderer.bgAdjust = false; }
+    spreadPanel.show(currentSpreadSettings(), isSinglePageKind(kind), { kind, images, adjusting: isBgAdjustActive() });
+  } else if (isBgAdjustActive()) {
+    setBgAdjustActive(false);
+    renderer.bgAdjust = false;
+  }
 
   // Keep the green tick badges in sync with placed images.
   sidebar.updateUsedBadges(getUsedImageIds(editor));
@@ -1571,6 +1615,7 @@ document.addEventListener('keydown', (e) => {
       break;
     }
     case 'Escape': {
+      if (isBgAdjustActive()) { setBgAdjust(false); break; }
       if (_swapToolActive) { updateSwapToolButton(false); canvasEl.style.cursor = 'default'; redraw(); }
       if (currentMode === cutToolMode || currentMode === splitPreviewMode) {
         overlays.splitPreview = null;
@@ -2093,26 +2138,35 @@ canvasEl.addEventListener('wheel', (e) => {
     return;
   }
 
+  // Zoom (Shift: rotate) the photo under the pointer: the background photo
+  // in "Adjust background" mode, otherwise the frame's.
   const layoutRect = renderer.lastLayoutRect;
   const rect = canvasEl.getBoundingClientRect();
-  const relX = (e.clientX - rect.left) - layoutRect.x;
-  const relY = (e.clientY - rect.top)  - layoutRect.y;
-  const hitId = editor.hit_test(relX, relY, layoutRect.w, layoutRect.h);
-  if (hitId === NULL_ID) return;
+  let target: ImageTarget;
+  if (isBgAdjustActive()) {
+    const bg = renderer.backgroundAt(e.clientX - rect.left, e.clientY - rect.top);
+    if (!bg) return;
+    target = { kind: 'bg', span: bg.span };
+  } else {
+    const relX = (e.clientX - rect.left) - layoutRect.x;
+    const relY = (e.clientY - rect.top)  - layoutRect.y;
+    const hitId = editor.hit_test(relX, relY, layoutRect.w, layoutRect.h);
+    if (hitId === NULL_ID) return;
+    target = { kind: 'face', id: hitId };
+  }
 
   e.preventDefault();
 
-  const t = JSON.parse(editor.get_frame_transform(hitId)) as { pan_x: number; pan_y: number; scale: number; rotation_deg: number; flip_h: boolean; flip_v: boolean };
+  const t = getImageTransform(editor, target);
   if (!t) return;
 
+  undoManager.snapshot();
   if (e.shiftKey) {
     const delta = e.deltaY > 0 ? 0.5 : -0.5;
-    undoManager.snapshot();
-    editor.set_image_transform(hitId, t.pan_x, t.pan_y, t.scale, t.rotation_deg + delta, t.flip_h, t.flip_v);
+    setImageTransform(editor, target, { ...t, rotation_deg: t.rotation_deg + delta });
   } else {
     const factor = e.deltaY < 0 ? 1.01 : 1 / 1.01;
-    undoManager.snapshot();
-    editor.set_image_transform(hitId, t.pan_x, t.pan_y, Math.max(1.0, t.scale * factor), t.rotation_deg, t.flip_h, t.flip_v);
+    setImageTransform(editor, target, { ...t, scale: Math.max(1.0, t.scale * factor) });
   }
   redraw();
 }, { passive: false });

@@ -15,9 +15,10 @@
 
 import { NULL_ID } from './constants.js';
 import { computeImageCover, getRenderList, getDividers, getFrameTransform, getSpreadInfo,
-         addTextElement, moveTextElement, updateTextElement, getTextElements } from './wasm-bridge.js';
+         addTextElement, moveTextElement, updateTextElement, getTextElements,
+         getImageTransform, setImageTransform } from './wasm-bridge.js';
 import type { PhotobookEditor } from './pkg/photobook_core.js';
-import type { SpreadRect, Overlays, TextElement, TwinHandle, XJunction, SpreadInfo } from './types.js';
+import type { SpreadRect, Overlays, TextElement, TwinHandle, XJunction, SpreadInfo, ImageTarget } from './types.js';
 import type { CanvasRenderer, TextHitInfo } from './canvas.js';
 
 // ---------------------------------------------------------------------------
@@ -114,7 +115,8 @@ interface TextRotateState {
 }
 interface TextPlaceState { }
 interface ImagePanState {
-  nodeId: number;
+  /** A frame's photo, or a page background in "Adjust background" mode. */
+  target: ImageTarget;
   startX: number; startY: number;
   startPanX: number; startPanY: number;
   overflowX: number; overflowY: number;
@@ -132,6 +134,12 @@ export function getSelectedTwinEdgeId(): number | null { return _selectedTwinEdg
 // Whether the canvas-toolbar swap tool is active (toggled by main.ts).
 let _swapToolActive = false;
 export function setSwapToolActive(v: boolean): void { _swapToolActive = v; }
+
+// "Adjust background" (spread settings panel): canvas drags pan the page
+// background photo under the pointer instead of selecting frames.
+let _bgAdjustActive = false;
+export function setBgAdjustActive(v: boolean): void { _bgAdjustActive = v; }
+export function isBgAdjustActive(): boolean { return _bgAdjustActive; }
 
 // ---------------------------------------------------------------------------
 // Marquee selection mode
@@ -353,7 +361,7 @@ function idleHandleLeafHit(e: MouseEvent, ctx: InteractionContext, geo: IdleGeo)
           );
           if (!cov) return;
           setMode(imagePanMode, {
-            nodeId: hitId, startX: relX, startY: relY,
+            target: { kind: 'face', id: hitId }, startX: relX, startY: relY,
             startPanX: t.pan_x, startPanY: t.pan_y,
             overflowX: cov.overflow_x, overflowY: cov.overflow_y, hasMoved: false,
           } as ImagePanState);
@@ -371,6 +379,28 @@ function idleHandleLeafHit(e: MouseEvent, ctx: InteractionContext, geo: IdleGeo)
   }
 }
 
+/** "Adjust background" mode: start panning the background photo under the
+ *  pointer — the same image-pan mode frames use, with a background target. */
+function idleHandleBackgroundHit(e: MouseEvent, ctx: InteractionContext, geo: IdleGeo): void {
+  const { editor, renderer, setMode } = ctx;
+  e.preventDefault();
+  const bg = renderer.backgroundAt(geo.canvasX, geo.canvasY);
+  const img = bg ? renderer.imageCache.get(bg.image_id) : undefined;
+  if (!bg || !img) return;
+  const iw = img instanceof ImageBitmap ? img.width  : img.naturalWidth;
+  const ih = img instanceof ImageBitmap ? img.height : img.naturalHeight;
+  const target: ImageTarget = { kind: 'bg', span: bg.span };
+  const t = getImageTransform(editor, target);
+  if (!t || !iw) return;
+  const cov = computeImageCover(bg.rect.w, bg.rect.h, iw, ih, t.pan_x, t.pan_y, t.scale, t.rotation_deg);
+  if (!cov) return;
+  setMode(imagePanMode, {
+    target, startX: geo.relX, startY: geo.relY,
+    startPanX: t.pan_x, startPanY: t.pan_y,
+    overflowX: cov.overflow_x, overflowY: cov.overflow_y, hasMoved: false,
+  } as ImagePanState);
+}
+
 // ---------------------------------------------------------------------------
 // Idle mode
 // ---------------------------------------------------------------------------
@@ -380,6 +410,8 @@ export const idleMode: InteractionMode = {
     const { editor, renderer, snapshot, refreshBoxModel, redraw, setMode } = ctx;
     const geo = ctx.toSpread(e);
     const { sr, relX, relY } = geo;
+
+    if (_bgAdjustActive) { idleHandleBackgroundHit(e, ctx, geo); return; }
 
     // Transform box handles take precedence over X-junction pinwheel handles.
     if (renderer.hoveredTwinHandle !== null) {
@@ -426,6 +458,11 @@ export const idleMode: InteractionMode = {
     const cy = e.clientY - rect.top;
 
     editor.set_mouse_pos(cx - sr.x, cy - sr.y);
+
+    if (_bgAdjustActive) {
+      canvasEl.style.cursor = renderer.backgroundAt(cx, cy) ? 'grab' : 'default';
+      return;
+    }
 
     const changed = renderer.updateHover(editor, cx, cy);
 
@@ -692,9 +729,9 @@ export const imagePanMode: InteractionMode = {
       ? Math.max(0, Math.min(1, state.startPanY - dy / state.overflowY))
       : 0.5;
 
-    const t = getFrameTransform(editor, state.nodeId);
+    const t = getImageTransform(editor, state.target);
     if (!t) return;
-    editor.set_image_transform(state.nodeId, newPanX, newPanY, t.scale, t.rotation_deg, t.flip_h, t.flip_v);
+    setImageTransform(editor, state.target, { ...t, pan_x: newPanX, pan_y: newPanY });
     canvasEl.style.cursor = 'grabbing';
     redraw();
   },
