@@ -10,6 +10,7 @@ mod utils;
 mod font_registry;
 mod text_layout;
 mod page_numbers;
+mod cewe_export;
 
 pub mod grid_layout;
 pub mod grid_resolver;

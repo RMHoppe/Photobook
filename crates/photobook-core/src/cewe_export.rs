@@ -1,0 +1,917 @@
+//! Export to a CEWE photo book project (`.mcf`), the XML format the CEWE
+//! editor ("CEWE Fotowelt") opens and `cewe2pdf` reads. Pure: the document,
+//! the photos' pixel sizes and the chosen product in, the XML text and the
+//! photo file names out; the frontend copies the photos next to it.
+//!
+//! The MCF layout (as written by CEWE 8 and read by cewe2pdf):
+//! * Units are 0.1 mm. A record's `bundlesize` is the whole two-page spread
+//!   (or the cover: back + spine + front); `area/position` is in that spread's
+//!   coordinates from the top-left trim corner, rotated clockwise about its
+//!   centre, and may reach into the bleed (negative values).
+//! * Records in order: `fullcover` (holds every cover area), `spine`,
+//!   `fullcover`, `emptypage` (inside front cover | page 1 — holds page 1's
+//!   areas), `normalpage` 1..N (one per page, but a pair's areas live on its
+//!   even page, so pagenr 2k holds pages 2k and 2k+1), `emptypage` (back
+//!   inside cover). Page N, the last, is a left page.
+//! * A photo is `image/cutout`: the photo's pixel (x, y) is drawn at
+//!   (left + x·scale, top + y·scale) in the area, i.e. `scale` is 0.1 mm per
+//!   pixel and left/top are ≤ 0 for a covering photo.
+//!
+//! Our book rarely has the product's exact size, so geometry is mapped
+//! piecewise onto the product: trim to trim (the spine to the product's
+//! spine), and anything reaching the trim edge into the product's bleed.
+//! Photos are re-fitted (cover + pan + zoom) to their mapped frames.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use serde::{Deserialize, Serialize};
+use wasm_bindgen::prelude::*;
+
+use crate::font_registry::FontRegistry;
+use crate::grid_layout::ImageContent;
+use crate::grid_resolver::resolve_frames_mm;
+use crate::layout::{BorderPosition, BoxModel, ObjectFit, Rect};
+use crate::page::{BgSpan, PhotobookDocument, Spread, SpreadKind, TextElement};
+use crate::utils::image_cover_factors;
+use crate::PhotobookEditor;
+
+/// One CEWE photo book article (see `web/cewe-catalog.ts`), in mm.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CeweProduct {
+    /// Product code, e.g. "ALB74" (`fotobook/@productname`).
+    pub product: String,
+    /// Article id in CEWE's catalogue (`fotobook/@art_id`).
+    pub art_id: u32,
+    pub name: String,
+    pub page_w: f32,
+    pub page_h: f32,
+    pub page_bleed: f32,
+    pub cover_w: f32,
+    pub cover_h: f32,
+    pub cover_bleed_x: f32,
+    pub cover_bleed_y: f32,
+    pub spine_base: f32,
+    pub spine_block: f32,
+    pub spine_per_block: u32,
+    pub min_pages: u32,
+    pub max_pages: u32,
+    pub page_step: u32,
+}
+
+impl CeweProduct {
+    /// Spine width for `pages` normal pages: the base width plus one block per
+    /// `4 × packages_per_block` pages beyond the minimum. Fitted to covers
+    /// saved by CEWE 7.0–8.0 (ALB74 at 26–102 pages, see the test); products
+    /// with 4 packages per block are only confirmed at their base width.
+    pub fn spine_mm(&self, pages: u32) -> f32 {
+        let per = (4 * self.spine_per_block.max(1)) as f32;
+        let extra = pages.saturating_sub(self.min_pages) as f32;
+        self.spine_base + self.spine_block * (extra / per).floor()
+    }
+
+    /// Smallest valid page count ≥ `needed` (min + k·step). May exceed max.
+    pub fn page_count_for(&self, needed: u32) -> u32 {
+        let step = self.page_step.max(2);
+        if needed <= self.min_pages { return self.min_pages; }
+        self.min_pages + (needed - self.min_pages).div_ceil(step) * step
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CeweRequest {
+    pub product: CeweProduct,
+    /// Folder the photos are copied to, next to the .mcf (`<name>_mcf-Dateien`).
+    pub image_dir: String,
+    /// UUIDs and the save time come from the caller, so this stays pure.
+    pub folder_id: String,
+    pub project_id: String,
+    /// "YYYY-MM-DD HH:MM".
+    pub save_time: String,
+    pub epoch_secs: u64,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CeweFile {
+    pub image_id: String,
+    /// File name inside `image_dir`.
+    pub name: String,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CeweExport {
+    pub mcf: String,
+    /// `folderid.xml`, written into `image_dir` (CEWE matches it to the .mcf).
+    pub folder_id_xml: String,
+    pub files: Vec<CeweFile>,
+    /// Things that could not be carried over exactly, for the user.
+    pub warnings: Vec<String>,
+    pub normal_pages: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Geometry mapping
+// ---------------------------------------------------------------------------
+
+/// Piecewise-linear map of one axis from our trim space to the product's.
+/// An edge at or beyond the first/last source breakpoint (the trim edge, or
+/// further out in our bleed) snaps to `lo`/`hi` — the product's bleed edge.
+#[derive(Clone, Debug)]
+struct Axis {
+    src: Vec<f32>,
+    dst: Vec<f32>,
+    lo: f32,
+    hi: f32,
+}
+
+const SNAP_MM: f32 = 0.01;
+const NO_CLIP: (f32, f32) = (f32::NEG_INFINITY, f32::INFINITY);
+
+impl Axis {
+    fn new(src: Vec<f32>, dst: Vec<f32>, lo: f32, hi: f32) -> Self { Axis { src, dst, lo, hi } }
+
+    /// Linear interpolation through the breakpoints (extrapolating the ends).
+    fn lerp(&self, v: f32) -> f32 {
+        let n = self.src.len();
+        let i = (1..n - 1).find(|&i| v < self.src[i]).unwrap_or(n - 1);
+        let (s0, s1, d0, d1) = (self.src[i - 1], self.src[i], self.dst[i - 1], self.dst[i]);
+        if (s1 - s0).abs() < 1e-6 { return d0; }
+        d0 + (v - s0) * (d1 - d0) / (s1 - s0)
+    }
+
+    /// Map a span [a, b] (a ≤ b), snapping trim-edge ends into the bleed.
+    fn span(&self, a: f32, b: f32) -> (f32, f32) {
+        let first = self.src[0];
+        let last = *self.src.last().unwrap();
+        let a2 = if a <= first + SNAP_MM { self.lo } else { self.lerp(a) };
+        let b2 = if b >= last - SNAP_MM { self.hi } else { self.lerp(b) };
+        (a2, b2.max(a2))
+    }
+
+    /// Scale of the axis around `v` (for font sizes and text boxes).
+    fn slope_at(&self, v: f32) -> f32 {
+        let n = self.src.len();
+        let i = (1..n - 1).find(|&i| v < self.src[i]).unwrap_or(n - 1);
+        let ds = self.src[i] - self.src[i - 1];
+        if ds.abs() < 1e-6 { 1.0 } else { (self.dst[i] - self.dst[i - 1]) / ds }
+    }
+}
+
+/// How one of our spreads lands in one CEWE record.
+struct Placement {
+    x: Axis,
+    y: Axis,
+    /// Our layout is resolved over `layout_w` mm starting at `layout_x` (an
+    /// endpaper spread lays out its printable page only).
+    layout_x: f32,
+    layout_w: f32,
+    /// Spread-x range (ours) that is printed; areas outside are dropped.
+    printed: (f32, f32),
+    /// CEWE x range frames are clipped to (an endpaper spread's fold).
+    clip: (f32, f32),
+}
+
+// ---------------------------------------------------------------------------
+// XML helpers
+// ---------------------------------------------------------------------------
+
+fn esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&apos;"),
+            _ => o.push(c),
+        }
+    }
+    o
+}
+
+/// Number in 0.1 mm (or any unit), at most 3 decimals, no trailing zeros.
+fn num(v: f32) -> String {
+    let v = if v.abs() < 0.0005 { 0.0 } else { v };
+    let s = format!("{:.3}", v);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.into() }
+}
+
+/// mm → MCF units (0.1 mm).
+fn u(mm: f32) -> f32 { mm * 10.0 }
+
+fn url_encode(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { o.push(b as char); }
+        else { let _ = write!(o, "%{:02X}", b); }
+    }
+    o
+}
+
+/// "#RRGGBB" → (r, g, b); None for empty/invalid.
+fn parse_rgb(s: &str) -> Option<(u8, u8, u8)> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 { return None; }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+/// CEWE's "#AARRGGBB".
+fn argb(s: &str, alpha: f32) -> String {
+    let (r, g, b) = parse_rgb(s).unwrap_or((0, 0, 0));
+    format!("#{:02x}{:02x}{:02x}{:02x}", (alpha.clamp(0.0, 1.0) * 255.0).round() as u8, r, g, b)
+}
+
+/// A photo file name that is safe in a folder, unique case-insensitively.
+fn file_name_for(id: &str, taken: &mut HashSet<String>) -> String {
+    let base = id.rsplit(['/', '\\']).next().unwrap_or(id);
+    let clean: String = base.chars()
+        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect();
+    let clean = clean.trim().trim_end_matches('.').to_string();
+    let clean = if clean.is_empty() { "photo.jpg".to_string() } else { clean };
+    let (stem, ext) = match clean.rfind('.') {
+        Some(i) if i > 0 => (clean[..i].to_string(), clean[i..].to_string()),
+        _ => (clean.clone(), String::new()),
+    };
+    let mut name = clean.clone();
+    let mut n = 2;
+    while taken.contains(&name.to_lowercase()) {
+        name = format!("{stem}_{n}{ext}");
+        n += 1;
+    }
+    taken.insert(name.to_lowercase());
+    name
+}
+
+// ---------------------------------------------------------------------------
+// Areas
+// ---------------------------------------------------------------------------
+
+/// One `<area>` with its paint order.
+struct Area { z: u32, xml: String }
+
+struct Ctx<'a> {
+    sizes: &'a HashMap<String, (u32, u32)>,
+    fonts: &'a FontRegistry,
+    names: HashMap<String, String>,
+    taken: HashSet<String>,
+    files: Vec<CeweFile>,
+    warn: Warnings,
+}
+
+/// Warnings, each kind reported once with a count.
+#[derive(Default)]
+struct Warnings { counts: Vec<(&'static str, usize)>, extra: Vec<String> }
+
+impl Warnings {
+    fn add(&mut self, msg: &'static str) {
+        match self.counts.iter_mut().find(|(m, _)| *m == msg) {
+            Some((_, n)) => *n += 1,
+            None => self.counts.push((msg, 1)),
+        }
+    }
+    fn into_vec(self) -> Vec<String> {
+        let mut v = self.extra;
+        v.extend(self.counts.into_iter().map(|(m, n)| if n > 1 { format!("{m} ({n}×)") } else { m.to_string() }));
+        v
+    }
+}
+
+impl Ctx<'_> {
+    fn file_for(&mut self, id: &str) -> String {
+        if let Some(n) = self.names.get(id) { return n.clone(); }
+        let name = file_name_for(id, &mut self.taken);
+        self.names.insert(id.to_string(), name.clone());
+        self.files.push(CeweFile { image_id: id.to_string(), name: name.clone() });
+        name
+    }
+
+    /// `<image>`/`<imagebackground>` cutout for `im` fitted into a w × h mm
+    /// box, or None when the photo's size is unknown.
+    fn cutout(&mut self, im: &ImageContent, w: f32, h: f32) -> Option<(f32, f32, f32)> {
+        let id = im.image_id.as_deref()?;
+        let Some(&(pw, ph)) = self.sizes.get(id).filter(|s| s.0 > 0 && s.1 > 0) else {
+            self.warn.add("A photo's size is unknown, so its frame was left empty");
+            return None;
+        };
+        if im.rotation_deg.rem_euclid(360.0).abs() > 0.01 && (im.rotation_deg.rem_euclid(360.0) - 360.0).abs() > 0.01 {
+            self.warn.add("CEWE cannot rotate a photo inside its frame: rotated photos were placed upright");
+        }
+        if im.flip_h || im.flip_v {
+            self.warn.add("CEWE cannot mirror a photo inside its frame: mirrored photos were placed unmirrored");
+        }
+        // Same placement maths as the PDF export (pdf.rs prepare_image), in mm.
+        let nat_w = pw as f32 / 300.0 * 25.4;
+        let nat_h = ph as f32 / 300.0 * 25.4;
+        let total = match im.object_fit {
+            ObjectFit::Cover => image_cover_factors(w, h, nat_w, nat_h, 0.0, im.scale).2,
+            ObjectFit::Contain => (w / nat_w).min(h / nat_h),
+            ObjectFit::Fill => {
+                self.warn.add("Stretched (fill) photos were placed proportionally");
+                image_cover_factors(w, h, nat_w, nat_h, 0.0, 1.0).2
+            }
+        };
+        let (sw, sh) = (nat_w * total, nat_h * total);
+        let (left, top) = match im.object_fit {
+            ObjectFit::Contain => ((w - sw) / 2.0, (h - sh) / 2.0),
+            _ => (-(sw - w) * im.pan_x, -(sh - h) * im.pan_y),
+        };
+        Some((u(left), u(top), u(sw) / pw as f32))
+    }
+}
+
+fn position_xml(x: f32, y: f32, w: f32, h: f32, rotation_cw: f32, z: u32) -> String {
+    format!(r#"<position height="{}" left="{}" rotation="{}" top="{}" width="{}" zposition="{}"/>"#,
+        num(u(h)), num(u(x)), num(rotation_cw.rem_euclid(360.0)), num(u(y)), num(u(w)), z)
+}
+
+/// `<decoration>` for a frame's box model (border, corners, shadow, opacity).
+/// `scale` maps our mm lengths to the product's.
+fn decoration_xml(bm: &BoxModel, scale: f32, warn: &mut Warnings) -> String {
+    let mut inner = String::new();
+    let b = &bm.border;
+    if b.any_nonzero() {
+        let (t, r, bo, l) = b.side_widths();
+        let w = t.max(r).max(bo).max(l);
+        if [t, r, bo, l].iter().any(|s| (s - w).abs() > 0.01) {
+            warn.add("CEWE borders have one width: uneven borders use their widest side");
+        }
+        let pos = match b.position {
+            BorderPosition::Centered => "centered",
+            BorderPosition::Inner => "inside",
+            BorderPosition::Outer => "outside",
+        };
+        let _ = write!(inner, r#"<border applySpotColor="0" color="{}" enabled="1" gap="0" position="{}" width="{}"/>"#,
+            argb(&b.color, 1.0), pos, num(u(w * scale)));
+    }
+    let (tl, tr, br, bl) = b.corner_radii();
+    if [tl, tr, br, bl].iter().any(|&r| r > 0.0) {
+        inner.push_str(r#"<corners enabled="yes">"#);
+        for (where_, r) in [("top-left", tl), ("top-right", tr), ("bottom-right", br), ("bottom-left", bl)] {
+            let (len, shape) = if r > 0.0 { (num(u(r * scale)), "convex") } else { ("0".into(), "default") };
+            let _ = write!(inner, r#"<corner length="{len}" shape="{shape}" where="{where_}"/>"#);
+        }
+        inner.push_str("</corners>");
+    }
+    let s = &bm.shadow;
+    if s.opacity > 0.0 && (s.distance > 0.0 || s.blur > 0.0) {
+        if parse_rgb(&s.color).is_some_and(|c| c != (0, 0, 0)) {
+            warn.add("CEWE shadows are black: coloured shadows were made black");
+        }
+        // Ours: light direction CCW from 3 o'clock, shadow the opposite way.
+        // CEWE: the shadow falls toward (cos(θ−90°), sin(θ−90°)) in page
+        // coordinates (y down) — so θ = 270° − ours.
+        let angle = (270.0 - s.angle).rem_euclid(360.0);
+        let _ = write!(inner, r#"<shadow shadowAngle="{}" shadowBlurNew="{}" shadowDistance="{}" shadowEnabled="1" shadowIntensity="{}" shadowWidthInMM="0"/>"#,
+            num(angle), num(u(s.blur * scale)), num(u(s.distance * scale)),
+            ((s.opacity * 255.0).round() as u32).clamp(1, 255));
+    }
+    let alpha = if bm.opacity < 0.999 { format!(r#" alpha="{}""#, num(bm.opacity.clamp(0.0, 1.0))) } else { String::new() };
+    if inner.is_empty() { format!("<decoration{alpha}/>") } else { format!("<decoration{alpha}>{inner}</decoration>") }
+}
+
+/// Qt rich text for a text element, as CEWE stores it.
+fn text_html(t: &TextElement, family: &str, size_pt: f32) -> String {
+    let st = &t.style;
+    let align = match t.align.as_str() { "center" => "center", "right" => "right", _ => "left" };
+    let weight = if st.bold { 700 } else { 400 };
+    let style = if st.italic { "italic" } else { "normal" };
+    let deco = if st.underline { " text-decoration: underline;" } else { "" };
+    let color = parse_rgb(&st.color).map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}")).unwrap_or("#000000".into());
+    let fam = esc(family);
+    let size = num(size_pt);
+    let line_h = (t.line_height * 100.0).round() as i32;
+    let mut s = format!(
+        "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\"><html><head><meta name=\"qrichtext\" content=\"1\" /><style type=\"text/css\">p, li {{ white-space: pre-wrap; }}</style></head>\
+<body style=\" font-family:'{fam}'; font-size:{size}pt; font-weight:{weight}; font-style:{style}; letter-spacing:0px;\">\
+<table style=\"-qt-table-type: root; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px;\"><tr><td style=\"border: none;\">");
+    for line in t.content.split('\n') {
+        let _ = write!(s, "<p align=\"{align}\" style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px; line-height:{line_h}%;\">");
+        if line.is_empty() {
+            s.push_str("<br />");
+        } else {
+            let _ = write!(s, "<span style=\" font-family:'{fam}'; font-size:{size}pt; font-weight:{weight}; font-style:{style};{deco} color:{color};\">{}</span>", esc(line));
+        }
+        s.push_str("</p>");
+    }
+    s.push_str("</td></tr></table></body></html>");
+    // Never end the CDATA early (esc() already turned '>' into '&gt;').
+    s.replace("]]>", "]]&gt;")
+}
+
+fn text_area(t: &TextElement, pl: &Placement, ctx: &mut Ctx, z: u32) -> String {
+    let l = crate::text_layout::layout_text(t, ctx.fonts);
+    let (cx, cy) = (t.x_mm + l.w_mm / 2.0, t.y_mm + l.h_mm / 2.0);
+    let (sx, sy) = (pl.x.slope_at(cx), pl.y.slope_at(cy));
+    let k = sx.min(sy);
+    let size_pt = t.style.font_size_pt * k;
+    // Room for CEWE's own font metrics: a fixed width keeps its (scaled)
+    // width; point text gets 10 % + one em so it does not wrap.
+    let em = size_pt * 25.4 / 72.0;
+    let w = if t.width_mm > 0.0 { t.width_mm * sx } else { l.w_mm * k * 1.1 + em };
+    let h = l.h_mm * k * 1.15 + em * 0.3;
+    let x0 = pl.x.lerp(t.x_mm);
+    let x1 = pl.x.lerp(t.x_mm + l.w_mm);
+    let x = match t.align.as_str() {
+        "center" => (x0 + x1) / 2.0 - w / 2.0,
+        "right" => x1 - w,
+        _ => x0,
+    };
+    let y = pl.y.lerp(cy) - h / 2.0;
+    let st = &t.style;
+    let h_align = match t.align.as_str() { "center" => "ALIGNHCENTER", "right" => "ALIGNRIGHT", _ => "ALIGNLEFT" };
+    // Qt 6 QFont::toString(): family, size, pixel size, style hint, weight,
+    // style (italic), underline, strike out, fixed pitch, ….
+    let font = format!("{},{},-1,5,{},{},{},0,0,0,0,0,0,0,0,1",
+        st.font_family, num(size_pt), if st.bold { 700 } else { 400 }, st.italic as u8, st.underline as u8);
+    format!(
+        r##"<area areatype="textarea">{}<decoration/><text applySpotColor="0" areaTextType="content"><![CDATA[{}]]><outline width="0"/><textFormat Alignment="ALIGNTOP,{}" IndentMargin="0" VerticalIndentMargin="0" backgroundColor="#00000000" font="{}" foregroundColor="{}" hasOutline="0" hyphenation="0" letterSpacing="0" lineHeight="{}"/></text></area>"##,
+        position_xml(x, y, w, h, -t.rotation_deg, z),
+        text_html(t, &st.font_family, size_pt), h_align, esc(&font), argb(&st.color, 1.0),
+        (t.line_height * 100.0).round() as i32)
+}
+
+/// An empty Qt rich-text document (CEWE never stores an empty text body).
+fn empty_text_html() -> &'static str {
+    "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\"><html><head><meta name=\"qrichtext\" content=\"1\" /><style type=\"text/css\">p, li { white-space: pre-wrap; }</style></head><body style=\" font-family:'Noto Sans'; font-size:12pt; font-weight:400; font-style:normal;\"><p style=\"-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\"><br /></p></body></html>"
+}
+
+/// A page-filling colour: an empty text box with that background colour,
+/// the only CEWE element that paints an arbitrary colour.
+fn colour_area(color: &str, x0: f32, x1: f32, y0: f32, y1: f32, z: u32) -> Option<String> {
+    let (r, g, b) = parse_rgb(color)?;
+    if (r, g, b) == (255, 255, 255) { return None; } // CEWE's default paper
+    let argb_int = 0xFF00_0000u32 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
+    Some(format!(
+        r##"<area areatype="textarea" backgroundcolor="{}">{}<decoration/><text applySpotColor="0" areaTextType="content"><![CDATA[{}]]><outline width="0"/><textFormat Alignment="ALIGNTOP,ALIGNLEFT" IndentMargin="0" VerticalIndentMargin="0" backgroundColor="#00000000" font="Noto Sans,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1" foregroundColor="#ff000000" hasOutline="0" hyphenation="0" letterSpacing="0" lineHeight="100"/></text></area>"##,
+        argb_int, position_xml(x0, y0, x1 - x0, y1 - y0, 0.0, z), empty_text_html()))
+}
+
+/// All areas of one of our spreads, placed by `pl`. `halves` are the CEWE
+/// x ranges of the spread's left/right page (cover: back/front) incl. bleed.
+fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl: &Placement,
+                halves: [(f32, f32); 2], ctx: &mut Ctx) -> Vec<Area> {
+    let mut areas = Vec::new();
+    let (y0, y1) = (pl.y.lo, pl.y.hi);
+    let single = spread.kind.is_single_page();
+    let endpaper = doc.endpaper_side(spread_idx);
+
+    // Background colours (one per page; single-page spreads use one colour).
+    let colours: [(&str, (f32, f32), bool); 2] = if single {
+        [(&spread.left_bg, (halves[0].0, halves[1].1), true), ("", (0.0, 0.0), false)]
+    } else {
+        [(&spread.left_bg, halves[0], endpaper != Some("left")), (&spread.right_bg, halves[1], endpaper != Some("right"))]
+    };
+    for (c, (a, b), shown) in colours {
+        if !shown { continue }
+        if let Some(xml) = colour_area(c, a, b, y0, y1, 1 + areas.len() as u32) {
+            areas.push(Area { z: 1 + areas.len() as u32, xml });
+        }
+    }
+
+    // Background photos.
+    for bg in &spread.bg_images {
+        let Some(id) = bg.image.image_id.as_deref() else { continue };
+        if bg.opacity <= 0.0 || doc.bg_on_endpaper(spread_idx, bg.span) { continue }
+        let span = spread.normalize_bg_span(bg.span);
+        let ((a, b), pos) = match span {
+            _ if single => ((halves[0].0, halves[1].1), "BUNDLE"),
+            BgSpan::Left => (halves[0], "LEFT_OR_TOP"),
+            BgSpan::Right => (halves[1], "RIGHT_OR_BOTTOM"),
+            BgSpan::Spread => ((halves[0].0, halves[1].1), "BUNDLE"),
+        };
+        let Some((cl, ct, cs)) = ctx.cutout(&bg.image, b - a, y1 - y0) else { continue };
+        let name = ctx.file_for(id);
+        let z = 10 + areas.len() as u32;
+        let alpha = if bg.opacity < 0.999 { format!(r#" alpha="{}""#, num(bg.opacity)) } else { String::new() };
+        areas.push(Area { z, xml: format!(
+            r#"<area areatype="imagebackgroundarea">{}<decoration{alpha}/><imagebackground backgroundPosition="{pos}" filename="safecontainer:/{}" useABK="0"><cutout left="{}" scale="{}" top="{}"/></imagebackground></area>"#,
+            position_xml(a, y0, b - a, y1 - y0, 0.0, z), esc(&name), num(cl), num(cs), num(ct)) });
+    }
+
+    // Frames, lowest z first (as the PDF paints them).
+    let ph = doc.page_size.height_mm;
+    let mut frames: Vec<(i32, u32, Rect)> = resolve_frames_mm(&spread.layout, pl.layout_w, ph, doc.bleed_mm)
+        .into_iter()
+        .filter_map(|(id, r)| Some((spread.layout.faces.get(&id)?.z_index, id, Rect::new(r.x + pl.layout_x, r.y, r.w, r.h))))
+        .collect();
+    frames.sort_by_key(|(z, id, _)| (*z, *id));
+    for (i, (_, face_id, r)) in frames.into_iter().enumerate() {
+        let face = &spread.layout.faces[&face_id];
+        if r.x + r.w <= pl.printed.0 + SNAP_MM || r.x >= pl.printed.1 - SNAP_MM { continue }
+        let (x0, x1) = pl.x.span(r.x, r.x + r.w);
+        let (x0, x1) = (x0.max(pl.clip.0), x1.min(pl.clip.1));
+        let (fy0, fy1) = pl.y.span(r.y, r.y + r.h);
+        let (w, h) = (x1 - x0, fy1 - fy0);
+        if w <= 0.0 || h <= 0.0 { continue }
+        let scale = pl.x.slope_at(r.x + r.w / 2.0).min(pl.y.slope_at(r.y + r.h / 2.0));
+        let z = 100 + i as u32;
+        let image = match face.image.image_id.as_deref() {
+            Some(id) => match ctx.cutout(&face.image, w, h) {
+                Some((cl, ct, cs)) => {
+                    let name = ctx.file_for(id);
+                    format!(r#"<image filename="safecontainer:/{}" useABK="0"><cutout left="{}" scale="{}" top="{}"/></image>"#,
+                        esc(&name), num(cl), num(cs), num(ct))
+                }
+                None => String::new(),
+            },
+            None => String::new(),
+        };
+        let deco = decoration_xml(&face.box_model, scale, &mut ctx.warn);
+        areas.push(Area { z, xml: format!(r#"<area areatype="imagearea">{}{deco}{image}</area>"#,
+            position_xml(x0, fy0, w, h, -face.box_model.face_rotation_deg, z)) });
+    }
+
+    // Text, above everything (as in the editor).
+    for (i, t) in spread.text_elements.iter().enumerate() {
+        let l = crate::text_layout::layout_text(t, ctx.fonts);
+        let cx = t.x_mm + l.w_mm / 2.0;
+        if cx < pl.printed.0 || cx > pl.printed.1 { continue }
+        if t.content.trim().is_empty() { continue }
+        let z = 1000 + i as u32;
+        let xml = text_area(t, pl, ctx, z);
+        areas.push(Area { z, xml });
+    }
+    areas
+}
+
+// ---------------------------------------------------------------------------
+// Book structure
+// ---------------------------------------------------------------------------
+
+/// Build the MCF for `doc` as the product in `req`.
+pub fn build_mcf(doc: &PhotobookDocument, sizes: &HashMap<String, (u32, u32)>, fonts: &FontRegistry,
+                 req: &CeweRequest) -> CeweExport {
+    let p = &req.product;
+    let mut ctx = Ctx { sizes, fonts, names: HashMap::new(), taken: HashSet::new(), files: Vec::new(), warn: Warnings::default() };
+
+    let (pw, ph) = (doc.page_size.width_mm, doc.page_size.height_mm);
+    let content: Vec<usize> = (0..doc.spreads.len()).filter(|&i| doc.spreads[i].kind == SpreadKind::Content).collect();
+    let n = content.len() as u32;
+
+    // CEWE bundle k shows pages (2k | 2k+1); bundle 0 is (inside cover | 1).
+    // With endpapers our spreads are exactly those bundles (first spread's
+    // left and last spread's right page are the inside covers). Without, a
+    // spread is a pair of pages and CEWE's page 1 stays blank.
+    let (bundles, needed): (Vec<u32>, u32) = if doc.endpapers && n >= 2 {
+        let needed = 2 * (n - 1);
+        let total = p.page_count_for(needed);
+        // Padding goes before the last spread, which must end the book.
+        let b = (0..n).map(|j| if j == n - 1 { total / 2 } else { j }).collect();
+        (b, needed)
+    } else {
+        ((0..n).map(|j| j + 1).collect(), 2 * n + 2)
+    };
+    let pages = p.page_count_for(needed);
+    if !doc.endpapers && n > 0 {
+        ctx.warn.extra.push("CEWE's first page (opposite the inside cover) is left blank: turn on endpapers to design it.".into());
+    }
+    if pages > needed {
+        ctx.warn.extra.push(format!("{} blank page{} added: this CEWE book has {} pages minimum, in steps of {}.",
+            pages - needed, if pages - needed == 1 { "" } else { "s" }, p.min_pages, p.page_step));
+    }
+    if pages > p.max_pages {
+        ctx.warn.extra.push(format!("The book has {} pages, more than this CEWE product's maximum of {}.", pages, p.max_pages));
+    }
+    if doc.page_numbers.is_some() {
+        ctx.warn.extra.push("Page numbers are not exported: turn them on in CEWE (Page numbering).".into());
+    }
+
+    // --- Content bundles -----------------------------------------------------
+    let (cpw, cph, cb) = (p.page_w, p.page_h, p.page_bleed);
+    let y_page = Axis::new(vec![0.0, ph], vec![0.0, cph], -cb, cph + cb);
+    let mut bundle_areas: HashMap<u32, Vec<Area>> = HashMap::new();
+    for (j, &si) in content.iter().enumerate() {
+        let spread = &doc.spreads[si];
+        let (layout_x, layout_w, printed) = match doc.endpaper_side(si) {
+            Some("left") => (pw, pw, (pw, 2.0 * pw + 1.0)),
+            Some("right") => (0.0, pw, (-1.0, pw)),
+            _ => (0.0, 2.0 * pw, (-1.0, 2.0 * pw + 1.0)),
+        };
+        // On an endpaper spread the printable page's layout reaches into its
+        // fold-side bleed; in CEWE that would be the inside cover — stop at the fold.
+        let clip = match doc.endpaper_side(si) {
+            Some("left") => (cpw, f32::INFINITY),
+            Some("right") => (f32::NEG_INFINITY, cpw),
+            _ => (f32::NEG_INFINITY, f32::INFINITY),
+        };
+        let pl = Placement {
+            x: Axis::new(vec![0.0, pw, 2.0 * pw], vec![0.0, cpw, 2.0 * cpw], -cb, 2.0 * cpw + cb),
+            y: y_page.clone(), layout_x, layout_w, printed, clip,
+        };
+        let areas = spread_areas(doc, spread, si, &pl, [(-cb, cpw), (cpw, 2.0 * cpw + cb)], &mut ctx);
+        bundle_areas.entry(bundles[j]).or_default().extend(areas);
+    }
+
+    // --- Cover --------------------------------------------------------------
+    let spine = p.spine_mm(pages);
+    let (cw, ch, cbx, cby) = (p.cover_w, p.cover_h, p.cover_bleed_x, p.cover_bleed_y);
+    let cover_total = 2.0 * cw + spine;
+    let y_cover = Axis::new(vec![0.0, ph], vec![0.0, ch], -cby, ch + cby);
+    let back = (-cbx, cw + spine / 2.0);
+    let front = (cw + spine / 2.0, cover_total + cbx);
+    let mut cover_areas = Vec::new();
+    for (si, spread) in doc.spreads.iter().enumerate() {
+        let pl = match spread.kind {
+            SpreadKind::Content => continue,
+            SpreadKind::Cover => {
+                let sp = doc.spine_mm();
+                Placement {
+                    x: Axis::new(vec![0.0, pw, pw + sp, 2.0 * pw + sp], vec![0.0, cw, cw + spine, cover_total], -cbx, cover_total + cbx),
+                    y: y_cover.clone(), layout_x: 0.0, layout_w: 2.0 * pw + sp, printed: (-1.0, 2.0 * pw + sp + 1.0), clip: NO_CLIP,
+                }
+            }
+            SpreadKind::CoverBack => Placement {
+                x: Axis::new(vec![0.0, pw], vec![0.0, cw], -cbx, cw),
+                y: y_cover.clone(), layout_x: 0.0, layout_w: pw, printed: (-1.0, pw + 1.0), clip: NO_CLIP,
+            },
+            SpreadKind::CoverFront => Placement {
+                x: Axis::new(vec![0.0, pw], vec![cw + spine, cover_total], cw + spine, cover_total + cbx),
+                y: y_cover.clone(), layout_x: 0.0, layout_w: pw, printed: (-1.0, pw + 1.0), clip: NO_CLIP,
+            },
+        };
+        let halves = match spread.kind {
+            SpreadKind::CoverBack => [(-cbx, cw), (cw, cw)],
+            SpreadKind::CoverFront => [(cw + spine, cw + spine), (cw + spine, cover_total + cbx)],
+            _ => [back, front],
+        };
+        // Keep the two single cover pages' areas apart in z.
+        let base = if spread.kind == SpreadKind::CoverFront { 5000 } else { 0 };
+        for mut a in spread_areas(doc, spread, si, &pl, halves, &mut ctx) {
+            a.z += base;
+            cover_areas.push(a);
+        }
+    }
+
+    // --- XML ----------------------------------------------------------------
+    let mut x = String::new();
+    let _ = writeln!(x, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+    let _ = writeln!(x, r#"<fotobook art_id="{}" article_name="{}" externalProjectId="" folderID="{}" imagedir="{}" isDataMcf="0" productname="{}" startdatecalendarium="" useSpineLogo="0" version="4.0">"#,
+        p.art_id, url_encode(&p.name), esc(&req.folder_id), esc(&req.image_dir), esc(&p.product));
+    let _ = writeln!(x, r#"    <project createdWithHPSVersion="8.0.2" createdWithHPSVersionBuild="20241203" multiPurposeText="" projectID="{}" projectIDCreatedEpoch="{}"/>"#,
+        esc(&req.project_id), req.epoch_secs);
+    let _ = writeln!(x, r#"    <savingVersion compatibilityVersion="6.4.2" programversion="8.0.2" programversionBuild="20241203" savetime="{}"/>"#, esc(&req.save_time));
+    let _ = writeln!(x, r#"    <articleConfig normalpages="{}" pagenaming="1" totalpages="{}"/>"#, pages, pages + 5);
+    x.push_str("    <addOns/>\n    <extra>\n        <imageQuality version=\"1.2.5\"/>\n    </extra>\n");
+
+    let bundle_size = |w: f32, h: f32| format!(r#"<bundlesize height="{}" width="{}"/>"#, num(u(h)), num(u(w)));
+    let cover_size = bundle_size(cover_total, ch);
+    let page_size = bundle_size(2.0 * cpw, cph);
+    let write_page = |x: &mut String, typ: &str, nr: u32, size: &str, align: u32, areas: Option<&mut Vec<Area>>| {
+        let _ = writeln!(x, r#"    <page designStyleID="0" pagenr="{nr}" rotation="0" type="{typ}">"#);
+        let _ = writeln!(x, "        {size}");
+        let _ = writeln!(x, r#"        <designElementIDs background="201"/>"#);
+        let _ = writeln!(x, r#"        <background alignment="{align}" designElementId="201" rotation="0" type="1"/>"#);
+        if let Some(areas) = areas {
+            areas.sort_by_key(|a| a.z);
+            for a in areas.iter() { let _ = writeln!(x, "        {}", a.xml); }
+        }
+        x.push_str("    </page>\n");
+    };
+    write_page(&mut x, "fullcover", 0, &cover_size, 4, Some(&mut cover_areas));
+    write_page(&mut x, "spine", 0, &cover_size, 4, None);
+    write_page(&mut x, "fullcover", 0, &cover_size, 4, None);
+    write_page(&mut x, "emptypage", 0, &page_size, 1, bundle_areas.get_mut(&0));
+    for nr in 1..=pages {
+        let areas = if nr % 2 == 0 { bundle_areas.get_mut(&(nr / 2)) } else { None };
+        write_page(&mut x, "normalpage", nr, &page_size, if nr % 2 == 0 { 1 } else { 3 }, areas);
+    }
+    write_page(&mut x, "emptypage", 0, &page_size, 3, None);
+    x.push_str("    <userfeedback></userfeedback>\n</fotobook>\n");
+
+    let folder_id_xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mcfkey folderID=\"{}\" padding=\"{}\"/>\n",
+        esc(&req.folder_id), "a".repeat(74));
+
+    CeweExport { mcf: x, folder_id_xml, files: ctx.files, warnings: ctx.warn.into_vec(), normal_pages: pages }
+}
+
+#[wasm_bindgen]
+impl PhotobookEditor {
+    /// Export the document as a CEWE project (see `cewe_export.rs`).
+    /// `request_json` is a `CeweRequest`; returns a `CeweExport` as JSON, or
+    /// `{"error": …}` for a malformed request.
+    pub fn export_cewe_mcf(&self, request_json: &str) -> String {
+        match serde_json::from_str::<CeweRequest>(request_json) {
+            Ok(req) => serde_json::to_string(&build_mcf(&self.doc, &self.image_sizes, &self.fonts, &req))
+                .unwrap_or_else(|e| format!(r#"{{"error":{:?}}}"#, e.to_string())),
+            Err(e) => format!(r#"{{"error":{:?}}}"#, e.to_string()),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(crate) fn product() -> CeweProduct {
+        CeweProduct {
+            product: "ALB74".into(), art_id: 8594, name: "CEWE FOTOBUCH Groß Panorama".into(),
+            page_w: 270.0, page_h: 205.0, page_bleed: 3.0, cover_w: 275.0, cover_h: 210.0,
+            cover_bleed_x: 10.0, cover_bleed_y: 10.0, spine_base: 9.0, spine_block: 1.5,
+            spine_per_block: 2, min_pages: 26, max_pages: 134, page_step: 4,
+        }
+    }
+
+    pub(crate) fn request() -> CeweRequest {
+        CeweRequest {
+            product: product(), image_dir: "Book_mcf-Dateien".into(), folder_id: "fid".into(),
+            project_id: "pid".into(), save_time: "2026-12-12 12:00".into(), epoch_secs: 0,
+        }
+    }
+
+    #[test]
+    fn spine_matches_cewe_saved_covers() {
+        let p = product();
+        // (pages, spine mm) of ALB74 covers saved by CEWE 7.0–8.0:
+        // cover bundle width − 2 × cover width.
+        for (pages, spine) in [(26, 9.0), (30, 9.0), (42, 12.0), (54, 13.5), (74, 18.0),
+                               (86, 19.5), (90, 21.0), (94, 21.0), (102, 22.5)] {
+            assert_eq!(p.spine_mm(pages), spine, "{pages} pages");
+        }
+    }
+
+    #[test]
+    fn page_counts_round_up_to_the_product_step() {
+        let p = product();
+        assert_eq!(p.page_count_for(2), 26);
+        assert_eq!(p.page_count_for(26), 26);
+        assert_eq!(p.page_count_for(27), 30);
+        assert_eq!(p.page_count_for(30), 30);
+    }
+
+    #[test]
+    fn axis_maps_trim_to_trim_and_snaps_into_bleed() {
+        let a = Axis::new(vec![0.0, 297.0, 594.0], vec![0.0, 270.0, 540.0], -3.0, 543.0);
+        assert_eq!(a.span(-3.0, 148.5), (-3.0, 135.0));
+        let (l, r) = a.span(297.0, 597.0);
+        assert!((l - 270.0).abs() < 1e-3 && r == 543.0);
+    }
+
+    #[test]
+    fn file_names_are_flat_safe_and_unique() {
+        let mut t = HashSet::new();
+        assert_eq!(file_name_for("Trip/a.jpg", &mut t), "a.jpg");
+        assert_eq!(file_name_for("Kyoto/A.JPG", &mut t), "A_2.JPG");
+        assert_eq!(file_name_for("x/b?c.jpg", &mut t), "b_c.jpg");
+    }
+
+    #[test]
+    fn cutout_covers_the_frame_like_the_pdf() {
+        let sizes: HashMap<String, (u32, u32)> = [("p.jpg".to_string(), (4000, 3000))].into();
+        let fonts = FontRegistry::new();
+        let mut ctx = Ctx { sizes: &sizes, fonts: &fonts, names: HashMap::new(), taken: HashSet::new(), files: vec![], warn: Warnings::default() };
+        let mut im = ImageContent { image_id: Some("p.jpg".into()), ..ImageContent::default() };
+        // A square frame: the 4:3 photo covers it by height, centred.
+        let (l, t, s) = ctx.cutout(&im, 100.0, 100.0).unwrap();
+        assert!((s * 3000.0 - 1000.0).abs() < 0.01);       // height fills 1000 units
+        assert!((l - -(s * 4000.0 - 1000.0) / 2.0).abs() < 0.01);
+        assert!(t.abs() < 0.01);
+        // Pan right edge.
+        im.pan_x = 1.0;
+        let (l2, _, _) = ctx.cutout(&im, 100.0, 100.0).unwrap();
+        assert!((l2 - -(s * 4000.0 - 1000.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn shadow_direction_round_trips() {
+        // Our default (light from top-left, shadow bottom-right) is CEWE's 135°.
+        let mut bm = BoxModel::default();
+        bm.shadow = crate::layout::Shadow { distance: 2.0, opacity: 0.5, ..bm.shadow };
+        let xml = decoration_xml(&bm, 1.0, &mut Warnings::default());
+        assert!(xml.contains(r#"shadowAngle="135""#), "{xml}");
+        assert!(xml.contains(r#"shadowDistance="20""#), "{xml}");
+    }
+
+    #[test]
+    fn book_structure_has_cewe_records() {
+        let mut ed = PhotobookEditor::new(297.0, 210.0, 3.0);
+        ed.set_endpapers(true);
+        while ed.doc.spreads.iter().filter(|s| s.kind == SpreadKind::Content).count() < 3 {
+            assert!(ed.add_page());
+        }
+        let doc = &ed.doc;
+        let out = build_mcf(doc, &HashMap::new(), &FontRegistry::new(), &request());
+        assert_eq!(out.normal_pages, 26);
+        let types: Vec<&str> = out.mcf.lines().filter(|l| l.trim_start().starts_with("<page ")).map(|l| {
+            let rest = &l[l.find(" type=\"").unwrap() + 7..];
+            &rest[..rest.find('"').unwrap()]
+        }).collect();
+        assert_eq!(&types[..4], &["fullcover", "spine", "fullcover", "emptypage"]);
+        assert_eq!(types.iter().filter(|t| **t == "normalpage").count(), 26);
+        assert_eq!(*types.last().unwrap(), "emptypage");
+        // The last spread's left page is the book's last page (pagenr 26).
+        let last = out.mcf.find("pagenr=\"26\"").unwrap();
+        assert!(out.mcf[last..].find("imagearea").unwrap() < out.mcf[last..].find("</page>").unwrap());
+    }
+    /// Export a project file to a CEWE project folder, for checking the
+    /// result in CEWE or with cewe2pdf. Env: `CEWE_PROJECT` (.photobook),
+    /// `CEWE_PHOTOS` (folder the project's image ids are relative to),
+    /// `CEWE_OUT` (output folder), optional `CEWE_ENRICH=1` (adds text,
+    /// decorations, colours and background/cover photos to exercise them;
+    /// needs `cover_back.jpg`, `cover_front.jpg` and `background.jpg` in
+    /// `CEWE_PHOTOS`),
+    /// `CEWE_ENDPAPERS=1`.
+    #[test]
+    #[ignore]
+    fn export_cewe_project() {
+        use crate::page::{BackgroundImage, TextStyle};
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let (project, photos, out) = (var("CEWE_PROJECT"), var("CEWE_PHOTOS"), var("CEWE_OUT"));
+        let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+        let mut ed = PhotobookEditor::new(297.0, 210.0, 3.0);
+        assert!(ed.load_state(&file["document"].to_string()));
+        let fonts = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/fonts/");
+        for (f, b, i) in [("Regular", false, false), ("Bold", true, false), ("Italic", false, true), ("BoldItalic", true, true)] {
+            ed.register_font("Noto Sans", b, i, std::fs::read(format!("{fonts}NotoSans-{f}.ttf")).unwrap());
+        }
+        if std::env::var("CEWE_ENDPAPERS").is_ok() {
+            ed.set_endpapers(true);
+            while ed.doc.spreads.iter().filter(|s| s.kind == SpreadKind::Content).count() < 3 { ed.add_page(); }
+        }
+        if std::env::var("CEWE_ENRICH").is_ok() {
+            let text = |id, x, y, content: &str, size, align: &str, color: &str| TextElement {
+                id, content: content.into(), x_mm: x, y_mm: y,
+                style: TextStyle { color: color.into(), bold: true, ..TextStyle::with_size(size) },
+                rotation_deg: 0.0, align: align.into(), width_mm: 0.0, line_height: 1.2,
+            };
+            let pw = ed.doc.page_size.width_mm;
+            let cover_w = ed.doc.spread_width_mm(&ed.doc.spreads[0]);
+            let cover = &mut ed.doc.spreads[0];
+            let ids: Vec<u32> = { let mut v: Vec<u32> = cover.layout.faces.keys().copied().collect(); v.sort(); v };
+            cover.layout.faces.get_mut(&ids[0]).unwrap().image.place("cover_back.jpg");
+            cover.layout.faces.get_mut(&ids[1]).unwrap().image.place("cover_front.jpg");
+            cover.text_elements.push(text(9001, cover_w - pw / 2.0 - 40.0, 20.0, "Cover title", 40.0, "center", "#ffffff"));
+            let content = ed.doc.spreads.iter().position(|s| s.kind == SpreadKind::Content).unwrap();
+            let sp = &mut ed.doc.spreads[content];
+            let mut ids: Vec<u32> = sp.layout.faces.keys().copied().collect();
+            ids.sort();
+            {
+                let f = sp.layout.faces.get_mut(&ids[0]).unwrap();
+                f.box_model.border.width_top = 3.0; f.box_model.border.width_right = 3.0;
+                f.box_model.border.width_bottom = 3.0; f.box_model.border.width_left = 3.0;
+                f.box_model.border.color = "#ffffff".into();
+                f.box_model.border.position = BorderPosition::Inner;
+            }
+            if let Some(f) = ids.get(1).and_then(|id| sp.layout.faces.get_mut(id)) {
+                f.box_model.border.radius_tl = 8.0; f.box_model.border.radius_tr = 8.0;
+                f.box_model.border.radius_br = 8.0; f.box_model.border.radius_bl = 8.0;
+            }
+            if let Some(f) = ids.get(2).and_then(|id| sp.layout.faces.get_mut(id)) {
+                f.box_model.face_rotation_deg = 6.0;
+                f.box_model.shadow.distance = 3.0; f.box_model.shadow.blur = 2.0; f.box_model.shadow.opacity = 0.6;
+            }
+            if let Some(f) = ids.get(3).and_then(|id| sp.layout.faces.get_mut(id)) { f.box_model.opacity = 0.6; }
+            sp.text_elements.push(text(9002, 20.0, 180.0, "Two lines\nof text", 28.0, "left", "#ffff00"));
+            sp.text_elements.push(text(9003, 400.0, 10.0, "right aligned", 18.0, "right", "#000000"));
+            // A plain spread after it: colour on the left, background photo on the right.
+            ed.doc.current_spread = content;
+            ed.add_page();
+            let sp = &mut ed.doc.spreads[content + 1];
+            sp.left_bg = "#d9534f".into();
+            let mut im = ImageContent::default();
+            im.place("background.jpg");
+            sp.set_bg_image(BackgroundImage { span: BgSpan::Right, image: im, opacity: 1.0 });
+            sp.text_elements.push(text(9004, 330.0, 90.0, "Background photo", 30.0, "center", "#000000"));
+        }
+        let mut sizes = HashMap::new();
+        for s in &ed.doc.spreads {
+            let ids = s.layout.faces.values().filter_map(|f| f.image.image_id.clone())
+                .chain(s.bg_images.iter().filter_map(|b| b.image.image_id.clone()));
+            for id in ids {
+                let (w, h) = image::image_dimensions(format!("{photos}/{id}")).unwrap();
+                sizes.insert(id, (w, h));
+            }
+        }
+        let name = std::path::Path::new(&project).file_stem().unwrap().to_string_lossy().to_string();
+        let req = CeweRequest { image_dir: format!("{name}_mcf-Dateien"), ..request() };
+        let res = build_mcf(&ed.doc, &sizes, &ed.fonts, &req);
+        let dir = std::path::Path::new(&out).join(&req.image_dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(std::path::Path::new(&out).join(format!("{name}.mcf")), &res.mcf).unwrap();
+        std::fs::write(dir.join("folderid.xml"), &res.folder_id_xml).unwrap();
+        for f in &res.files { std::fs::copy(format!("{photos}/{}", f.image_id), dir.join(&f.name)).unwrap(); }
+        println!("{} pages, {} photos, warnings: {:#?}", res.normal_pages, res.files.len(), res.warnings);
+        // Our own PDF of the same document, to compare positions against.
+        if let Ok(ref_pdf) = std::env::var("CEWE_REF_PDF") {
+            use crate::pdf::{pdf_export_begin_with_bytes, pdf_export_finish, pdf_export_spread_one, ExportTarget};
+            let mut reg = FontRegistry::new();
+            for (f, b, i) in [("Regular", false, false), ("Bold", true, false), ("Italic", false, true), ("BoldItalic", true, true)] {
+                reg.register("Noto Sans", b, i, std::fs::read(format!("{fonts}NotoSans-{f}.ttf")).unwrap());
+            }
+            let src = sizes.keys().map(|id| (id.clone(), std::fs::read(format!("{photos}/{id}")).unwrap())).collect();
+            let mut state = pdf_export_begin_with_bytes(&ed.doc, src, reg, ExportTarget::All).unwrap();
+            while state.next_job < state.jobs.len() { pdf_export_spread_one(&mut state, &ed.doc); }
+            std::fs::write(ref_pdf, pdf_export_finish(state)).unwrap();
+        }
+    }
+}
