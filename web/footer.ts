@@ -34,6 +34,11 @@ export class Footer {
   private _editor!: PhotobookEditor;
   private _renderer!: CanvasRenderer;
   currentIdx = 0;
+  /** Called for a photo a thumbnail needs but the image cache lacks; the
+   *  owner loads it and calls `imageArrived`. */
+  onImageMissing: ((id: string) => void) | null = null;
+  /** Thumbnails painted without some photo, by image id. */
+  private _waiting = new Map<string, Set<number>>();
 
   private static readonly THUMB_REPAINT_MS = 150;
   /** Fraction of a thumbnail's width on each side that still targets the
@@ -173,6 +178,7 @@ export class Footer {
     if (countChanged) {
       getDirtySpreadIndices(editor); // drain flags so nothing double-renders later
       this._pendingThumbs.clear();
+      this._waiting.clear();  // indices moved; the repaint below re-registers
       for (let i = 0; i < count; i++) {
         this._renderThumbnail(i);
       }
@@ -191,6 +197,22 @@ export class Footer {
     // nothing. The click handler in main.ts routes to the appropriate dialog.
     this.removeSpreadBtn.disabled = this._spreads[this.currentIdx]?.kind !== 'content';
     this.spreadCountLabel.textContent = `${count} spread${count === 1 ? '' : 's'}`;
+  }
+
+  /** A photo a thumbnail was waiting for is cached now: repaint those thumbnails. */
+  imageArrived(id: string): void {
+    const spreads = this._waiting.get(id);
+    if (!spreads) return;
+    this._waiting.delete(id);
+    for (const idx of spreads) this._pendingThumbs.add(idx);
+    this._scheduleThumbRepaint();
+  }
+
+  private _awaitImage(id: string, spreadIdx: number): void {
+    let spreads = this._waiting.get(id);
+    if (!spreads) this._waiting.set(id, spreads = new Set());
+    spreads.add(spreadIdx);
+    this.onImageMissing?.(id);
   }
 
   /** Paint queued dirty thumbnails at most once per interval. The spread
@@ -324,8 +346,9 @@ export class Footer {
 
     // Background photos, resolved against the whole thumbnail (trim only).
     for (const bg of getThumbnailBackgrounds(editor, spreadIdx, W)) {
+      if (bg.opacity <= 0) continue;
       const img = imageCache.get(bg.image_id);
-      if (!img || bg.opacity <= 0) continue;
+      if (!img) { this._awaitImage(bg.image_id, spreadIdx); continue; }
       ctx.save();
       ctx.beginPath();
       ctx.rect(bg.clip.x, bg.clip.y, bg.clip.w, bg.clip.h);
@@ -349,6 +372,7 @@ export class Footer {
         this._renderer._drawImageCover(ctx, img, x, y, w, h,
           frame.pan_x, frame.pan_y, frame.object_fit, frame.scale, frame.rotation_deg);
       } else {
+        if (frame.image_id) this._awaitImage(frame.image_id, spreadIdx);
         ctx.fillStyle = 'rgba(70, 70, 70, 0.45)';
         ctx.fillRect(x, y, w, h);
       }

@@ -41,11 +41,11 @@
 //   - Drag: initiates a canvas drop using the dragged image; does not alter
 //     the sidebar selection.
 
-import { readExif, readExifThumbnail, type ExifInfo } from './exif.js';
+import { readExif, readExifThumbnail, jpegOrientation, type ExifInfo } from './exif.js';
 import { ensureSignature, cachedSignature, groupSimilar, similarityAvailable, SIMILARITY_LEVELS } from './similarity.js';
 import type { SimilarityLevel } from './types.js';
 import { IMAGE_DRAG_MIME } from './image-drop.js';
-import { decodeProxy } from './proxy-decode.js';
+import { decodeProxy, headerDims } from './proxy-decode.js';
 import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, IMAGE_EXTS, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
 import { LruCache, rasterBytes } from './lru.js';
 
@@ -984,6 +984,11 @@ export class ImageSidebar {
   }
 
   /** Returns the proxy ImageBitmap (longest side ≤ PROXY_MAX_PX), or null if not yet decoded. */
+  /** Whether the proxy cache still holds this bitmap for `id` (no LRU touch). */
+  holdsProxy(id: string, bitmap: unknown): boolean {
+    return this._proxies.peek(id) === bitmap;
+  }
+
   getProxy(id: string): ImageBitmap | null {
     return this._proxies.get(id) ?? null;
   }
@@ -1044,29 +1049,25 @@ export class ImageSidebar {
   }
 
   /**
-   * Returns the natural pixel dimensions of the image, decoding it once
-   * at full resolution (off main thread) then immediately freeing the bitmap.
-   * Cached after first call. Falls back to _buffers for buffer-loaded images.
+   * Returns the natural pixel dimensions of the image as displayed (EXIF
+   * orientation applied, as the browser draws it). A JPEG's come from its
+   * header; other formats are decoded once at full resolution and the bitmap
+   * freed at once. Cached after first call. Falls back to _buffers for
+   * buffer-loaded images.
    */
   async ensureDimensions(id: string): Promise<[number, number] | null> {
     if (this._dims.has(id)) return this._dims.get(id)!;
     const file = await this._getFile(id);
-    if (file) {
-      const bm   = await createImageBitmap(file);
-      const dims: [number, number] = [bm.width, bm.height];
+    const blob = file ?? (this._buffers.has(id) ? new Blob([this._buffers.get(id)!]) : null);
+    if (!blob) return null;
+    const dims = await jpegDisplayDims(blob) ?? await (async (): Promise<[number, number]> => {
+      const bm = await createImageBitmap(blob);
+      const d: [number, number] = [bm.width, bm.height];
       bm.close();
-      this._dims.set(id, dims);
-      return dims;
-    }
-    const buf = this._buffers.get(id);
-    if (buf) {
-      const bm   = await createImageBitmap(new Blob([buf]));
-      const dims: [number, number] = [bm.width, bm.height];
-      bm.close();
-      this._dims.set(id, dims);
-      return dims;
-    }
-    return null;
+      return d;
+    })();
+    this._dims.set(id, dims);
+    return dims;
   }
 
   /**
@@ -1192,5 +1193,22 @@ function applyExifOrientation(ctx: CanvasRenderingContext2D, orientation: number
     case 6: ctx.rotate(Math.PI / 2); break;                   // rotate 90° CW
     case 7: ctx.rotate(-Math.PI / 2); ctx.scale(1, -1); break; // transverse
     case 8: ctx.rotate(-Math.PI / 2); break;                  // rotate 90° CCW
+  }
+}
+
+/** JPEG header bytes searched for the frame size; covers large APPn segments. */
+const DIMS_HEAD_BYTES = 256 * 1024;
+
+/** A JPEG's displayed [width, height] from its header and EXIF orientation,
+ *  or null for other formats (and unreadable headers). */
+async function jpegDisplayDims(blob: Blob): Promise<[number, number] | null> {
+  try {
+    const dv = new DataView(await blob.slice(0, DIMS_HEAD_BYTES).arrayBuffer());
+    if (dv.byteLength < 2 || dv.getUint16(0) !== 0xFFD8) return null;
+    const dims = headerDims(dv);
+    if (!dims) return null;
+    return jpegOrientation(dv) >= 5 ? [dims[1], dims[0]] : dims;
+  } catch {
+    return null;
   }
 }

@@ -26,6 +26,11 @@ export class LruCache<V> {
     return this.map.has(key);
   }
 
+  /** The value without marking it as used. */
+  peek(key: string): V | undefined {
+    return this.map.get(key);
+  }
+
   get(key: string): V | undefined {
     const v = this.map.get(key);
     if (v !== undefined) {

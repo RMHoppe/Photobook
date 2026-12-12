@@ -101,7 +101,13 @@ export class CanvasRenderer {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
   dpr: number;
-  imageCache = new LruCache<HTMLImageElement | ImageBitmap>(CANVAS_IMAGE_BUDGET_BYTES, rasterBytes);
+  imageCache = new LruCache<HTMLImageElement | ImageBitmap>(CANVAS_IMAGE_BUDGET_BYTES, rasterBytes,
+    (id, img) => this.onImageEvicted?.(id, img));
+  /** Called when the cache drops an image (the owner may close the bitmap). */
+  onImageEvicted: ((id: string, img: HTMLImageElement | ImageBitmap) => void) | null = null;
+  /** Called when a frame or background photo is drawn without its image
+   *  cached, so the owner can load it; the canvas redraws when it arrives. */
+  onImageMissing: ((id: string) => void) | null = null;
   hoveredDivider: number | null = null;
   hoveredTwinHandle: TwinHandle | null = null;
   /** True when the current segment selection was made by clicking a twin handle (not the full-chain divider). */
@@ -420,8 +426,9 @@ export class CanvasRenderer {
   ): void {
     const { visibleBleedPx } = metrics;
     for (const bg of this._geoCache.backgrounds) {
+      if (bg.opacity <= 0) continue;
       const img = this.imageCache.get(bg.image_id);
-      if (!img || bg.opacity <= 0) continue;
+      if (!img) { this.onImageMissing?.(bg.image_id); continue; }
       const x = layoutRect.x + bg.rect.x;
       const y = layoutRect.y + bg.rect.y;
       ctx.save();
@@ -830,6 +837,7 @@ export class CanvasRenderer {
       const img = this.imageCache.get(frame.image_id)!;
       this._drawImageCover(ctx, img, rx, ry, rw, rh, frame.pan_x, frame.pan_y, frame.object_fit, frame.scale, frame.rotation_deg, frame.flip_h, frame.flip_v);
     } else {
+      if (frame.image_id) this.onImageMissing?.(frame.image_id);
       this._drawEmptyFramePlaceholder(ctx, rx, ry, rw, rh);
     }
 

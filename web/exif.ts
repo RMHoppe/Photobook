@@ -53,6 +53,19 @@ export async function readExifThumbnail(file: Blob): Promise<ExifThumbnail | nul
   }
 }
 
+/** EXIF Orientation (1–8) of a JPEG from its head bytes, 1 when absent. */
+export function jpegOrientation(dv: DataView): number {
+  try {
+    if (dv.byteLength < 2 || dv.getUint16(0) !== 0xFFD8) return 1;
+    const tiff = findTiffBlock(dv);
+    const t = tiff ? openTiff(tiff) : null;
+    const o = t?.uint(t.readIfd(t.ifd0Off).get(TAG_ORIENTATION));
+    return o && o >= 1 && o <= 8 ? o : 1;
+  } catch {
+    return 1;
+  }
+}
+
 /** Locate the embedded TIFF structure (starting at the byte-order mark). */
 function findTiffBlock(dv: DataView): DataView | null {
   if (dv.byteLength < 8) return null;

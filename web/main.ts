@@ -230,12 +230,64 @@ const sidebar = new ImageSidebar(
   },
 );
 
-// When the sidebar evicts a proxy bitmap, also evict from the canvas cache and
-// close it immediately so GPU memory is released rather than waiting for GC.
+// The sidebar and the canvas cache share proxy bitmaps but evict on their
+// own: a bitmap is closed (GPU memory released at once, not at GC) when the
+// last of the two drops it. The canvas keeps the photos it draws even when
+// browsing the sidebar churns its cache.
 sidebar.onBitmapEvicted = (id, bitmap) => {
-  renderer.evictImage(id);
-  bitmap.close();
+  if (renderer.imageCache.peek(id) !== bitmap) bitmap.close();
 };
+renderer.onImageEvicted = (id, img) => {
+  if (img instanceof ImageBitmap && !sidebar.holdsProxy(id, img)) img.close();
+};
+
+// Photos the canvas or a footer thumbnail draws but the canvas cache lacks
+// (never decoded, or evicted in a large book) load on demand: a few at a time,
+// the open spread's first. A photo that can't load (file missing) is retried
+// only after a while, so a missing file doesn't loop.
+const imageLoader = (() => {
+  const LOAD_CONCURRENCY = 3;
+  const RETRY_MS = 10_000;
+  const queue: string[] = [];
+  const queued = new Set<string>();
+  const failedAt = new Map<string, number>();
+  let active = 0;
+  let redrawFrame = 0;
+  const scheduleRedraw = () => {
+    if (redrawFrame) return;
+    redrawFrame = requestAnimationFrame(() => { redrawFrame = 0; redraw(); });
+  };
+  const pump = () => {
+    while (active < LOAD_CONCURRENCY && queue.length > 0) {
+      const id = queue.shift()!;
+      active++;
+      sidebar.ensureProxy(id)
+        .then(proxy => {
+          if (!proxy) { failedAt.set(id, performance.now()); return; }
+          renderer.cacheImage(id, proxy);
+          footer.imageArrived(id);
+          scheduleRedraw();
+        })
+        .catch(() => { failedAt.set(id, performance.now()); })
+        .finally(() => { active--; queued.delete(id); pump(); });
+    }
+  };
+  return {
+    request(id: string, urgent: boolean): void {
+      const failed = failedAt.get(id);
+      if (failed !== undefined && performance.now() - failed < RETRY_MS) return;
+      if (queued.has(id)) {
+        const i = queue.indexOf(id);
+        if (urgent && i > 0) { queue.splice(i, 1); queue.unshift(id); }
+        return;
+      }
+      queued.add(id);
+      if (urgent) queue.unshift(id); else queue.push(id);
+      pump();
+    },
+  };
+})();
+renderer.onImageMissing = (id) => imageLoader.request(id, true);
 
 // ---------------------------------------------------------------------------
 // Recent image folders — remember opened folder handles (IndexedDB) and offer
@@ -804,6 +856,7 @@ const footer = new Footer(
     });
   },
 );
+footer.onImageMissing = (id) => imageLoader.request(id, false);
 
 // ---------------------------------------------------------------------------
 // Image drops (shared by canvas + footer) and auto-layout spreads
