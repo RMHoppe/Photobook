@@ -1,10 +1,12 @@
 // sidebar-photo-info.ts — Right-sidebar panel shown when images are selected
 // in the left sidebar.
 //
-// Single selection: full preview + filename, dimensions, file size.
+// Single selection: full preview + filename, capture date, dimensions, file size.
 // Multi-selection:  compact thumbnail grid + "N photos selected" count.
 
 import type { ImageSidebar } from './sidebar-left.js';
+import type { ExifInfo } from './exif.js';
+import { formatTimestamp } from './sidebar-frame-image.js';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -17,6 +19,8 @@ export class SidebarPhotoInfoPanel {
   private _sidebar: ImageSidebar;
   /** Dims resolved from full-resolution decodes — local cache for this panel. */
   private _dimsCache = new Map<string, [number, number]>();
+  /** Capture time per id, once read (the sidebar parses each file once). */
+  private _exifCache = new Map<string, ExifInfo>();
   /** ID currently displayed in single-image view (for async re-render guard). */
   private _currentSingleId: string | null = null;
 
@@ -78,6 +82,19 @@ export class SidebarPhotoInfoPanel {
     meta.className = 'pi-meta';
 
     const rows: [string, string][] = [['Name', id]];
+
+    const exif = this._exifCache.get(id);
+    if (exif) {
+      if (exif.timestamp) {
+        rows.push([exif.timestampIsFileTime ? 'Modified' : 'Taken', formatTimestamp(exif.timestamp)]);
+      }
+    } else {
+      rows.push(['Taken', 'loading…']);
+      void this._sidebar.ensureExif(id).then(resolved => {
+        this._exifCache.set(id, resolved);
+        if (this._currentSingleId === id) this._showSingle(id);
+      });
+    }
 
     if (dims) {
       rows.push(['Dimensions', `${dims[0]} × ${dims[1]} px`]);

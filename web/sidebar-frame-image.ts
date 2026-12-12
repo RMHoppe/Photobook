@@ -7,7 +7,8 @@ import type { FrameImageInfo } from './types.js';
 import type { ImageSidebar } from './sidebar-left.js';
 import type { ExifInfo } from './exif.js';
 
-function formatTimestamp(d: Date): string {
+/** Capture time as shown in the photo panels (local, minutes). */
+export function formatTimestamp(d: Date): string {
   return d.toLocaleString(undefined, {
     year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
   });
