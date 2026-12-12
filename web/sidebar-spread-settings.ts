@@ -109,7 +109,8 @@ export class SpreadSettingsPanel {
       if (el && document.activeElement !== el) setNumField(this.containerEl, field, b.opacity);
     }
     const adjust = this.containerEl.querySelector<HTMLButtonElement>('[data-bg-adjust]')!;
-    adjust.disabled = d.images.length === 0;
+    // Nothing to adjust without a photo: hide the button rather than show a dead one.
+    adjust.hidden = d.images.length === 0;
     adjust.classList.toggle('active', d.adjusting);
   }
 
