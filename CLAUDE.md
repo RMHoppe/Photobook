@@ -84,6 +84,7 @@ web/
   layout-presets.ts             # Preset authoring API (cut/pinwheel steps + frame-op helpers) and the built-in presets (grid/editorial/framed/collage)
   layout-thumb.ts               # SVG drawing of realised layout frames (browser thumbnails + contact sheet)
   sidebar-photo-info.ts         # Sidebar image metadata panel (name, dimensions, file size)
+  photo-preview.ts              # Quick-look of a browser photo over the canvas area (tile magnifier hover / Space): proxy first, then a screen-sized decode
   sidebar-frame-image.ts        # Bottom-of-right-sidebar panel for the selected frame's image (EXIF, effective DPI, placement)
   sidebar-project-settings.ts   # Project settings modal (page size, DPI, bleed, spine)
   footer.ts                     # Thumbnail strip, spread add/remove/reorder, navigation

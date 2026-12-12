@@ -457,6 +457,64 @@ select option { background: var(--surface); color: var(--text); }
   z-index: 1;
 }
 
+/* Preview magnifier — bottom-left corner, shown while the tile is hovered */
+.image-preview-btn {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 13px;
+  cursor: zoom-in;
+}
+.image-thumb:hover .image-preview-btn { display: flex; }
+.image-preview-btn:hover { background: rgba(0, 0, 0, 0.85); }
+
+/* Photo quick-look over the canvas area (never takes the pointer) */
+.photo-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.72);
+  pointer-events: none;
+}
+.photo-preview[hidden] { display: none; }
+.photo-preview-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.photo-preview-canvas {
+  display: block;
+  box-shadow: 0 6px 30px rgba(0, 0, 0, 0.6);
+  background: #3a3a3a;
+}
+.photo-preview-caption {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  min-height: 18px;
+  max-width: 100%;
+  color: #eee;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.photo-preview-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.photo-preview-meta { color: #aaa; }
+
 /* ---- Photo Info Panel ---- */
 #panel-photo {
   padding: 10px;

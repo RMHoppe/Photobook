@@ -5,6 +5,7 @@
 - [Opening a folder](#opening-a-folder)
 - [Browsing subfolders](#browsing-subfolders)
 - [Sorting images](#sorting-images)
+- [Previewing a photo](#previewing-a-photo)
 - [Grouping similar photos](#grouping-similar-photos)
 - [Selecting images](#selecting-images)
 - [Placing images](#placing-images)
@@ -26,6 +27,10 @@ Folders inside your selected directory appear as tiles at the top of the image b
 ## Sorting images
 
 The **Sort by** menu above the thumbnails orders the images by **Name**, **Date taken** or **File size**. The arrow button next to it reverses the order. Names sort the way you read them, so IMG_2 comes before IMG_10. Date taken is the capture time stored in the photo; photos without one use the file's modification time. Photos whose date or size cannot be read go last. Folder tiles always stay at the top in name order. The editor remembers your choice for the next visit.
+
+## Previewing a photo
+
+To see a photo larger without placing it, move the pointer over its thumbnail and rest it on the magnifier that appears in the bottom-left corner. The photo fills the canvas area, with its file name, pixel size and capture date below it. It appears at once and becomes sharp a moment later. Move the pointer off the magnifier to close the preview. You can also hold **Space** while the pointer is over any thumbnail. The preview then follows the pointer from photo to photo and closes when you release the key. On a collapsed stack, the preview shows the stack's leading photo.
 
 ## Grouping similar photos
 

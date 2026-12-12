@@ -4,6 +4,7 @@ import init, { PhotobookEditor, init_panic_hook } from './pkg/photobook_core.js'
 import './num-input.js';
 import { CanvasRenderer } from './canvas.js';
 import { ImageSidebar } from './sidebar-left.js';
+import { PhotoPreview } from './photo-preview.js';
 import { BoxModelEditor, DividerPanel, ProjectSettingsPanel, SpreadSettingsPanel, TextElementEditor, SidebarPhotoInfoPanel, FrameImagePanel } from './sidebar-right.js';
 import type { ProjectSettingsData, SpreadSettingsData } from './sidebar-right.js';
 import { Footer } from './footer.js';
@@ -459,6 +460,10 @@ sidebar.onSortChange = (key, desc) => writePrefs({ imageSort: { key, desc } });
   if (group) sidebar.setGrouping(group.on, group.level);
 }
 sidebar.onGroupChange = (on, level) => writePrefs({ imageGroup: { on, level } });
+// Quick-look preview of a browser photo over the canvas area.
+const photoPreview = new PhotoPreview(document.getElementById('canvas-center')!, sidebar);
+sidebar.onPreview = (id) => { if (id) photoPreview.show(id); else photoPreview.hide(); };
+
 sidebar.onFolderOpened = (handle) => {
   void rememberFolder(handle).then(refreshReopenFolderButtons);
 };

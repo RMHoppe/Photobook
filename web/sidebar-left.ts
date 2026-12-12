@@ -53,6 +53,9 @@ import { LruCache, rasterBytes } from './lru.js';
  *  time (EXIF, else file time, as auto-layout reads it) or file size. */
 export type ImageSortKey = 'name' | 'date' | 'size';
 
+/** How long the pointer rests on a tile's magnifier before the preview opens. */
+const PREVIEW_HOVER_DELAY_MS = 150;
+
 /** Concurrent file reads while gathering sort keys (EXIF heads, sizes). */
 const SORT_READ_CONCURRENCY = 8;
 /** Concurrent photo signatures for "Group similar" (file heads; one worker signs). */
@@ -81,6 +84,15 @@ export class ImageSidebar {
   /** Called whenever a root folder is opened via a directory handle —
    *  main.ts uses it to remember recent folders for one-click re-linking. */
   onFolderOpened: ((handle: FileSystemDirectoryHandle) => void) | null = null;
+
+  /** Show the quick-look preview of a photo (`null` = close it). Fired after
+   *  the pointer rests on a tile's magnifier, or while Space is held over a tile. */
+  onPreview: ((id: string | null) => void) | null = null;
+  private _previewTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The image tile under the pointer, for the Space shortcut. */
+  private _hoverId: string | null = null;
+  /** The open preview was started by Space (it closes on key-up, not hover-out). */
+  private _spacePreview = false;
 
   private _proxies  = new LruCache<ImageBitmap>(
     PROXY_CACHE_BUDGET_BYTES,
@@ -206,6 +218,40 @@ export class ImageSidebar {
       root: this._scrollEl,
       rootMargin: '300px 0px', // pre-load 300 px before item scrolls into view
     });
+
+    // Space held over a tile previews it (moving on previews the next one).
+    document.addEventListener('keydown', (e) => {
+      if (e.code !== 'Space' || e.repeat) return;
+      if ((e.target as HTMLElement).closest?.('input, textarea, select, [contenteditable]')) return;
+      if (!this._hoverId || !this.gridEl.isConnected) return;
+      this._spacePreview = true;
+      this._clearPreviewTimer();
+      this.onPreview?.(this._hoverId);
+      e.preventDefault();
+    });
+    document.addEventListener('keyup', (e) => {
+      if (e.code !== 'Space' || !this._spacePreview) return;
+      this._spacePreview = false;
+      this.onPreview?.(null);
+    });
+    // A magnifier replaced under the pointer (navigation, re-sort) fires no
+    // mouseleave: close on the next pointer move over anything else.
+    this.gridEl.addEventListener('mouseover', (e) => {
+      if (this._spacePreview || (e.target as HTMLElement).closest('.image-preview-btn')) return;
+      this._clearPreviewTimer();
+      this.onPreview?.(null);
+    });
+    // Leaving the window ends any preview (a key-up may never arrive).
+    window.addEventListener('blur', () => {
+      this._spacePreview = false;
+      this._hoverId = null;
+      this._clearPreviewTimer();
+      this.onPreview?.(null);
+    });
+  }
+
+  private _clearPreviewTimer(): void {
+    if (this._previewTimer !== null) { clearTimeout(this._previewTimer); this._previewTimer = null; }
   }
 
   async openFolder(): Promise<void> {
@@ -724,6 +770,39 @@ export class ImageSidebar {
     badge.hidden = true;
     div.appendChild(badge);
 
+    // Magnifier (bottom left, on tile hover): resting on it previews the photo.
+    const zoom = document.createElement('button');
+    zoom.type = 'button';
+    zoom.className = 'image-preview-btn';
+    zoom.title = 'Preview (or hold Space over a photo)';
+    zoom.setAttribute('aria-label', 'Preview photo');
+    zoom.innerHTML = '<i class="ti ti-zoom-in" aria-hidden="true"></i>';
+    zoom.draggable = false;
+    // A press on the magnifier must neither start a tile drag nor select.
+    zoom.addEventListener('mousedown', (e) => e.stopPropagation());
+    zoom.addEventListener('click', (e) => e.stopPropagation());
+    zoom.addEventListener('mouseenter', () => {
+      this._clearPreviewTimer();
+      this._previewTimer = setTimeout(() => {
+        this._previewTimer = null;
+        this.onPreview?.(id);
+      }, PREVIEW_HOVER_DELAY_MS);
+    });
+    zoom.addEventListener('mouseleave', () => {
+      this._clearPreviewTimer();
+      if (!this._spacePreview) this.onPreview?.(null);
+    });
+    div.appendChild(zoom);
+
+    div.addEventListener('mouseenter', () => {
+      this._hoverId = id;
+      if (this._spacePreview) this.onPreview?.(id);
+    });
+    div.addEventListener('mouseleave', () => {
+      if (this._hoverId === id) this._hoverId = null;
+      if (this._spacePreview) this.onPreview?.(null);
+    });
+
     div.addEventListener('click', (e) => this._handleClick(e, id));
     div.draggable = true;
     div.addEventListener('dragstart', (e: DragEvent) => {
@@ -735,6 +814,8 @@ export class ImageSidebar {
       e.dataTransfer!.setData('text/plain', JSON.stringify(dragIds));
       e.dataTransfer!.setData(IMAGE_DRAG_MIME, JSON.stringify(dragIds));
       e.dataTransfer!.effectAllowed = 'copy';
+      this._clearPreviewTimer();
+      this.onPreview?.(null);
       // Refresh proxy cache for all dragged images.
       this.onPhotoSelect(this._selectedIds);
     });
@@ -1028,6 +1109,20 @@ export class ImageSidebar {
     const item = this.gridEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
     if (item) this._paintThumbnail(item.querySelector('canvas'), proxy);
     return proxy;
+  }
+
+  /**
+   * A fresh decode of `id` with its longest side ≤ `maxSide` (never upscaled),
+   * not cached here: the caller owns and closes it. Used by the photo preview.
+   */
+  async decodeAtSize(id: string, maxSide: number): Promise<ImageBitmap | null> {
+    const blob = await this._fileOrBlob(id);
+    if (!blob) return null;
+    try {
+      return await this._decodeProxy(blob, maxSide);
+    } catch {
+      return this._decodeMainThread(blob, maxSide);
+    }
   }
 
   /** Returns the known file size in bytes, or null if not yet loaded. */
