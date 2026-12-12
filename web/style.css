@@ -76,8 +76,8 @@ aside {
   flex-shrink: 0;
 }
 
-/* Tab mode: classic tab strip — active tab merges with content below */
-#sidebar-right-header[data-mode="tabs"] {
+/* Tab strip — active tab merges with content below */
+.sidebar-tabs {
   display: flex;
   align-items: stretch;
   padding: 0;
@@ -86,6 +86,8 @@ aside {
 }
 .sidebar-tab {
   flex: 1;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  border-radius: 0;
   padding: 8px 10px;
   font-size: 11px;
   font-weight: 600;
@@ -98,9 +100,11 @@ aside {
   border-bottom: 1px solid var(--border);
 }
 .sidebar-tab:last-child { border-right: none; }
+.sidebar-tab:hover { color: var(--text); background: #2c2c2c; }
 .sidebar-tab.active {
   color: var(--text);
   background: var(--surface);
+  border-right-color: var(--border); /* not the generic button.active accent */
   border-bottom-color: var(--surface);
 }
 
@@ -191,10 +195,13 @@ button {
 button:hover { background: #4a4a4a; }
 button.active { background: var(--accent); border-color: var(--accent); }
 
-/* ---- Left sidebar header: Open Folder + Layouts ---- */
-.sidebar-left-header { display: flex; gap: 6px; text-transform: none; }
-.sidebar-left-header button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+/* ---- Left sidebar: Photos tab (folder button, sort) / Layouts tab ---- */
+#photos-toolbar { padding: 6px 8px 2px; flex-shrink: 0; }
+#btn-open-folder { width: 100%; display: flex; align-items: center; gap: 6px; min-width: 0; }
+#btn-open-folder .folder-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sidebar-left.layouts-open #photos-toolbar,
 #sidebar-left.layouts-open #folder-breadcrumb,
+#sidebar-left.layouts-open #image-sort-bar,
 #sidebar-left.layouts-open #sidebar-empty-state,
 #sidebar-left.layouts-open #image-grid-scroll { display: none !important; }
 

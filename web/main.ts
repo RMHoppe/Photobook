@@ -513,7 +513,6 @@ document.getElementById('btn-dismiss-banner')!.addEventListener('click', () => {
 });
 
 document.getElementById('btn-open-folder')!.addEventListener('click', async () => {
-  showLayoutBrowser(false);
   await sidebar.openFolder();
   checkMissingImages();
   redraw();
@@ -525,7 +524,8 @@ document.getElementById('btn-open-folder')!.addEventListener('click', async () =
 // ---------------------------------------------------------------------------
 
 const layoutBrowserEl = document.getElementById('layout-browser')!;
-const layoutsBtn = document.getElementById('btn-layouts')!;
+const photosTab  = document.getElementById('tab-photos')!;
+const layoutsTab = document.getElementById('tab-layouts')!;
 const layoutBrowser = new LayoutBrowser(layoutBrowserEl, {
   thumbPage: () => {
     const { width_mm, height_mm } = getPageSizeMm(editor);
@@ -536,16 +536,18 @@ const layoutBrowser = new LayoutBrowser(layoutBrowserEl, {
   readPage: (side) => getPageLayout(editor, side),
 });
 
+/** Left sidebar tabs: Photos (folder, sort, image grid) or Layouts. */
 function showLayoutBrowser(open: boolean): void {
   document.getElementById('sidebar-left')!.classList.toggle('layouts-open', open);
-  layoutsBtn.classList.toggle('active', open);
-  layoutsBtn.setAttribute('aria-pressed', String(open));
+  for (const [tab, active] of [[photosTab, !open], [layoutsTab, open]] as const) {
+    tab.classList.toggle('active', active);
+    tab.setAttribute('aria-selected', String(active));
+  }
   layoutBrowserEl.hidden = !open;
   if (open) layoutBrowser.render();
 }
-layoutsBtn.addEventListener('click', () => {
-  showLayoutBrowser(layoutBrowserEl.hidden);
-});
+photosTab.addEventListener('click', () => showLayoutBrowser(false));
+layoutsTab.addEventListener('click', () => showLayoutBrowser(true));
 
 /** Spacing for a dropped layout: the spread's own once it holds photos,
  *  else the last-used auto-layout spacing. */

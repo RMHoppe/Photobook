@@ -1,5 +1,5 @@
 // sidebar-layouts.ts — Layout browser in the left sidebar (the "Layouts"
-// button next to "Open Folder"): built-in and saved page layouts, filterable
+// tab next to "Photos"): built-in and saved page layouts, filterable
 // by style (grid / editorial / framed / collage / the user's own) and by
 // photos per page. Tiles are dragged onto a page of the canvas like photos
 // (main.ts handles the drop via `dragging`); the footer saves a page of the

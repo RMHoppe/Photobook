@@ -23,7 +23,7 @@ Photobook is a browser-based editor for designing print-ready photo books. It ru
 
 ## Your first book
 
-1. **Open a folder** — click **Open Folder** in the left sidebar and select a folder of images. Thumbnails appear immediately.
+1. **Open a folder** — on the **Photos** tab of the left sidebar, click **Open folder** and select a folder of images. Thumbnails appear immediately.
 
    > **Your photos never leave your computer.** The editor runs entirely in your browser and has no server. Some browsers word the folder dialog as "upload files" — that is the browser's generic phrasing for letting a page *read* the files; nothing is transmitted anywhere.
 2. **Set the page size** — click the **Project Settings** gear icon in the toolbar and choose a page size (or leave the default).

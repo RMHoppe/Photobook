@@ -316,6 +316,7 @@ export class ImageSidebar {
     this._lastClickedIdx = null;
 
     this._renderBreadcrumb();
+    this._renderFolderButton();
     this._sortSeq++; // a sort of the previous level must not reorder this one
     if (handle) {
       await this._scanCurrentLevel(handle);
@@ -323,6 +324,17 @@ export class ImageSidebar {
       this._scanFallbackLevel();
     }
     void this._applySort();
+  }
+
+  /** The Photos tab's folder button names the open folder; it reopens the
+   *  picker, so it doubles as "change folder". */
+  private _renderFolderButton(): void {
+    const btn = document.getElementById('btn-open-folder');
+    const label = btn?.querySelector('.folder-name');
+    const root = this._breadcrumb[0]?.name;
+    if (!btn || !label) return;
+    label.textContent = root ?? 'Open folder';
+    btn.title = root ? `${root} — click to open a different folder` : 'Open a folder of photos';
   }
 
   private _renderBreadcrumb(): void {

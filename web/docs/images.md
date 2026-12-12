@@ -17,7 +17,7 @@
 
 ## Opening a folder
 
-Click **Open Folder** in the left sidebar and select a folder from your drive. All images in that folder appear as thumbnails. The folder is opened read-only — Photobook never modifies your original files.
+The left sidebar has two tabs, **Photos** and **Layouts**. On the **Photos** tab, click **Open folder** and select a folder from your drive. All images in that folder appear as thumbnails. The button then shows the folder's name; click it again to open a different folder. The folder is opened read-only — Photobook never modifies your original files.
 
 ## Browsing subfolders
 

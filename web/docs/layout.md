@@ -93,7 +93,7 @@ Drag **multiple images** at once and drop them onto a frame to automatically spl
 
 ## Page layouts
 
-Click **Layouts** next to **Open Folder** in the left sidebar to open the layout browser. It holds about 70 ready-made page layouts with 1 to 9 photos, plus the ones you save. Click **Open Folder** or **Layouts** again to return to your photos.
+Click the **Layouts** tab at the top of the left sidebar to open the layout browser. It holds about 70 ready-made page layouts with 1 to 9 photos, plus the ones you save. Click the **Photos** tab to return to your photos.
 
 Two dropdowns at the top filter the list:
 
