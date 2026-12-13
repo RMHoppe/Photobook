@@ -14,8 +14,8 @@
 //   5. Proxies decode in a worker that reads the File itself — no file bytes
 //      touch the main thread.
 //   6. ArrayBuffers are read lazily: only when an image is exported or assigned.
-//      Images loaded via loadImageFromBuffer() (from the image-loader modal) are
-//      stored directly in _buffers and their proxies are decoded immediately.
+//      Project photos the image-loader modal finds are linked (linkImages():
+//      handle or File, nothing read); their tiles load like folder tiles.
 //
 // Navigation:
 //   - openFolder() picks a root directory and shows its immediate contents.
@@ -79,6 +79,12 @@ export class ImageSidebar {
   /** Desktop app: photos the book uses, by absolute-path id, wherever they
    *  are (registered on project load and on drops; kept across folders). */
   private _pathHandles  = new Map<string, FileSystemFileHandle>();
+  /** Photos the image-loader dialog found for a project, by project id: a
+   *  file handle or a File, read only when needed (kept across folders). */
+  private _linked = new Map<string, FileSystemFileHandle | File>();
+  /** Called when photos become available (a folder level listed, photos
+   *  linked or registered), so loads that failed before can be retried. */
+  onImagesAdded: (() => void) | null = null;
   /** Full file index for the <input webkitdirectory> fallback, keyed by stripped relative path. */
   private _fallbackFiles = new Map<string, { name: string; file: File }>();
   /** Called when a proxy bitmap is evicted from the LRU cache. Wire this up
@@ -373,7 +379,13 @@ export class ImageSidebar {
     } else {
       this._scanFallbackLevel();
     }
+    // Kept tiles of linked photos still waiting for their thumbnail.
+    for (const el of this.gridEl.querySelectorAll<HTMLElement>('.image-thumb')) {
+      const id = el.dataset.id!;
+      if (this._loadedIds.has(id) && !this._proxies.has(id)) this._observer.observe(el);
+    }
     void this._applySort();
+    this.onImagesAdded?.();
   }
 
   /** The Photos tab's folder button names the open folder; it reopens the
@@ -995,6 +1007,8 @@ export class ImageSidebar {
   private async _getFile(id: string): Promise<File | null> {
     const handle = this._handles.get(id) ?? this._pathHandles.get(id);
     if (handle) return handle.getFile();
+    const linked = this._linked.get(id);
+    if (linked) return linked instanceof File ? linked : linked.getFile();
     return this._fallbackFiles.get(id)?.file ?? null;
   }
 
@@ -1219,33 +1233,32 @@ export class ImageSidebar {
    *  project's photos on load, dropped files), read from disk when needed. */
   registerFileHandles(handles: ReadonlyMap<string, FileSystemFileHandle>): void {
     for (const [id, handle] of handles) this._pathHandles.set(id, handle);
+    if (handles.size > 0) this.onImagesAdded?.();
   }
 
   /**
-   * Loads an image from raw bytes, adds it to the sidebar grid, and fires
-   * onProxyReady so the canvas renderer caches it immediately.
-   * Called by the image-loader modal for each matched file.
+   * Makes project photos the image-loader dialog found available, without
+   * reading them: each gets a sidebar tile whose thumbnail loads when it
+   * scrolls into view, and the canvas, thumbnails and export read the file
+   * when they need it.
    */
-  async loadImageFromBuffer(id: string, buf: ArrayBuffer): Promise<void> {
+  linkImages(found: ReadonlyMap<string, FileSystemFileHandle | File>): void {
+    if (found.size === 0) return;
     this._showBrowser();
-    this._buffers.set(id, buf);
-    this._sizes.set(id, buf.byteLength);
-    this._loadedIds.add(id);
-
-    // Decode the proxy off-thread. Transfer a copy so the cached buffer (kept
-    // in _buffers for export) isn't detached.
-    const proxy = await this._decodeProxy(buf.slice(0), PROXY_MAX_PX);
-    this._proxies.set(id, proxy);
-
-    // Add grid item and paint thumbnail immediately.
-    const name = id.split('/').at(-1) ?? id;
-    const item = this._makeItem(id, name);
-    this.gridEl.appendChild(item);
-    this._ids.push(id);
-    this._paintThumbnail(item.querySelector('canvas'), proxy);
+    for (const [id, source] of found) {
+      this._linked.set(id, source);
+      if (source instanceof File) this._sizes.set(id, source.size);
+      if (this._loadedIds.has(id)) continue;
+      this._loadedIds.add(id);
+      const item = this._makeItem(id, id.split(/[\\/]/).at(-1) ?? id);
+      this.gridEl.appendChild(item);
+      this._ids.push(id);
+      const proxy = this._proxies.get(id);
+      if (proxy) this._paintThumbnail(item.querySelector('canvas'), proxy);
+      else this._observer.observe(item);
+    }
     this._scheduleSort();
-
-    this.onProxyReady(id);
+    this.onImagesAdded?.();
   }
 
   /**
@@ -1269,7 +1282,7 @@ export class ImageSidebar {
   }
 
   /**
-   * Removes all buffer-loaded images (added via loadImageFromBuffer).
+   * Removes all linked and buffer-loaded images (image-loader dialog, drops).
    * Called before loading a new project so stale images from the previous
    * session don't remain in the sidebar.
    */
@@ -1287,6 +1300,7 @@ export class ImageSidebar {
       this.gridEl.querySelector(`[data-id="${CSS.escape(id)}"]`)?.remove();
     }
     this._loadedIds.clear();
+    this._linked.clear();
     this._pathHandles.clear();
     this._lastClickedIdx = null;
     this._sortSeq++; // a sort in flight still lists the removed tiles
@@ -1301,7 +1315,9 @@ export class ImageSidebar {
     const ids = this.loadedImageIds().filter(id => usedIds.has(id));
     const files = await Promise.all(ids.map(async (id): Promise<{ id: string; source: ImageSource } | null> => {
       // Desktop app: a URL the export reads the photo from when needed.
-      const handle = this._handles.get(id) ?? this._pathHandles.get(id);
+      const linked = this._linked.get(id);
+      const handle = this._handles.get(id) ?? this._pathHandles.get(id)
+        ?? (linked instanceof File ? undefined : linked);
       const url = handle ? exportUrl(handle) : null;
       if (url) return { id, source: url };
       const blob = await this._fileOrBlob(id).catch(() => null);

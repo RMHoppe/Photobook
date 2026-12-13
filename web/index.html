@@ -77,10 +77,17 @@
   <div id="app">
     <header id="toolbar">
       <span class="app-title"><img src="logo-mark.svg" alt="" class="app-mark" />Photobook</span>
-      <button id="doc-chip" class="doc-chip" title="Save as… (Ctrl+Shift+S)">
-        <span id="doc-name" class="doc-name">Untitled</span>
-        <i id="save-state-icon" class="doc-state ti" aria-hidden="true"></i>
-      </button>
+      <div class="doc-chip">
+        <button id="doc-name-btn" class="doc-name-btn" title="Save as… (Ctrl+Shift+S)"><span id="doc-name" class="doc-name">Untitled</span></button>
+        <button id="save-state-btn" class="doc-state-btn" popovertarget="save-popover" aria-label="Save status"><i id="save-state-icon" class="doc-state ti" aria-hidden="true"></i></button>
+      </div>
+      <div id="save-popover" class="save-popover" popover>
+        <p id="save-popover-text" class="save-popover-text"></p>
+        <label id="save-autosave-row" class="save-autosave-row">
+          <input type="checkbox" id="save-autosave" />
+          Save changes to the project file automatically
+        </label>
+      </div>
       <span id="save-status" class="sr-only" aria-live="polite"></span>
       <div class="toolbar-actions">
         <button id="btn-open-project" title="Open a project file"><i class="ti ti-folder-open" aria-hidden="true"></i> Open</button>
@@ -184,6 +191,10 @@
             <span><kbd data-key="shift">Shift</kbd> scale neighbouring dividers proportionally</span>
             <span><kbd data-key="alt">Alt</kbd> disable snapping</span>
           </div>
+          <div id="photo-load-progress" class="photo-load-progress" role="status" hidden>
+            <span id="photo-load-text"></span>
+            <div class="photo-load-track"><div class="photo-load-bar"></div></div>
+          </div>
           <div id="zoom-controls">
             <button id="btn-zoom-out" title="Zoom out (Ctrl+-)">−</button>
             <span id="zoom-label">100%</span>
@@ -250,10 +261,6 @@
       <input type="text" id="save-name-input" placeholder="project name" autocomplete="off" spellcheck="false" />
       <span class="save-name-ext">.photobook</span>
     </div>
-    <label id="save-autosave-row" class="save-autosave-row">
-      <input type="checkbox" id="save-autosave" />
-      Save changes to this file automatically
-    </label>
     <div class="confirm-dialog-actions">
       <button id="btn-save-name-cancel">Cancel</button>
       <button id="btn-save-name-ok" class="btn-confirm">Save</button>

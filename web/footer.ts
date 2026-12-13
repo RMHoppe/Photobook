@@ -208,6 +208,12 @@ export class Footer {
     this._scheduleThumbRepaint();
   }
 
+  /** Ask again for every photo a thumbnail is still waiting for (new photos
+   *  became available, so a load that failed may succeed now). */
+  retryWaiting(): void {
+    for (const id of this._waiting.keys()) this.onImageMissing?.(id);
+  }
+
   private _awaitImage(id: string, spreadIdx: number): void {
     let spreads = this._waiting.get(id);
     if (!spreads) this._waiting.set(id, spreads = new Set());

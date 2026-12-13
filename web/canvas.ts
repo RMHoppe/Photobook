@@ -839,8 +839,12 @@ export class CanvasRenderer {
       const img = this.imageCache.get(frame.image_id)!;
       this._drawImageCover(ctx, img, rx, ry, rw, rh, frame.pan_x, frame.pan_y, frame.object_fit, frame.scale, frame.rotation_deg, frame.flip_h, frame.flip_v);
     } else {
-      if (frame.image_id) this.onImageMissing?.(frame.image_id);
-      this._drawEmptyFramePlaceholder(ctx, rx, ry, rw, rh);
+      if (frame.image_id) {
+        this.onImageMissing?.(frame.image_id);
+        this._drawLoadingFramePlaceholder(ctx, rx, ry, rw, rh);
+      } else {
+        this._drawEmptyFramePlaceholder(ctx, rx, ry, rw, rh);
+      }
     }
 
     ctx.restore();
@@ -921,6 +925,19 @@ export class CanvasRenderer {
       const iy = ry + (rh - sz) / 2;
       ctx.drawImage(this._placeholderImg, ix, iy, sz, sz);
     }
+    ctx.restore();
+  }
+
+  /** A frame whose photo is not loaded yet (or can't be found): a plain
+   *  tone without the empty frame's "add a photo" icon. */
+  private _drawLoadingFramePlaceholder(
+    ctx: CanvasRenderingContext2D,
+    rx: number, ry: number, rw: number, rh: number,
+  ): void {
+    ctx.save();
+    ctx.globalAlpha *= EMPTY_FRAME_ALPHA;
+    ctx.fillStyle = '#B9BDC6';
+    ctx.fillRect(rx, ry, rw, rh);
     ctx.restore();
   }
 

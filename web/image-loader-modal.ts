@@ -8,8 +8,9 @@ import { IMAGE_EXTS } from './constants.js';
 //      then the longest matching end of the ID's path (IDs that are absolute
 //      paths, saved by the desktop app, with "/" or "\" separators), then the
 //      file name (case-insensitive).
-//   4. Matched files are read and passed to onImageFound; the caller loads
-//      them into the sidebar and renderer.
+//   4. Matched files (handles or Files, not read here) are passed to
+//      onImagesFound in one batch; the caller makes them available, and they
+//      are read only when a page, thumbnail or export needs them.
 //   5. Resolved IDs are removed from the list. If none remain, the modal
 //      closes automatically. Otherwise the user can select another folder or
 //      click "Continue" to dismiss with some images still missing.
@@ -39,7 +40,10 @@ function lookupId<T>(id: string, byPath: Map<string, T>, byName: Map<string, T>)
   return byName.get(idName(id).toLowerCase()) ?? null;
 }
 
-export type ImageFoundCallback = (id: string, buf: ArrayBuffer) => Promise<void>;
+export type ImagesFoundCallback = (found: Map<string, FileSystemFileHandle | File>) => void;
+
+/** Folders listed at once while scanning a folder tree. */
+const SCAN_CONCURRENCY = 8;
 export type FolderPickedCallback = (handle: FileSystemDirectoryHandle) => Promise<void>;
 export type FilePickedCallback = (files: FileList) => Promise<void>;
 
@@ -52,18 +56,18 @@ export class ImageLoaderModal {
 
   private _pending = new Set<string>();
   private _total   = 0;
-  private _onImageFound: ImageFoundCallback;
+  private _onImagesFound: ImagesFoundCallback;
   private _onClose: () => void;
   private _onFolderPicked?: FolderPickedCallback;
   private _onFilePicked?: FilePickedCallback;
 
   constructor(
-    onImageFound: ImageFoundCallback,
+    onImagesFound: ImagesFoundCallback,
     onClose: () => void,
     onFolderPicked?: FolderPickedCallback,
     onFilePicked?: FilePickedCallback,
   ) {
-    this._onImageFound   = onImageFound;
+    this._onImagesFound  = onImagesFound;
     this._onClose        = onClose;
     this._onFolderPicked = onFolderPicked;
     this._onFilePicked   = onFilePicked;
@@ -177,7 +181,7 @@ export class ImageLoaderModal {
     await this.scanHandle(dirHandle);
   }
 
-  /** Recursively scan a directory handle and load every matching pending
+  /** Recursively scan a directory handle and link every matching pending
    *  image. Public so a remembered recent folder can be applied without the
    *  picker; closes the modal automatically when nothing remains missing. */
   async scanHandle(dirHandle: FileSystemDirectoryHandle): Promise<void> {
@@ -185,13 +189,30 @@ export class ImageLoaderModal {
     this.continueBtn.disabled = true;
     this.statusEl.textContent = 'Scanning folder…';
 
+    const t0 = performance.now();
+    let files: Array<[string, FileSystemFileHandle]>;
+    try {
+      files = await this._scan(dirHandle);
+    } catch (err) {
+      console.warn('[images] folder scan failed', err);
+      this._render();
+      this.statusEl.textContent = `Could not read “${dirHandle.name}”. ${this.statusEl.textContent}`;
+      this.selectBtn.disabled   = false;
+      this.continueBtn.disabled = false;
+      return;
+    }
+    // Sorted, so which of two same-named files a name match takes doesn't
+    // depend on the order the folders were listed in.
+    files.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     const byPath = new Map<string, FileSystemFileHandle>();
     const byName = new Map<string, FileSystemFileHandle>();
-    await this._scan(dirHandle, dirHandle, byPath, byName);
-    await this._matchAndLoad(
-      (id) => lookupId(id, byPath, byName),
-      async (fh) => { const f = await (fh as FileSystemFileHandle).getFile(); return f.arrayBuffer(); },
-    );
+    for (const [path, fh] of files) {
+      byPath.set(path, fh);
+      const key = idName(path).toLowerCase();
+      if (!byName.has(key)) byName.set(key, fh);
+    }
+    const linked = this._matchAndLink((id) => lookupId(id, byPath, byName));
+    console.info(`[images] scanned ${files.length} photos in “${dirHandle.name}” and linked ${linked} in ${Math.round(performance.now() - t0)} ms`);
   }
 
   private _selectFolderViaInput(): Promise<void> {
@@ -228,29 +249,22 @@ export class ImageLoaderModal {
       if (!byName.has(key)) byName.set(key, file);
     }
 
-    await this._matchAndLoad(
-      (id) => lookupId(id, byPath, byName),
-      async (f) => (f as File).arrayBuffer(),
-    );
+    this._matchAndLink((id) => lookupId(id, byPath, byName));
   }
 
-  private async _matchAndLoad<T>(
-    lookup: (id: string) => T | null,
-    readBuf: (entry: T) => Promise<ArrayBuffer>,
-  ): Promise<void> {
-    const pendingSnapshot = [...this._pending];
-    for (const id of pendingSnapshot) {
+  /** Link every pending image found by `lookup` in one batch; returns how
+   *  many were found. */
+  private _matchAndLink(lookup: (id: string) => FileSystemFileHandle | File | null): number {
+    const found = new Map<string, FileSystemFileHandle | File>();
+    for (const id of this._pending) {
       const entry = lookup(id);
-      if (!entry) continue;
-
-      const basename = idName(id);
-      this.statusEl.textContent = `Loading “${basename}”…`;
-      const buf = await readBuf(entry);
-      await this._onImageFound(id, buf);
-
-      this._pending.delete(id);
-      this._render();
+      if (entry) found.set(id, entry);
     }
+    if (found.size > 0) {
+      this._onImagesFound(found);
+      for (const id of found.keys()) this._pending.delete(id);
+    }
+    this._render();
 
     this.selectBtn.disabled   = false;
     this.continueBtn.disabled = false;
@@ -258,27 +272,46 @@ export class ImageLoaderModal {
     if (this._pending.size === 0) {
       this.dialog.close();
     }
+    return found.size;
   }
 
-  private async _scan(
-    dirHandle: FileSystemDirectoryHandle,
-    rootHandle: FileSystemDirectoryHandle,
-    byPath: Map<string, FileSystemFileHandle>,
-    byName: Map<string, FileSystemFileHandle>,
-  ): Promise<void> {
+  /** Every image file below `root` with its path relative to `root` ("/"
+   *  separated), listing up to SCAN_CONCURRENCY folders at once. The status
+   *  line counts the photos found so far. */
+  private async _scan(root: FileSystemDirectoryHandle): Promise<Array<[string, FileSystemFileHandle]>> {
     type DirEntries = AsyncIterable<[string, FileSystemHandle]>;
+    const files: Array<[string, FileSystemFileHandle]> = [];
+    const queue: Array<[FileSystemDirectoryHandle, string]> = [[root, '']];
+    let active = 0;
+    let lastStatus = 0;
 
-    for await (const [name, handle] of (dirHandle as unknown as DirEntries)) {
-      if (handle.kind === 'directory') {
-        await this._scan(handle as FileSystemDirectoryHandle, rootHandle, byPath, byName);
-      } else if (handle.kind === 'file') {
-        if (!IMAGE_EXTS.some(ext => name.toLowerCase().endsWith(ext))) continue;
-        const fh    = handle as FileSystemFileHandle;
-        const parts = await rootHandle.resolve(fh);
-        if (parts) byPath.set(parts.join('/'), fh);
-        const key = name.toLowerCase();
-        if (!byName.has(key)) byName.set(key, fh);
-      }
-    }
+    await new Promise<void>((resolve, reject) => {
+      const pump = (): void => {
+        if (queue.length === 0 && active === 0) { resolve(); return; }
+        while (active < SCAN_CONCURRENCY && queue.length > 0) {
+          const [dir, prefix] = queue.shift()!;
+          active++;
+          void (async () => {
+            for await (const [name, handle] of (dir as unknown as DirEntries)) {
+              if (handle.kind === 'directory') {
+                queue.push([handle as FileSystemDirectoryHandle, `${prefix}${name}/`]);
+              } else if (IMAGE_EXTS.some(ext => name.toLowerCase().endsWith(ext))) {
+                files.push([prefix + name, handle as FileSystemFileHandle]);
+              }
+            }
+          })().then(() => {
+            active--;
+            const now = performance.now();
+            if (now - lastStatus > 100) {
+              lastStatus = now;
+              this.statusEl.textContent = `Scanning folder… ${files.length} photos found`;
+            }
+            pump();
+          }, reject);
+        }
+      };
+      pump();
+    });
+    return files;
   }
 }

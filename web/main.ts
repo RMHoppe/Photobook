@@ -173,9 +173,10 @@ let fileAutosavePaused = false;
 let _fileWrites: Promise<unknown> = Promise.resolve();
 
 const saveStatusEl = document.getElementById('save-status')!;
-const docChipEl = document.getElementById('doc-chip')!;
 const docNameEl = document.getElementById('doc-name')!;
+const saveStateBtn = document.getElementById('save-state-btn')!;
 const saveStateIconEl = document.getElementById('save-state-icon')!;
+const savePopoverText = document.getElementById('save-popover-text')!;
 const startScreenEl = document.getElementById('start-screen')!;
 // The browser build points to the desktop app's downloads; the app itself doesn't.
 document.getElementById('start-desktop')!.hidden = desktop !== null;
@@ -268,8 +269,9 @@ function writeToFile(file: FileSystemFileHandle, quiet: boolean): Promise<boolea
 }
 
 /** Toolbar document chip: the project's name and its save state (saved,
- *  saving, paused or unsaved) as an icon, the full sentence in the tooltip
- *  and, for screen readers, in a live region. */
+ *  saving, paused, unsaved or not yet saved) as an icon; the full sentence
+ *  is in the icon's popover and tooltip and, for screen readers, in a live
+ *  region. */
 function updateSaveStatus(json = editor.save_state()): void {
   const dirty = json !== savedJson;
   const fileName = projectFile?.name ?? '';
@@ -295,16 +297,20 @@ function updateSaveStatus(json = editor.save_state()): void {
       ? `Press Save (Ctrl+S) to save to ${fileName}`
       : 'Changes are kept in this browser for recovery. Press Save to save a project file.';
     icon = 'ti-circle-dot';
+  } else {
+    text = 'Not saved to a file yet';
+    detail = 'Press Save (Ctrl+S) to save a project file.';
+    icon = 'ti-circle-dashed';
   }
   const name = projectFile ? projectFile.name.replace(/\.(photobook|json)$/i, '')
     : projectNamed ? lastSaveName : '';
   docNameEl.textContent = name || 'Untitled';
   docNameEl.toggleAttribute('data-unnamed', !name);
   saveStateIconEl.className = `doc-state ti ${icon}`;
-  saveStateIconEl.hidden = !icon;
   saveStateIconEl.dataset.state = !dirty || (auto && !fileAutosavePaused) ? 'ok' : 'dirty';
-  saveStatusEl.textContent = text;
-  docChipEl.title = (text ? `${text}. ${detail}\n` : '') + 'Click to save as… (Ctrl+Shift+S)';
+  saveStatusEl.textContent = dirty || projectFile ? text : '';
+  saveStateBtn.title = text;
+  savePopoverText.textContent = `${text}. ${detail}`;
   showDesktopDocument(projectFile, dirty);
 }
 
@@ -421,18 +427,45 @@ renderer.onImageEvicted = (id, img) => {
 // Photos the canvas or a footer thumbnail draws but the canvas cache lacks
 // (never decoded, or evicted in a large book) load on demand: a few at a time,
 // the open spread's first. A photo that can't load (file missing) is retried
-// only after a while, so a missing file doesn't loop.
+// only after a while, so a missing file doesn't loop, or as soon as new photos
+// become available (`retryFailed`). While a batch of photos loads, a small
+// indicator over the canvas counts them.
 const imageLoader = (() => {
-  const LOAD_CONCURRENCY = 3;
+  // Proxies decode in a worker; leave a core or two for the main thread.
+  const LOAD_CONCURRENCY = Math.max(3, Math.min(6, (navigator.hardwareConcurrency || 4) - 2));
   const RETRY_MS = 10_000;
+  /** A batch shorter than this shows no indicator. */
+  const SHOW_AFTER_MS = 400;
   const queue: string[] = [];
   const queued = new Set<string>();
   const failedAt = new Map<string, number>();
   let active = 0;
   let redrawFrame = 0;
+  // The current batch: from the first request after idle until idle again.
+  let batchStart = 0;
+  let batchTotal = 0;
+  let batchDone = 0;
+  let batchFailed = 0;
+  let progressTimer = 0;
+  const progressEl = document.getElementById('photo-load-progress')!;
+  const progressText = document.getElementById('photo-load-text')!;
+  const progressBar = progressEl.querySelector<HTMLElement>('.photo-load-bar')!;
+  const showProgress = () => {
+    progressText.textContent = `Loading photos ${batchDone} / ${batchTotal}`;
+    progressBar.style.width = `${Math.round((batchDone / Math.max(1, batchTotal)) * 100)}%`;
+  };
   const scheduleRedraw = () => {
     if (redrawFrame) return;
     redrawFrame = requestAnimationFrame(() => { redrawFrame = 0; redraw(); });
+  };
+  const finishBatch = () => {
+    clearTimeout(progressTimer);
+    progressTimer = 0;
+    progressEl.hidden = true;
+    if (batchDone > batchFailed) {
+      console.info(`[images] loaded ${batchDone - batchFailed} of ${batchTotal} photos in ${Math.round(performance.now() - batchStart)} ms (${LOAD_CONCURRENCY} at a time)`);
+    }
+    batchTotal = batchDone = batchFailed = 0;
   };
   const pump = () => {
     while (active < LOAD_CONCURRENCY && queue.length > 0) {
@@ -440,13 +473,20 @@ const imageLoader = (() => {
       active++;
       sidebar.ensureProxy(id)
         .then(proxy => {
-          if (!proxy) { failedAt.set(id, performance.now()); return; }
+          if (!proxy) { failedAt.set(id, performance.now()); batchFailed++; return; }
           renderer.cacheImage(id, proxy);
           footer.imageArrived(id);
           scheduleRedraw();
         })
-        .catch(() => { failedAt.set(id, performance.now()); })
-        .finally(() => { active--; queued.delete(id); pump(); });
+        .catch(() => { failedAt.set(id, performance.now()); batchFailed++; })
+        .finally(() => {
+          active--;
+          queued.delete(id);
+          batchDone++;
+          if (!progressEl.hidden) showProgress();
+          pump();
+          if (active === 0 && queue.length === 0) finishBatch();
+        });
     }
   };
   return {
@@ -458,13 +498,28 @@ const imageLoader = (() => {
         if (urgent && i > 0) { queue.splice(i, 1); queue.unshift(id); }
         return;
       }
+      if (batchTotal === 0) {
+        batchStart = performance.now();
+        progressTimer = window.setTimeout(() => { progressEl.hidden = false; showProgress(); }, SHOW_AFTER_MS);
+      }
+      batchTotal++;
+      if (!progressEl.hidden) showProgress();
       queued.add(id);
       if (urgent) queue.unshift(id); else queue.push(id);
       pump();
     },
+    /** New photos are available: forget earlier failures and ask again for
+     *  what the canvas and the footer thumbnails still lack. */
+    retryFailed(): void {
+      if (failedAt.size === 0) return;
+      failedAt.clear();
+      footer.retryWaiting();
+      scheduleRedraw();
+    },
   };
 })();
 renderer.onImageMissing = (id) => imageLoader.request(id, true);
+sidebar.onImagesAdded = () => imageLoader.retryFailed();
 
 // ---------------------------------------------------------------------------
 // Recent image folders — remember opened folder handles (IndexedDB) and offer
@@ -536,9 +591,7 @@ refreshReopenFolderButtons();
 // ---------------------------------------------------------------------------
 
 const imageLoaderModal = new ImageLoaderModal(
-  async (id, buf) => {
-    await sidebar.loadImageFromBuffer(id, buf);
-  },
+  (found) => sidebar.linkImages(found),
   () => {
     checkMissingImages();
     redraw();
@@ -1806,7 +1859,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
     e.preventDefault();
     if (!startScreenEl.hidden || document.querySelector('dialog[open]')) return;
-    if (e.shiftKey) saveAsDialog.open(); else void saveInPlace();
+    if (e.shiftKey) saveAs(); else void saveInPlace();
     return;
   }
   if ((e.target as HTMLElement).tagName === 'INPUT'
@@ -1986,25 +2039,18 @@ document.addEventListener('keydown', (e) => {
 // Toolbar
 // ---------------------------------------------------------------------------
 
-const saveAsDialog = (() => {
+/** The project-name dialog, only for browsers that can't write files (e.g.
+ *  Firefox): there the name is all a "Save As" chooses, for the download. */
+const saveNameDialog = (() => {
   const dlg    = document.getElementById('save-name-dialog') as HTMLDialogElement;
   const input  = document.getElementById('save-name-input')  as HTMLInputElement;
-  const auto   = document.getElementById('save-autosave')    as HTMLInputElement;
   const btnOk  = document.getElementById('btn-save-name-ok')     as HTMLButtonElement;
   const btnCan = document.getElementById('btn-save-name-cancel') as HTMLButtonElement;
 
-  // Only browsers that can write a chosen file again can save to it automatically.
-  document.getElementById('save-autosave-row')!.hidden = !canWriteFiles();
-
   const doSave = async () => {
     const name = input.value.trim() || 'project';
-    writePrefs({ autosaveToFile: auto.checked });
     dlg.close();
-    const json = editor.save_state();
-    const res = await saveProject(json, name);
-    if (!res.ok) return;
-    setProjectFile(res.handle, json, res.name);
-    linkProjectFolder();
+    await saveUnderNewFile(name);
   };
 
   btnOk.addEventListener('click', () => { void doSave(); });
@@ -2016,11 +2062,47 @@ const saveAsDialog = (() => {
   return {
     open(): void {
       input.value = lastSaveName;
-      auto.checked = autosaveToFileEnabled();
       dlg.showModal();
       input.select();
     },
   };
+})();
+
+/** Save under a new file named after `name`: the system save dialog (the
+ *  user can rename there), or a download where the browser can't write files. */
+async function saveUnderNewFile(name: string): Promise<void> {
+  const json = editor.save_state();
+  const res = await saveProject(json, name);
+  if (!res.ok) return;
+  setProjectFile(res.handle, json, res.name);
+  linkProjectFolder();
+  if (!res.handle) showToast(`Downloaded ${res.name}.photobook.`, 'info', 2500);
+}
+
+/** Save As (project name, Ctrl+Shift+S, File menu): straight to the system
+ *  save dialog; browsers without one ask for the name first. */
+function saveAs(): void {
+  if (canWriteFiles()) void saveUnderNewFile(lastSaveName);
+  else saveNameDialog.open();
+}
+
+// The save-state popover: the full status and the autosave preference
+// (only where the browser can write a chosen file again).
+(() => {
+  const popover = document.getElementById('save-popover')!;
+  const auto = document.getElementById('save-autosave') as HTMLInputElement;
+  document.getElementById('save-autosave-row')!.hidden = !canWriteFiles();
+  popover.addEventListener('toggle', (e) => {
+    if ((e as Event & { newState?: string }).newState !== 'open') return;
+    auto.checked = autosaveToFileEnabled();
+    const r = saveStateBtn.getBoundingClientRect();
+    popover.style.top = `${r.bottom + 6}px`;
+    popover.style.left = `${Math.max(8, Math.min(r.left - 8, innerWidth - popover.offsetWidth - 8))}px`;
+  });
+  auto.addEventListener('change', () => {
+    writePrefs({ autosaveToFile: auto.checked });
+    flushAutosave(); // writes pending changes now when switched on; updates the status
+  });
 })();
 
 /** Save (Ctrl+S): write the open project file in place, asking for write
@@ -2034,17 +2116,12 @@ async function saveInPlace(): Promise<void> {
     if (await writeToFile(file, false)) showToast(`Saved to ${file.name}.`, 'info', 1500);
     return;
   }
-  if (!projectNamed) { saveAsDialog.open(); return; }
-  const json = editor.save_state();
-  const res = await saveProject(json, lastSaveName);
-  if (!res.ok) return;
-  setProjectFile(res.handle, json, res.name);
-  linkProjectFolder();
-  if (!res.handle) showToast(`Downloaded ${res.name}.photobook.`, 'info', 2500);
+  if (!projectNamed) { saveAs(); return; }
+  await saveUnderNewFile(lastSaveName);
 }
 
 document.getElementById('btn-save-project')!.addEventListener('click', () => { void saveInPlace(); });
-document.getElementById('doc-chip')!.addEventListener('click', () => saveAsDialog.open());
+document.getElementById('doc-name-btn')!.addEventListener('click', saveAs);
 
 /** Run the open-project picker + load flow. Returns true when a project was
  *  loaded, false on cancel or error (errors surface an alert). Shared by the
@@ -2085,6 +2162,8 @@ async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<vo
   footer.update(editor, renderer);
   redraw();
 
+  const t0 = performance.now();
+  const since = () => `${Math.round(performance.now() - t0)} ms`;
   // Desktop app: photos named by absolute path load from where they are.
   sidebar.registerFileHandles(await imageHandlesForIds(JSON.parse(editor.get_used_image_ids()) as string[]));
 
@@ -2099,6 +2178,7 @@ async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<vo
     } finally {
       autoOpeningFolder = false;
     }
+    console.info(`[images] project folder “${folder.name}” listed after ${since()}`);
   }
 
   // Show the image-loader modal for any images not already in the sidebar.
@@ -2109,7 +2189,10 @@ async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<vo
     imageLoaderModal.open(missing);
     // A re-attached folder resolves what it can immediately; the modal closes
     // itself when nothing remains missing. onClose runs checkMissingImages().
-    if (folder) await imageLoaderModal.scanHandle(folder);
+    if (folder) {
+      await imageLoaderModal.scanHandle(folder);
+      console.info(`[images] project photos matched after ${since()}`);
+    }
   } else {
     checkMissingImages();
   }
@@ -2678,7 +2761,7 @@ refreshOrderButton();
     open: () => { void openAndEnter(); },
     openFile: (file) => { void openAndEnter(file); },
     save: () => { if (inEditor()) void saveInPlace(); },
-    saveAs: () => { if (inEditor()) saveAsDialog.open(); },
+    saveAs: () => { if (inEditor()) saveAs(); },
     openFolder: () => { if (startScreen.hidden) void sidebar.openFolder(); },
     exportBook: () => { if (inEditor()) exportDialog.open(); },
     undo: () => { if (inEditor()) { undoManager.undo(); commit(); } },

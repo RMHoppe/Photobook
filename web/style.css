@@ -38,13 +38,15 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(-
 .toolbar-sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-/* Document chip: project name + save state; click = Save As. */
-.doc-chip {
-  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+/* Document chip: project name (click = Save As) + save state (click = popover). */
+.doc-chip { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+.doc-name-btn, .doc-state-btn {
+  display: inline-flex; align-items: center; min-width: 0;
   background: transparent; border-color: transparent; color: var(--text);
   font-size: 13px; padding: 3px 8px;
 }
-.doc-chip:hover { background: var(--border); border-color: #555; }
+.doc-state-btn { padding: 3px 5px; }
+.doc-name-btn:hover, .doc-state-btn:hover { background: var(--border); border-color: #555; }
 .doc-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .doc-name[data-unnamed] { color: var(--text-muted); font-style: italic; }
 .doc-state { font-size: 15px; line-height: 1; color: var(--text-muted); }
@@ -1023,6 +1025,30 @@ num-input:has(> input:disabled) .num-spin button { cursor: not-allowed; }
   color: #fff;
 }
 
+/* Photos loading for the canvas and thumbnails (main.ts imageLoader). */
+.photo-load-progress {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(30,30,30,0.85);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 10px;
+  backdrop-filter: blur(4px);
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 5;
+}
+.photo-load-progress[hidden] { display: none; }
+.photo-load-track { width: 80px; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.photo-load-bar { width: 0%; height: 100%; background: var(--accent); transition: width 0.15s ease-out; }
+
 #zoom-controls {
   position: absolute;
   bottom: 12px;
@@ -1456,7 +1482,14 @@ num-input:has(> input:disabled) .num-spin button { cursor: not-allowed; }
 }
 .save-name-row input[type="text"]:focus { outline: none; border-color: var(--accent); }
 .save-name-ext { font-size: 12px; color: var(--text-muted); white-space: nowrap; }
-.save-autosave-row { display: flex; align-items: center; gap: 6px; margin: -6px 0 14px; font-size: 12px; color: var(--text-muted); }
+.save-popover {
+  position: fixed; inset: auto; margin: 0; width: 260px;
+  background: var(--surface); color: var(--text);
+  border: 1px solid #555; border-radius: 6px; padding: 10px 12px;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.4); font-size: 12px;
+}
+.save-popover-text { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.save-autosave-row { display: flex; align-items: center; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); cursor: pointer; }
 .save-autosave-row[hidden] { display: none; }
 .ilm-status {
   padding: 10px 16px 6px;
