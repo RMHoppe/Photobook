@@ -12,7 +12,11 @@
 |---|---|
 | Mac with Apple silicon (M1 or newer) | `Photobook-{{VERSION}}-mac-arm64.dmg` |
 | Mac with an Intel processor | `Photobook-{{VERSION}}-mac-x64.dmg` |
+| Mac with macOS 11 Big Sur, Apple silicon | `Photobook-{{VERSION}}-mac-legacy-arm64.dmg` |
+| Mac with macOS 11 Big Sur, Intel processor | `Photobook-{{VERSION}}-mac-legacy-x64.dmg` |
 | Windows 10 or 11 | `Photobook-{{VERSION}}-win-x64-setup.exe` |
+
+The regular Mac downloads need macOS 12 Monterey or newer; the legacy ones run on macOS 11 and later but use an older, no longer updated version of the app's browser engine, so prefer the regular ones where they work.
 
 To update, install the new version over the old one. Your projects and settings are kept.
 

@@ -1,7 +1,7 @@
 name: Desktop app
 
-# Pushing a tag desktop-v<version> (e.g. desktop-v0.2.0) builds the macOS and
-# Windows apps at that version and attaches them to a *draft* GitHub release
+# Pushing a tag desktop-v<version> (e.g. desktop-v0.2.0) builds the macOS
+# (current and legacy, for macOS 11) and Windows apps at that version and attaches them to a *draft* GitHub release
 # for review; publishing the draft makes it the download that
 # releases/latest and the app's update check point to.
 # Running the workflow by hand builds the same files as workflow artifacts
@@ -106,8 +106,14 @@ jobs:
         include:
           - os: macos-latest
             dist: dist:mac
+            artifact: desktop-mac
+          # Electron 37 for macOS 11 Big Sur (electron-builder-legacy.yml).
+          - os: macos-latest
+            dist: dist:mac-legacy
+            artifact: desktop-mac-legacy
           - os: windows-latest
             dist: dist:win
+            artifact: desktop-windows
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -140,7 +146,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.os }}
+          name: ${{ matrix.artifact }}
           path: |
             desktop/dist/*.dmg
             desktop/dist/*.zip

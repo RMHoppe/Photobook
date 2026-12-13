@@ -1,0 +1,18 @@
+# Legacy macOS build for macOS 11 Big Sur (`npm run dist:mac-legacy`).
+#
+# Electron 38 and later (Chromium 139+) need macOS 12, so the regular build
+# does not start on Big Sur. This one packages the same app with Electron 37
+# (Chromium 138), the last line that supports macOS 11. Electron 37 no longer
+# gets security fixes; the risk is limited because the app only loads its own
+# bundled pages and local files. Keep main.cjs and preload.cjs to Electron
+# APIs that exist in 37, and the web app to what Chromium 138 supports.
+# Drop this build once no one needs it.
+
+extends: electron-builder.yml
+
+# Only the downloaded runtime changes; node_modules keeps the current Electron.
+electronVersion: 37.10.3
+
+mac:
+  artifactName: ${productName}-${version}-mac-legacy-${arch}.${ext}
+  minimumSystemVersion: "11.0"
