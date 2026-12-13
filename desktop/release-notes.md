@@ -18,7 +18,7 @@
 
 The regular Mac downloads need macOS 12 Monterey or newer; the legacy ones run on macOS 11 and later but use an older, no longer updated version of the app's browser engine, so prefer the regular ones where they work.
 
-To update, install the new version over the old one. Your projects and settings are kept.
+If you already have Photobook, you may not need these files: when the app offers **Update**, it fetches just the new editor and restarts. Otherwise, install the new version over the old one. Your projects and settings are kept.
 
 ## First start
 

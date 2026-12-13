@@ -18,7 +18,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { Readable } = require('node:stream');
-const { checkForUpdates, scheduleUpdateCheck } = require('./updates.cjs');
+const { initUpdates, loadWebBundle, checkForUpdates, scheduleUpdateCheck, revertWebBundle } = require('./updates.cjs');
 
 const SCHEME = 'app';
 const ORIGIN = `${SCHEME}://photobook`;
@@ -26,8 +26,14 @@ const ORIGIN = `${SCHEME}://photobook`;
 const FILE_ROUTE = '/@file/';
 
 /** Packaged builds carry web/ inside the app archive; `npm run start` serves
- *  the repository's web/ build directly. */
+ *  the repository's web/ build directly. A newer web app installed as a quick
+ *  update (updates.cjs) is served from memory instead; see `webBundle`. */
 const WEB_ROOT = app.isPackaged ? path.join(__dirname, 'web') : path.join(__dirname, '..', 'web');
+
+/** Files of the installed web bundle, loaded once at startup (null = serve
+ *  WEB_ROOT). The whole page set comes from one source for the session. */
+/** @type {Map<string, Buffer<ArrayBuffer>> | null} */
+let webBundle = null;
 
 /** Photo formats the web app reads (web/constants.ts IMAGE_EXTS). */
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif']);
@@ -136,19 +142,26 @@ async function serveAppFile(pathname) {
     return new Response('Bad request', { status: 400 });
   }
   if (rel.endsWith('/')) rel += 'index.html';
-  const file = path.join(WEB_ROOT, rel);
-  const inside = path.relative(WEB_ROOT, file);
-  if (inside.startsWith('..') || path.isAbsolute(inside)) return new Response('Not found', { status: 404 });
-  try {
-    const data = await fsp.readFile(file);
-    const type = MIME[ext(file)] ?? 'application/octet-stream';
-    /** @type {Record<string, string>} */
-    const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache' };
-    if (ext(file) === '.html') headers['Content-Security-Policy'] = contentSecurityPolicy(data.toString('utf8'));
-    return new Response(data, { headers });
-  } catch {
-    return new Response('Not found', { status: 404 });
+  /** @type {Buffer<ArrayBuffer> | undefined} */
+  let data;
+  if (webBundle) {
+    data = webBundle.get(rel.replace(/^\/+/, ''));
+    if (!data) return new Response('Not found', { status: 404 });
+  } else {
+    const file = path.join(WEB_ROOT, rel);
+    const inside = path.relative(WEB_ROOT, file);
+    if (inside.startsWith('..') || path.isAbsolute(inside)) return new Response('Not found', { status: 404 });
+    try {
+      data = await fsp.readFile(file);
+    } catch {
+      return new Response('Not found', { status: 404 });
+    }
   }
+  const type = MIME[ext(rel)] ?? 'application/octet-stream';
+  /** @type {Record<string, string>} */
+  const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache' };
+  if (ext(rel) === '.html') headers['Content-Security-Policy'] = contentSecurityPolicy(data.toString('utf8'));
+  return new Response(data, { headers });
 }
 
 /** Serve a photo or project file by absolute path, streamed from disk. */
@@ -348,6 +361,23 @@ const readyWindows = new Set();
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
 
+/** Set while a restart waits for the main window to close: undoes the wait
+ *  when the user keeps the window open (unsaved changes). */
+/** @type {(() => void) | null} */
+let cancelRestart = null;
+
+/** Restart the app (after a quick update). Closing the window first lets the
+ *  page ask about unsaved changes; if the user stays, nothing restarts. */
+function restartApp() {
+  const relaunch = () => { cancelRestart = null; app.relaunch(); app.quit(); };
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) { relaunch(); return; }
+  cancelRestart?.();
+  win.once('closed', relaunch);
+  cancelRestart = () => { win.removeListener('closed', relaunch); cancelRestart = null; };
+  win.close();
+}
+
 function projectArg(argv) {
   return argv.slice(1).find(a => !a.startsWith('-') && [PROJECT_EXT, '.json'].includes(ext(a)) && fs.existsSync(a)) ?? null;
 }
@@ -458,6 +488,7 @@ function createWindow() {
       detail: 'Close the window anyway? The last state stays available as “Restore session” on the start screen.',
     });
     if (choice === 0) event.preventDefault(); // ignore beforeunload and close
+    else cancelRestart?.();
   });
 
   void win.loadURL(`${ORIGIN}/index.html`);
@@ -592,7 +623,11 @@ function buildMenu() {
     submenu: [
       { label: 'Photobook Documentation', click: () => sendCommand('docs') },
       { type: 'separator' },
-      { label: 'Check for Updates…', click: () => { void checkForUpdates(() => mainWindow, true); } },
+      { label: 'Check for Updates…', click: () => { void checkForUpdates(true); } },
+      // Only while a quick update is running: back to the app's own web app.
+      ...(webBundle
+        ? [{ label: `Go Back to Version ${app.getVersion()}…`, click: () => { void revertWebBundle(); } }]
+        : []),
     ],
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -624,12 +659,14 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     // The editor is dark-only; match the menu bar and native dialogs to it.
     nativeTheme.themeSource = 'dark';
+    webBundle = loadWebBundle()?.files ?? null;
+    initUpdates({ getWindow: () => mainWindow, restart: restartApp });
     registerAppProtocol();
     registerIpc();
     configureSession();
     buildMenu();
     createWindow();
-    scheduleUpdateCheck(() => mainWindow);
+    scheduleUpdateCheck();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });

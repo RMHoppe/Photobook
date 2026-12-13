@@ -54,4 +54,8 @@ Project files work in both. A project saved by the desktop app names its photos 
 
 ## Updates
 
-A few seconds after it starts, the app checks GitHub for a newer release. If there is one, it offers to open the release page, where you download the new version and install it over the old one. Your projects and settings are kept. **Skip This Version** stops the reminder until the next release, and **Help → Check for Updates…** checks at any time. The app cannot update itself, because it is not signed. The check sends nothing but an ordinary request for the list of releases.
+A few seconds after it starts, the app checks GitHub for a newer release. Your projects and settings are kept whichever way you update. **Skip This Version** stops the reminder until the next release, and **Help → Check for Updates…** checks at any time. The check sends nothing but an ordinary request for the list of releases.
+
+Most releases change only the editor, not the app around it. For those the app offers **Update**: it downloads the new editor (a few MB), checks that it is signed by the Photobook project, and uses it from the next start. **Restart Now** switches right away and asks first if the book has unsaved changes. If something is wrong with the new version, **Help → Go Back to Version …** returns to the version you installed.
+
+When a release also changes the app itself, the app offers to open the release page instead. Download the new version there and install it over the old one. The app cannot replace itself, because it is not signed.

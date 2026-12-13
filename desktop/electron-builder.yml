@@ -13,10 +13,13 @@ directories:
 
 # The app archive holds the main process, the preload and the files the web
 # app loads at run time. TypeScript sources, test-pkg/ and server.py stay out.
+# The quick-update bundle takes the same web/ files: keep WEB_FILES in
+# tools/web-bundle.cjs in step with the filter below.
 files:
   - main.cjs
   - preload.cjs
   - updates.cjs
+  - web-bundle.cjs
   - package.json
   - from: ../web
     to: web

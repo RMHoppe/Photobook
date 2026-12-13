@@ -5,7 +5,9 @@ name: Desktop app
 # for review; publishing the draft makes it the download that
 # releases/latest and the app's update check point to.
 # Running the workflow by hand builds the same files as workflow artifacts
-# only, without a release.
+# only, without a release. Tag builds also attach the signed web-app bundle
+# (Photobook-<version>-web-shell<n>.pbweb) that installed apps use for quick
+# updates; it needs the secret WEB_BUNDLE_KEY.
 
 on:
   push:
@@ -91,10 +93,34 @@ jobs:
           mkdir -p web/lib
           cp node_modules/marked/lib/marked.esm.js web/lib/marked.esm.js
 
+      # The signed web-app bundle installed apps fetch as a quick update
+      # (desktop/updates.cjs). Signed with the Ed25519 key in the secret
+      # WEB_BUNDLE_KEY; the pack step checks it against the public key in
+      # desktop/web-bundle.cjs, so a wrong key fails the release.
+      - name: Sign the web bundle
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        env:
+          WEB_BUNDLE_KEY: ${{ secrets.WEB_BUNDLE_KEY }}
+        run: |
+          if [ -z "$WEB_BUNDLE_KEY" ]; then
+            echo "::warning::WEB_BUNDLE_KEY is not set: this release has no quick update, installed apps offer the full download"
+            exit 0
+          fi
+          node desktop/tools/web-bundle.cjs pack web "${GITHUB_REF_NAME#desktop-v}" web-bundle
+
       - uses: actions/upload-artifact@v4
         with:
           name: web
           path: web/
+          retention-days: 1
+
+      # Named desktop-* so the release job attaches it with the installers.
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        with:
+          name: desktop-web-bundle
+          path: web-bundle/*.pbweb
+          if-no-files-found: ignore
           retention-days: 1
 
   # Each platform on its own runner. No signing: the mac builds get an ad-hoc
