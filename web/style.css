@@ -1890,6 +1890,34 @@ button.primary:hover { background: #5a9fe8; }
   padding: 2px;
 }
 .start-card .start-link:hover { color: var(--text); }
+/* Recent projects: the start screen's Open card and the toolbar's Open menu. */
+.recent-list { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 2px; }
+.recent-list[hidden] { display: none; }
+.recent-list li { display: flex; align-items: center; gap: 2px; }
+.recent-list .recent-open {
+  flex: 1; min-width: 0; margin: 0; width: auto;
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 5px 8px; border: 1px solid transparent; border-radius: 4px;
+  background: transparent; color: var(--text); text-align: left; font-size: 12px;
+}
+.recent-list .recent-open:hover { background: var(--border); border-color: transparent; color: var(--text); }
+.recent-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-date { flex: none; font-size: 11px; color: var(--text-muted); }
+.recent-list .recent-remove {
+  flex: none; margin: 0; width: auto; padding: 3px 5px;
+  border: none; background: transparent; color: var(--text-muted); font-size: 12px;
+  opacity: 0; transition: opacity 0.1s;
+}
+.recent-list li:hover .recent-remove, .recent-list .recent-remove:focus-visible { opacity: 1; }
+.recent-list .recent-remove:hover { background: var(--border); color: var(--text); }
+.start-recent { max-height: 190px; overflow-y: auto; }
+.recent-popover { width: 300px; padding: 8px; }
+.recent-heading { margin: 0 0 6px; padding: 0 8px; font-size: 11px; color: var(--text-muted); }
+.split-btn { display: inline-flex; }
+.split-btn > button:has(+ .split-btn-arrow:not([hidden])) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split-btn-arrow { border-left: none; border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 4px 5px; }
+.split-btn-arrow[hidden] { display: none; }
+
 .start-privacy { margin: 28px 0 0; font-size: 11px; color: var(--text-muted); opacity: 0.7; }
 .start-desktop { margin: 6px 0 0; font-size: 11px; color: var(--text-muted); opacity: 0.7; }
 .start-desktop a { color: inherit; }

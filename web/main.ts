@@ -26,7 +26,8 @@ import { InlineEditor } from './inline-editor.js';
 import { exportPdf } from './export.js';
 import { DocsPanel } from './docs-panel.js';
 import { saveProject, openProject, writeProjectFile, serializeProject, filePermission, canWriteFiles } from './project-io.js';
-import { readAutosave, writeAutosave, clearAutosave, requestPersistentStorage, recentFolders, rememberFolder, projectFolder, rememberProjectFolder, folderPermission, readPrefs, writePrefs } from './persist.js';
+import { readAutosave, writeAutosave, clearAutosave, requestPersistentStorage, recentFolders, rememberFolder, projectFolder, rememberProjectFolder, folderPermission, readPrefs, writePrefs, recentProjects, rememberProject, forgetProject } from './persist.js';
+import type { RecentProject } from './persist.js';
 import { OrderDialog } from './pod/order-dialog.js';
 import { connectDesktop, desktop, droppedImageId, imageHandlesForIds, showDesktopDocument } from './desktop.js';
 import { getOrderTarget } from './pod/registry.js';
@@ -327,6 +328,8 @@ function setProjectFile(file: FileSystemFileHandle | null, json: string | null, 
   // Store a new file handle with the recovery copy right away.
   if (file) _lastAutosaveJson = '';
   flushAutosave();
+  if (file) void rememberProject(file).then(refreshRecentProjects);
+  else refreshRecentProjects();
 }
 
 // Write pending changes when the tab is hidden or closed, and warn before
@@ -2084,6 +2087,98 @@ async function runOpenProject(file?: FileSystemFileHandle): Promise<boolean> {
 
 document.getElementById('btn-open-project')!.addEventListener('click', () => { void runOpenProject(); });
 
+// ---------------------------------------------------------------------------
+// Recent projects — the start screen's Open card and the toolbar's Open menu.
+// Stored file handles, so only where the browser hands them out (Chromium,
+// desktop app); elsewhere the lists stay empty and hidden.
+// ---------------------------------------------------------------------------
+
+/** Open a remembered project file. Call from a click: a reload drops the
+ *  permission on stored handles and asking again needs the user gesture. */
+async function openRecentProject(file: FileSystemFileHandle): Promise<boolean> {
+  const name = file.name.replace(/\.photobook$/i, '');
+  if (!(await filePermission(file, true))) {
+    showToast(`Permission to open “${name}” was not granted.`, 'error');
+    return false;
+  }
+  try {
+    await file.getFile();
+  } catch {
+    showToast(`“${name}” can no longer be found. It was removed from the recent projects.`, 'error');
+    await forgetProject(file);
+    refreshRecentProjects();
+    return false;
+  }
+  return runOpenProject(file);
+}
+
+/** Fill `list` with one row per recent project: the name opens it, × forgets it. */
+function fillRecentList(
+  list: HTMLElement,
+  entries: RecentProject[],
+  onOpen: (file: FileSystemFileHandle) => void,
+): void {
+  list.replaceChildren(...entries.map(({ file, used }) => {
+    const li = document.createElement('li');
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'recent-open';
+    const path = (file as { desktopPath?: string }).desktopPath;
+    open.title = path ?? file.name;
+    const name = document.createElement('span');
+    name.className = 'recent-name';
+    name.textContent = file.name.replace(/\.photobook$/i, '');
+    const date = document.createElement('span');
+    date.className = 'recent-date';
+    date.textContent = new Date(used).toLocaleDateString();
+    open.append(name, date);
+    open.addEventListener('click', () => onOpen(file));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'recent-remove';
+    remove.title = 'Remove from recent projects';
+    remove.setAttribute('aria-label', `Remove ${name.textContent} from recent projects`);
+    remove.innerHTML = '<i class="ti ti-x" aria-hidden="true"></i>';
+    remove.addEventListener('click', () => { void forgetProject(file).then(refreshRecentProjects); });
+    li.append(open, remove);
+    return li;
+  }));
+}
+
+/** Set by the start screen: re-fills its list (it also needs to enter the editor). */
+let refreshStartRecent: ((entries: RecentProject[]) => void) | null = null;
+
+const openRecentBtn = document.getElementById('btn-open-recent') as HTMLButtonElement;
+const openRecentPopover = document.getElementById('open-recent-popover')!;
+const openRecentList = document.getElementById('open-recent-list')!;
+
+/** Re-read the recent projects and refill both lists. The toolbar menu leaves
+ *  out the project that is open. */
+function refreshRecentProjects(): void {
+  void (async () => {
+    const entries = await recentProjects();
+    refreshStartRecent?.(entries);
+    const current = projectFile;
+    const others: RecentProject[] = [];
+    for (const e of entries) {
+      if (!current || !(await e.file.isSameEntry(current).catch(() => false))) others.push(e);
+    }
+    fillRecentList(openRecentList, others, (file) => {
+      openRecentPopover.hidePopover();
+      void openRecentProject(file);
+    });
+    openRecentBtn.hidden = others.length === 0;
+    if (others.length === 0 && openRecentPopover.matches(':popover-open')) openRecentPopover.hidePopover();
+  })();
+}
+
+openRecentPopover.addEventListener('toggle', (e) => {
+  if ((e as Event & { newState?: string }).newState !== 'open') return;
+  const r = openRecentBtn.getBoundingClientRect();
+  openRecentPopover.style.top = `${r.bottom + 6}px`;
+  openRecentPopover.style.left = `${Math.max(8, Math.min(r.right - openRecentPopover.offsetWidth, innerWidth - openRecentPopover.offsetWidth - 8))}px`;
+});
+
 /** Shared post-load flow for opened projects and restored autosave sessions.
  *  Re-attaches an image folder (permission prompt allowed — call from a user
  *  gesture) and feeds it to the missing-image modal, so a project whose images
@@ -2657,6 +2752,16 @@ refreshOrderButton();
   document.getElementById('start-load')!.addEventListener('click', async () => {
     if (await runOpenProject()) enterEditor();
   });
+
+  // Recent projects under the Open card.
+  const startRecent = document.getElementById('start-recent')!;
+  refreshStartRecent = (entries) => {
+    fillRecentList(startRecent, entries, (file) => {
+      void openRecentProject(file).then((ok) => { if (ok) enterEditor(); });
+    });
+    startRecent.hidden = entries.length === 0;
+  };
+  refreshRecentProjects();
 
   // Restore card — only when a prior autosave exists.
   void readAutosave().then((saved) => {

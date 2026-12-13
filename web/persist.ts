@@ -2,7 +2,8 @@
 //
 // IndexedDB stores what must survive a reload: the autosaved document
 // (crash/close recovery) and FileSystemDirectoryHandle objects for recently
-// opened image folders and the image folder of each project file
+// opened image folders, FileSystemFileHandle objects for recently opened
+// project files, and the image folder of each project file
 // (one-click and automatic re-link; handles can only live in
 // structured-clone storage, not localStorage). localStorage holds small view
 // preferences. Everything here swallows failures — persistence must never
@@ -123,6 +124,51 @@ export async function rememberFolder(handle: FileSystemDirectoryHandle): Promise
       if (!same) kept.push(h);
     }
     await idbSet('recent-folders', [handle, ...kept].slice(0, RECENT_FOLDER_MAX));
+  } catch {
+    /* best effort */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Recent project files — file handles for the start screen and the Open menu
+// (only where the browser hands out file handles: Chromium and the desktop app)
+// ---------------------------------------------------------------------------
+
+const RECENT_PROJECT_MAX = 8;
+
+export interface RecentProject {
+  file: FileSystemFileHandle;
+  /** Epoch ms the project was last opened or saved. */
+  used: number;
+}
+
+export async function recentProjects(): Promise<RecentProject[]> {
+  return (await idbGet<RecentProject[]>('recent-projects')) ?? [];
+}
+
+/** Entries other than `file`. */
+async function otherProjects(file: FileSystemFileHandle): Promise<RecentProject[]> {
+  const kept: RecentProject[] = [];
+  for (const entry of await recentProjects()) {
+    if (!(await entry.file.isSameEntry(file).catch(() => false))) kept.push(entry);
+  }
+  return kept;
+}
+
+/** Put `file` at the front of the recent-projects list (deduplicated, capped). */
+export async function rememberProject(file: FileSystemFileHandle): Promise<void> {
+  try {
+    const kept = await otherProjects(file);
+    await idbSet('recent-projects', [{ file, used: Date.now() }, ...kept].slice(0, RECENT_PROJECT_MAX));
+  } catch {
+    /* best effort */
+  }
+}
+
+/** Drop `file` from the recent-projects list. */
+export async function forgetProject(file: FileSystemFileHandle): Promise<void> {
+  try {
+    await idbSet('recent-projects', await otherProjects(file));
   } catch {
     /* best effort */
   }
