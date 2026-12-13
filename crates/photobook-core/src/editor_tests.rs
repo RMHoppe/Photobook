@@ -718,6 +718,42 @@ pub(crate) mod test_impls {
         assert_eq!(ed.doc.endpaper_side(ed.doc.spreads.len() - 1), None); // back cover
     }
 
+    pub fn layout_window_covers_printable_page_of_endpaper_spreads() {
+        let mut ed = ed();
+        ed.add_page();
+        ed.add_page();
+        let pw = ed.doc.page_size.width_mm;
+        let first = ed.doc.spreads.iter().position(|s| s.kind == crate::page::SpreadKind::Content).unwrap();
+        let last = ed.doc.last_content_idx();
+        assert!(last > first + 1);
+
+        // Without endpapers every content spread is edited whole.
+        assert_eq!(ed.doc.layout_window_mm(first), (0.0, 2.0 * pw));
+
+        ed.set_endpapers(true);
+        assert_eq!(ed.doc.layout_window_mm(first), (pw, pw));      // left page blank
+        assert_eq!(ed.doc.layout_window_mm(last), (0.0, pw));      // right page blank
+        assert_eq!(ed.doc.layout_window_mm(first + 1), (0.0, 2.0 * pw));
+        // The wraparound cover includes its spine.
+        let cover = ed.doc.spreads.iter().position(|s| s.kind == crate::page::SpreadKind::Cover).unwrap();
+        let cover_w = ed.doc.spread_width_mm(&ed.doc.spreads[cover]);
+        assert_eq!(ed.doc.layout_window_mm(cover), (0.0, cover_w));
+
+        // mm_to_px and the spread-info payload use the same window.
+        for idx in [first, first + 1, last, cover] {
+            ed.doc.current_spread = idx;
+            let (x, w) = ed.doc.layout_window_mm(idx);
+            assert!((ed.mm_to_px(w * 3.0) - 3.0).abs() < 1e-5);
+            let info: serde_json::Value = serde_json::from_str(&ed.get_current_spread_info()).unwrap();
+            assert_eq!(info["layout_x_mm"].as_f64().unwrap() as f32, x);
+            assert_eq!(info["layout_w_mm"].as_f64().unwrap() as f32, w);
+        }
+
+        // Single-page cover spreads are one page wide.
+        enable_cover_pages(&mut ed);
+        assert_eq!(ed.doc.layout_window_mm(0), (0.0, pw));
+    }
+
     pub fn cover_pages_export_jobs_front_first_back_last() {
         let mut ed = ed();
         enable_cover_pages(&mut ed);
@@ -971,6 +1007,7 @@ mod tests {
     #[test] fn add_page_inserts_after_current_spread() { t::add_page_inserts_after_current_spread(); }
     #[test] fn cover_pages_back_cover_stays_last_when_adding_spreads() { t::cover_pages_back_cover_stays_last_when_adding_spreads(); }
     #[test] fn cover_pages_endpapers_use_content_spreads() { t::cover_pages_endpapers_use_content_spreads(); }
+    #[test] fn layout_window_covers_printable_page_of_endpaper_spreads() { t::layout_window_covers_printable_page_of_endpaper_spreads(); }
     #[test] fn cover_pages_export_jobs_front_first_back_last() { t::cover_pages_export_jobs_front_first_back_last(); }
     #[test] fn cover_pages_normalized_on_load() { t::cover_pages_normalized_on_load(); }
     #[test] fn hover_detects_center_divider() { t::hover_detects_center_divider(); }

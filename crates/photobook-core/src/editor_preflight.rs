@@ -98,13 +98,8 @@ impl PhotobookEditor {
         // --- Per-spread checks ------------------------------------------------
         for (i, spread) in doc.spreads.iter().enumerate() {
             let spread_w = doc.spread_width_mm(spread);
-            let endpaper_side = doc.endpaper_side(i);
-            let (layout_w, layout_offset_x) = match endpaper_side {
-                Some("left")  => (page_w, page_w),
-                Some("right") => (page_w, 0.0),
-                _             => (spread_w, 0.0),
-            };
-            let _ = layout_offset_x; // frames are checked in layout-local coords
+            // Frames are checked in layout-local coords, so only the width matters.
+            let (_, layout_w) = doc.layout_window_mm(i);
 
             let mut empty_frame_ids: Vec<u32> = Vec::new();
             // (effective_dpi_rounded, face_id — None for a background photo)

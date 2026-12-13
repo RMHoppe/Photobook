@@ -167,11 +167,7 @@ impl PhotobookEditor {
                 .resolve_all(rect);
             // Canvas coords are relative to the layout rect, which starts at
             // the printable page on a left-endpaper spread.
-            let origin_mm = if self.doc.endpaper_side(self.doc.current_spread) == Some("left") {
-                self.doc.page_size.width_mm
-            } else {
-                0.0
-            };
+            let (origin_mm, _) = self.doc.layout_window_mm(self.doc.current_spread);
             resolved.backgrounds = self.resolve_backgrounds(
                 self.doc.current_spread, mm_to_px, origin_mm, self.doc.bleed_mm);
             self.structure_dirty = false;

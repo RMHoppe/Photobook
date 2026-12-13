@@ -303,9 +303,7 @@ function idleHandleTextHit(e: MouseEvent, ctx: InteractionContext, geo: IdleGeo)
   editor.select_face(NULL_ID);
   renderer.selectedTextIds = new Set([textHit.id]);
   ctx.onTextSelected?.(textHit.id);
-  const spreadInfo = getSpreadInfo(editor);
-  const layoutMm = spreadInfo.endpaper_side ? spreadInfo.page_width_mm : spreadInfo.width_mm;
-  const mmToPx = sr.w / layoutMm;
+  const { mmToPx } = renderer.layoutWindow(getSpreadInfo(editor));
 
   if (textHit.part === 'rotate') {
     const hit = renderer._textHits.find(h => h.id === textHit.id)!;
@@ -782,11 +780,8 @@ export const textPlaceMode: InteractionMode = {
     const { editor, renderer, toSpread, snapshot, redraw, setMode, canvasEl } = ctx;
     const { sr, relX, relY } = toSpread(e);
     if (relX < 0 || relX > sr.w || relY < 0 || relY > sr.h) return;
-    const spreadInfo = getSpreadInfo(editor);
-    const layoutMm = spreadInfo.endpaper_side ? spreadInfo.page_width_mm : spreadInfo.width_mm;
-    const mmToPx = sr.w / layoutMm;
-    const layoutOffsetMm = spreadInfo.endpaper_side === 'left' ? spreadInfo.page_width_mm : 0;
-    const x_mm = layoutOffsetMm + relX / mmToPx;
+    const { mmToPx, offsetMm } = renderer.layoutWindow(getSpreadInfo(editor));
+    const x_mm = offsetMm + relX / mmToPx;
     const y_mm = relY / mmToPx;
     snapshot();
     const newId = addTextElement(editor, x_mm, y_mm);
@@ -825,8 +820,8 @@ function computeTextSnap(
   const elW_mm = dragged?.layout.w_mm ?? 0;
   const elH_mm = dragged?.layout.h_mm ?? 0;
 
-  const layoutOffsetMm = spreadInfo.endpaper_side === 'left' ? spreadInfo.page_width_mm : 0;
-  const layoutW_mm = spreadInfo.endpaper_side ? spreadInfo.page_width_mm : spreadInfo.width_mm;
+  const layoutOffsetMm = spreadInfo.layout_x_mm;
+  const layoutW_mm = spreadInfo.layout_w_mm;
   const layoutH_mm = spreadInfo.height_mm;
 
   const xCandidates: number[] = [

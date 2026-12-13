@@ -363,12 +363,9 @@ window.addEventListener('resize', () => {
   });
 });
 
+/** The editable layout window in canvas px (one page on endpaper spreads). */
 function spreadRect() {
-  const info = getSpreadInfo(editor);
-  const sr = renderer.spreadRect(info);
-  if (!info.endpaper_side) return sr;
-  const offsetX = info.endpaper_side === 'left' ? sr.w / 2 : 0;
-  return { x: sr.x + offsetX, y: sr.y, w: sr.w / 2, h: sr.h };
+  return renderer.layoutWindow(getSpreadInfo(editor)).layout;
 }
 
 function computeDropZone(mx: number, my: number, faceRect: Rect): DropZone {
@@ -1367,7 +1364,6 @@ const inlineEditor = new InlineEditor(
     snapshot:       () => undoManager.snapshot(),
     redraw,
     refreshBoxModel,
-    spreadRect,
     showTextEditor: (el) => textEditor.show(el),
   },
 );
@@ -2225,9 +2221,7 @@ document.getElementById('btn-remove-spread')!.addEventListener('click', () => {
 
 document.getElementById('btn-add-text')!.addEventListener('click', () => {
   const spreadInfo = getSpreadInfo(editor);
-  const layoutMm = spreadInfo.endpaper_side ? spreadInfo.page_width_mm : spreadInfo.width_mm;
-  const layoutOffsetMm = spreadInfo.endpaper_side === 'left' ? spreadInfo.page_width_mm : 0;
-  let x_mm = layoutOffsetMm + layoutMm / 2;
+  let x_mm = spreadInfo.layout_x_mm + spreadInfo.layout_w_mm / 2;
   let y_mm = spreadInfo.height_mm / 2;
   const existing = getTextElements(editor);
   const OFFSET_MM = 5;

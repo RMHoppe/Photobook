@@ -497,6 +497,20 @@ impl PhotobookDocument {
     }
 
     /// Width of the given spread in mm.
+    /// The editable layout window of a spread, `(x_mm, w_mm)` in spread mm:
+    /// the printable page of an endpaper spread (the right page when the left
+    /// is the blank endpaper, the left page when the right is), else the whole
+    /// spread. The canvas lays the grid out in this window, so frames resolve
+    /// in window-local coordinates.
+    pub fn layout_window_mm(&self, spread_idx: usize) -> (f32, f32) {
+        let page_w = self.page_size.width_mm;
+        match self.endpaper_side(spread_idx) {
+            Some("left")  => (page_w, page_w),
+            Some(_)       => (0.0, page_w),
+            None => (0.0, self.spreads.get(spread_idx).map_or(0.0, |s| self.spread_width_mm(s))),
+        }
+    }
+
     pub fn spread_width_mm(&self, spread: &Spread) -> f32 {
         match spread.kind {
             SpreadKind::Cover      => self.page_size.width_mm * 2.0 + self.spine_mm(),

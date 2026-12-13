@@ -9,7 +9,6 @@ export interface InlineEditorCallbacks {
   snapshot: () => void;
   redraw: () => void;
   refreshBoxModel: () => void;
-  spreadRect: () => { x: number; y: number; w: number; h: number };
   /** Called on each keystroke so the sidebar panel stays in sync. */
   showTextEditor: (el: TextElement) => void;
 }
@@ -99,15 +98,10 @@ export class InlineEditor {
   /** Size and position the textarea over the element's laid-out box, so its
    *  lines sit where the canvas draws them (same font, line height and box). */
   private _place(el: ResolvedTextElement): void {
-    const sr = this.cb.spreadRect();
-    const spreadInfo = getSpreadInfo(this.editor);
-    // spreadRect() returns a half-wide, origin-shifted rect for endpaper spreads,
-    // but text x_mm values are in full-spread coordinates. Recover the full spread
-    // scale and canvas origin so the overlay lands exactly on the canvas text.
-    const mmToPx = spreadInfo.endpaper_side
-      ? (sr.w * 2) / spreadInfo.width_mm
-      : sr.w / spreadInfo.width_mm;
-    const fullOriginX = spreadInfo.endpaper_side === 'left' ? sr.x - sr.w : sr.x;
+    // Text x_mm values are in full-spread coordinates, so place from the
+    // whole spread's canvas origin.
+    const { spread: sr, mmToPx } = this.renderer.layoutWindow(getSpreadInfo(this.editor));
+    const fullOriginX = sr.x;
 
     const areaEl     = this.textarea.parentElement!;
     const areaRect   = areaEl.getBoundingClientRect();

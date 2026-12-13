@@ -188,15 +188,10 @@ impl PhotobookEditor {
     }
 
     pub(crate) fn mm_to_px(&self, canvas_w: f32) -> f32 {
-        // For endpaper spreads the TypeScript passes one-page width as canvas_w,
-        // so divide by page_width_mm rather than the full two-page spread width.
-        let idx = self.doc.current_spread;
-        let effective_w_mm = if self.doc.endpaper_side(idx).is_some() {
-            self.doc.page_size.width_mm
-        } else {
-            self.doc.spread_width_mm(self.doc.current_spread())
-        };
-        if effective_w_mm > 0.0 { canvas_w / effective_w_mm } else { 1.0 }
+        // TypeScript passes the width of the layout window (one page on an
+        // endpaper spread), so divide by the same window width.
+        let (_, window_w_mm) = self.doc.layout_window_mm(self.doc.current_spread);
+        if window_w_mm > 0.0 { canvas_w / window_w_mm } else { 1.0 }
     }
 
     pub(crate) fn save_debug_snapshot(&mut self) {

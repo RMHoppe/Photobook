@@ -52,6 +52,10 @@ export interface SpreadInfo {
   right_bg: string;
   /** Which page is non-printable, or null for normal spreads. */
   endpaper_side: 'left' | 'right' | null;
+  /** Editable layout window in spread mm (Rust `layout_window_mm`): the
+   *  printable page of an endpaper spread, else the whole spread. */
+  layout_x_mm: number;
+  layout_w_mm: number;
 }
 
 /** Lightweight summary used in the footer thumbnail strip. */

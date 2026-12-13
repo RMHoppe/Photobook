@@ -17,6 +17,19 @@ import type {
   Divider, SpreadDelta, XJunction, ImageDropPreview, ResolvedBackground, BgSpan,
 } from './types.js';
 
+/** A spread's editable layout window on the canvas (see `layoutWindow`). */
+export interface LayoutWindow {
+  /** The whole spread in canvas px. */
+  spread: SpreadRect;
+  /** The editable window in canvas px: the printable page of an endpaper spread. */
+  layout: SpreadRect;
+  /** Canvas px per mm. */
+  mmToPx: number;
+  /** Window left edge and width in spread mm. */
+  offsetMm: number;
+  widthMm: number;
+}
+
 // ---------------------------------------------------------------------------
 // Geometry cache — avoids repeated JSON parsing on unchanged data
 // ---------------------------------------------------------------------------
@@ -187,6 +200,21 @@ export class CanvasRenderer {
     this.imageCache.delete(id);
   }
 
+  /** The spread's editable layout window on the canvas: the whole spread in
+   *  canvas px (`spread`), the window in px (`layout`, what frames resolve
+   *  in), its offset and width in spread mm, and the mm→px scale. Text and
+   *  other spread-mm positions map to canvas X as `spread.x + x_mm * mmToPx`. */
+  layoutWindow(spreadInfo: SpreadInfo): LayoutWindow {
+    const spread = this.spreadRect(spreadInfo);
+    const mmToPx = spread.w / spreadInfo.width_mm;
+    const offsetMm = spreadInfo.layout_x_mm;
+    const widthMm = spreadInfo.layout_w_mm;
+    const layout = offsetMm === 0 && widthMm === spreadInfo.width_mm
+      ? spread
+      : { x: spread.x + offsetMm * mmToPx, y: spread.y, w: widthMm * mmToPx, h: spread.h };
+    return { spread, layout, mmToPx, offsetMm, widthMm };
+  }
+
   spreadRect(spreadInfo: SpreadInfo): SpreadRect {
     const rulerOffset = this.showRulers ? RULER_SIZE : 0;
     const availW = this.cssW - rulerOffset - PAD * 2;
@@ -236,9 +264,10 @@ export class CanvasRenderer {
 
     const rulerOffset = this.showRulers ? RULER_SIZE : 0;
     const spreadInfo = getSpreadInfo(editor);
-    const spreadRect = this.spreadRect(spreadInfo);
+    const win = this.layoutWindow(spreadInfo);
+    const spreadRect = win.spread;
 
-    const mmToPx  = spreadRect.w / spreadInfo.width_mm;
+    const mmToPx  = win.mmToPx;
     const pageWPx = spreadInfo.page_width_mm * mmToPx;
     const pageHPx = spreadRect.h;
     const spinePx = spreadInfo.spine_mm * mmToPx;
@@ -251,10 +280,7 @@ export class CanvasRenderer {
 
     // For endpaper spreads, the editable layout occupies only the printable half.
     const endpaperSide = spreadInfo.endpaper_side;
-    const layoutOffsetX = endpaperSide === 'left' ? spreadRect.w / 2 : 0;
-    const layoutRect: SpreadRect = endpaperSide
-      ? { x: spreadRect.x + layoutOffsetX, y: spreadRect.y, w: spreadRect.w / 2, h: spreadRect.h }
-      : spreadRect;
+    const layoutRect = win.layout;
     this.lastLayoutRect = layoutRect;
     this.fullSpreadOriginX = spreadRect.x;
 

@@ -468,11 +468,7 @@ fn plan_job<'a>(doc: &'a PhotobookDocument, job: &PageJob, base_bleed: f32, ph: 
     // layout_w: width passed to the resolver (one page for endpapers, full spread otherwise).
     // layout_offset_x: x offset to shift resolved frames into the printable half.
     let endpaper_side = doc.endpaper_side(spread_idx);
-    let (layout_w, layout_offset_x) = match endpaper_side {
-        Some("left")  => (page_w, page_w), // right half is printable
-        Some("right") => (page_w, 0.0),    // left half is printable
-        _             => (spread_w, 0.0),
-    };
+    let (layout_offset_x, layout_w) = doc.layout_window_mm(spread_idx);
     // Frames outside the region are skipped entirely — for split spreads the
     // other half's images are never decoded or encoded.
     let printable = Rect::new(layout_offset_x, 0.0, layout_w, ph);

@@ -218,7 +218,8 @@ impl PhotobookEditor {
         let h = self.doc.page_size.height_mm;
         let spine = if spread.kind == SpreadKind::Cover { self.doc.spine_mm() } else { 0.0 };
         #[derive(serde::Serialize)]
-        struct Info<'a> { kind: &'static str, width_mm: f32, height_mm: f32, spine_mm: f32, page_width_mm: f32, left_bg: &'a str, right_bg: &'a str, endpaper_side: Option<&'static str> }
+        struct Info<'a> { kind: &'static str, width_mm: f32, height_mm: f32, spine_mm: f32, page_width_mm: f32, left_bg: &'a str, right_bg: &'a str, endpaper_side: Option<&'static str>, layout_x_mm: f32, layout_w_mm: f32 }
+        let (layout_x_mm, layout_w_mm) = self.doc.layout_window_mm(idx);
         let info = Info {
             kind: kind_str(spread.kind),
             width_mm: w,
@@ -228,6 +229,8 @@ impl PhotobookEditor {
             left_bg: &spread.left_bg,
             right_bg: &spread.right_bg,
             endpaper_side: self.doc.endpaper_side(idx),
+            layout_x_mm,
+            layout_w_mm,
         };
         serde_json::to_string(&info).unwrap_or_default()
     }
