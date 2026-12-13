@@ -12,7 +12,7 @@
 //   - opens .photobook files from Finder or Explorer, keeps one instance,
 //     remembers the window bounds and builds the native menu.
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, screen, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, screen, session, shell, nativeTheme } = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -622,6 +622,8 @@ if (!app.requestSingleInstanceLock()) {
   for (const p of pendingOpenFiles) grantedProjects.add(p);
 
   app.whenReady().then(() => {
+    // The editor is dark-only; match the menu bar and native dialogs to it.
+    nativeTheme.themeSource = 'dark';
     registerAppProtocol();
     registerIpc();
     configureSession();
