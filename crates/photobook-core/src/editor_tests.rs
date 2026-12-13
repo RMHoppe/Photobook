@@ -505,6 +505,30 @@ pub(crate) mod test_impls {
         }
     }
 
+    /// Deleting one of two stacked frames keeps the other frame's photo, not
+    /// the deleted one's, whichever of the two is deleted.
+    pub fn delete_face_keeps_neighbours_photo() {
+        for delete_top in [true, false] {
+            let mut ed = ed();
+            let f = first_face(&ed);
+            ed.split_face_at(f, "h", 0.5);
+            let layout = &mut ed.doc.current_spread_mut().layout;
+            let mut ids: Vec<u32> = layout.faces.keys().copied().collect();
+            ids.sort_by(|a, b| layout.face_rect(*a).unwrap().1.partial_cmp(&layout.face_rect(*b).unwrap().1).unwrap());
+            let (top, bottom) = (ids[0], ids[1]);
+            layout.faces.get_mut(&top).unwrap().image.image_id = Some("top.jpg".into());
+            layout.faces.get_mut(&bottom).unwrap().image.image_id = Some("bottom.jpg".into());
+            let (victim, kept) = if delete_top { (top, "bottom.jpg") } else { (bottom, "top.jpg") };
+            ed.selection = vec![victim];
+            assert!(ed.delete_selected());
+            let layout = &ed.doc.current_spread().layout;
+            assert_eq!(layout.faces.len(), 1);
+            let face = layout.faces.values().next().unwrap();
+            assert_eq!(face.image.image_id.as_deref(), Some(kept));
+            assert_tiles_spread(&ed);
+        }
+    }
+
     /// Deleting a pinwheel spoke grows the centre (and a neighbouring spoke)
     /// over it; the centre stops being registered as one.
     pub fn delete_pinwheel_spoke_unregisters_centre() {
@@ -1150,6 +1174,7 @@ mod tests {
     #[test] fn delete_face_skips_t_junction_edge() { t::delete_face_skips_t_junction_edge(); }
     #[test] fn delete_face_grows_neighbours_over_it() { t::delete_face_grows_neighbours_over_it(); }
     #[test] fn delete_pinwheel_spoke_unregisters_centre() { t::delete_pinwheel_spoke_unregisters_centre(); }
+    #[test] fn delete_face_keeps_neighbours_photo() { t::delete_face_keeps_neighbours_photo(); }
     #[test] fn paste_multiframe_layout_into_single_frame() { t::paste_multiframe_layout_into_single_frame(); }
     #[test] fn paste_single_frame_over_multiframe_region() { t::paste_single_frame_over_multiframe_region(); }
     #[test] fn paste_layout_preserves_target_outline_and_outside_frames() { t::paste_layout_preserves_target_outline_and_outside_frames(); }

@@ -767,10 +767,13 @@ impl GridLayout {
     pub fn delete_twin_pair(&mut self, edge_id: EdgeId) -> Option<FaceId> {
         if self.is_boundary_edge(edge_id) { return None; }
         if !self.edges.contains_key(&edge_id) { return None; }
-        self.delete_twin_pair_internal(edge_id)
+        self.delete_twin_pair_internal(edge_id, None)
     }
 
-    fn delete_twin_pair_internal(&mut self, edge_id: EdgeId) -> Option<FaceId> {
+    /// Merge the two faces across `edge_id`. The merged face keeps the
+    /// photo, box model and z of the other face than `discard`; with no
+    /// `discard`, of the face that has a photo (the end side by default).
+    fn delete_twin_pair_internal(&mut self, edge_id: EdgeId, discard: Option<FaceId>) -> Option<FaceId> {
         let e = self.edges.get(&edge_id)?.clone();
 
         let (end_id, start_id) = match e.facing {
@@ -802,10 +805,16 @@ impl GridLayout {
                 ),
             };
 
-        // Merged face inherits the face that has an image (or f_end by default).
+        // Merged face inherits the face not being discarded, else the face
+        // that has an image (or f_end by default).
         let f_end_has   = self.faces[&f_end].image.image_id.is_some();
         let f_start_has = self.faces[&f_start].image.image_id.is_some();
-        let merged_id = if f_end_has || !f_start_has { f_end } else { f_start };
+        let merged_id = match discard {
+            Some(d) if d == f_end   => f_start,
+            Some(d) if d == f_start => f_end,
+            _ if f_end_has || !f_start_has => f_end,
+            _ => f_start,
+        };
 
         // Merge the is_boundary flags for the surviving lateral edge pair.
         let lat_a_bnd = self.edges.get(&end_lat_a).map(|e| e.is_boundary).unwrap_or(false)
@@ -872,16 +881,16 @@ impl GridLayout {
     }
 
     /// Delete `face_id`. Preferably it merges with a neighbour through the
-    /// first interior edge (top, bottom, left, right) that has an exact twin;
-    /// a failed attempt changes nothing (`delete_twin_pair` finds the twin
-    /// before it mutates). Failing that, the neighbours along one side grow
+    /// first interior edge (top, bottom, left, right) that has an exact twin,
+    /// keeping the neighbour's photo and styling; a failed attempt changes
+    /// nothing (the twin is found before anything mutates). Failing that, the neighbours along one side grow
     /// over it (`grow_neighbours_over`), e.g. the two frames under a wide one.
     pub fn delete_face(&mut self, face_id: FaceId) -> bool {
         let Some(face) = self.faces.get(&face_id) else { return false };
         let [top, right, bottom, left] = face.edge_ids();
-        // delete_twin_pair already refuses boundary edges.
         [top, bottom, left, right].into_iter()
-            .any(|eid| self.delete_twin_pair(eid).is_some())
+            .any(|eid| !self.is_boundary_edge(eid)
+                && self.delete_twin_pair_internal(eid, Some(face_id)).is_some())
             || self.grow_neighbours_over(face_id)
     }
 
