@@ -2032,7 +2032,7 @@ document.getElementById('btn-save-as-project')!.addEventListener('click', () => 
 
 /** Run the open-project picker + load flow. Returns true when a project was
  *  loaded, false on cancel or error (errors surface an alert). Shared by the
- *  toolbar Load button and the start screen. */
+ *  toolbar Open button and the start screen. */
 async function runOpenProject(file?: FileSystemFileHandle): Promise<boolean> {
   flushAutosave(); // the current project's last edits reach its file first
   const result = await openProject(editor, file);

@@ -187,8 +187,9 @@ export async function exportPdf(
   const controller = new AbortController();
   const onCancel = () => controller.abort();
 
+  const label = btn.querySelector('.btn-label') ?? btn;
   btn.disabled = true;
-  btn.textContent = 'Exporting…';
+  label.textContent = 'Exporting…';
   if (cancelBtn) { cancelBtn.hidden = false; cancelBtn.addEventListener('click', onCancel, { once: true }); }
   setProgress(0);
   progress.hidden = false;
@@ -217,7 +218,7 @@ export async function exportPdf(
     }
   } finally {
     btn.disabled    = false;
-    btn.textContent = 'Export…';
+    label.textContent = 'Export…';
     if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.removeEventListener('click', onCancel); }
     progress.hidden = true;
     setProgress(0);

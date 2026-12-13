@@ -25,7 +25,7 @@ The project file stores the complete layout, text, and styling. Images are store
 
 ## Loading a project
 
-Click **Load** in the toolbar and select a `.photobook` file. The layout is restored immediately, and **Save** then writes to that file.
+Click **Open** in the toolbar and select a `.photobook` file. The layout is restored immediately, and **Save** then writes to that file.
 
 The editor remembers which image folder you used with each project file. Loading the project re-attaches that folder (the browser may ask you to confirm folder access), so the photos come back without a file picker. For a project it has not seen with a folder yet, it tries the most recently opened folder. This works in browsers with folder access (Chrome, Edge); in Firefox and Safari you select the folder again.
 
