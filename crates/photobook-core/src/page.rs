@@ -132,6 +132,18 @@ impl BgSpan {
     }
 }
 
+/// One page colour fill (`PhotobookDocument::bg_fills_mm`): `rect` in spread
+/// mm (canvas px once resolved for the canvas), `span` = the page it paints
+/// (`Spread` on a single-page spread), `printed` false on an endpaper blank.
+/// Mirrored by `BgFill` in web/types.ts.
+#[derive(Clone, Debug, Serialize)]
+pub struct BgFill {
+    pub span: BgSpan,
+    pub rect: Rect,
+    pub color: String,
+    pub printed: bool,
+}
+
 /// A photo filling a page (or the whole spread) behind the frames. `image`
 /// carries the same pan/zoom/rotation/flip semantics as a frame's photo, with
 /// the page rect incl. bleed as its frame. `opacity` fades it into the page's
@@ -551,6 +563,29 @@ impl PhotobookDocument {
             BgSpan::Spread => (r.x, r.x + r.w),
         };
         Rect::new(x0, r.y, x1 - x0, r.h)
+    }
+
+    /// The page colour fills of spread `spread_idx`, in spread mm, in paint
+    /// order: one per non-empty page colour. A two-page spread fills each page
+    /// over its outer bleed up to the fold (`bg_clip_mm`, so the cover's spine
+    /// stays unfilled); a single-page spread fills the whole page plus bleed
+    /// with its one colour (`left_bg`, else `right_bg`). Fills on an endpaper
+    /// blank are listed with `printed: false` (the editor shows them, exports
+    /// skip them). The canvas, PDF and CEWE export all read this.
+    pub fn bg_fills_mm(&self, spread_idx: usize, bleed: f32) -> Vec<BgFill> {
+        let Some(spread) = self.spreads.get(spread_idx) else { return Vec::new() };
+        let pages: Vec<(BgSpan, &str)> = if spread.kind.is_single_page() {
+            let c = if spread.left_bg.is_empty() { &spread.right_bg } else { &spread.left_bg };
+            vec![(BgSpan::Spread, c)]
+        } else {
+            vec![(BgSpan::Left, &spread.left_bg), (BgSpan::Right, &spread.right_bg)]
+        };
+        pages.into_iter().filter(|(_, c)| !c.is_empty()).map(|(span, color)| BgFill {
+            span,
+            rect: self.bg_clip_mm(spread, span, bleed),
+            color: color.to_string(),
+            printed: !self.bg_on_endpaper(spread_idx, span),
+        }).collect()
     }
 
     /// True when `span` lies entirely on the non-printable page of an

@@ -170,6 +170,8 @@ impl PhotobookEditor {
             let (origin_mm, _) = self.doc.layout_window_mm(self.doc.current_spread);
             resolved.backgrounds = self.resolve_backgrounds(
                 self.doc.current_spread, mm_to_px, origin_mm, self.doc.bleed_mm);
+            resolved.fills = self.resolve_fills(
+                self.doc.current_spread, mm_to_px, origin_mm, self.doc.bleed_mm);
             self.structure_dirty = false;
             self.leaf_dirty.clear();
             let delta = SpreadDelta { full: Some(&resolved), updated_frames: None };

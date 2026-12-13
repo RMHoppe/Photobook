@@ -14,7 +14,7 @@ import { isSinglePageKind } from './types.js';
 import type {
   SpreadInfo, SpreadRect, RenderFrame, RRect,
   DpiBadge, Overlays, ObjectFit, ResolvedTextElement, TwinHandle, LayoutDropTarget,
-  Divider, SpreadDelta, XJunction, ImageDropPreview, ResolvedBackground, BgSpan,
+  Divider, SpreadDelta, XJunction, ImageDropPreview, ResolvedBackground, BgFill, BgSpan,
 } from './types.js';
 
 /** A spread's editable layout window on the canvas (see `layoutWindow`). */
@@ -40,11 +40,13 @@ class SpreadGeometryCache {
   dividers: Divider[] = [];
   twinHandles: TwinHandle[] = [];
   backgrounds: ResolvedBackground[] = [];
+  fills: BgFill[] = [];
 
   applyDelta(delta: SpreadDelta): void {
     if (delta.full !== null) {
       const full = delta.full;
       this.backgrounds = full.backgrounds;
+      this.fills = full.fills;
       this._frames = full.frames;
       this._frameIndex.clear();
       for (let i = 0; i < full.frames.length; i++) {
@@ -295,7 +297,7 @@ export class CanvasRenderer {
     const selectedSegmentId = editor.get_selected_segment();
     const multiSegmentSelected = editor.get_selected_segment_count() > 1;
 
-    this._drawSpreadBackground(ctx, spreadRect, spreadInfo, metrics);
+    this._drawSpreadBackground(ctx, spreadRect, layoutRect, metrics);
     this._drawBackgroundImages(ctx, spreadRect, layoutRect, metrics);
     this._drawFrames(ctx, layoutRect, drawList, lowDpiMap, printDpi, metrics, endpaperSide);
     if (this.bgAdjust && !this.previewMode) this._drawBackgroundOutlines(ctx, layoutRect);
@@ -389,47 +391,28 @@ export class CanvasRenderer {
   private _drawSpreadBackground(
     ctx: CanvasRenderingContext2D,
     spreadRect: SpreadRect,
-    spreadInfo: SpreadInfo,
+    layoutRect: SpreadRect,
     metrics: DrawMetrics,
   ): void {
-    const { pageWPx, spinePx, bleedPx, visibleBleedPx } = metrics;
+    const { bleedPx, visibleBleedPx } = metrics;
+    const vx = spreadRect.x - visibleBleedPx, vy = spreadRect.y - visibleBleedPx;
+    const vw = spreadRect.w + visibleBleedPx * 2, vh = spreadRect.h + visibleBleedPx * 2;
     ctx.fillStyle = '#fff';
-    ctx.fillRect(
-      spreadRect.x - visibleBleedPx, spreadRect.y - visibleBleedPx,
-      spreadRect.w + visibleBleedPx * 2, spreadRect.h + visibleBleedPx * 2,
-    );
-    if (isSinglePageKind(spreadInfo.kind)) {
-      // Standalone cover page — one background across the whole page.
-      const bg = spreadInfo.left_bg || spreadInfo.right_bg;
-      if (bg) {
-        ctx.fillStyle = bg;
-        ctx.fillRect(
-          spreadRect.x - visibleBleedPx, spreadRect.y - visibleBleedPx,
-          spreadRect.w + visibleBleedPx * 2, spreadRect.h + visibleBleedPx * 2,
-        );
+    ctx.fillRect(vx, vy, vw, vh);
+    // Page colours from Rust (`bg_fills_mm`, endpaper blanks included: the
+    // "Not printed" overlay covers them). They reach into the full bleed, so
+    // clip them to the visible spread area.
+    const fills = this._geoCache.fills;
+    if (fills.length > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(vx, vy, vw, vh);
+      ctx.clip();
+      for (const fill of fills) {
+        ctx.fillStyle = fill.color;
+        ctx.fillRect(layoutRect.x + fill.rect.x, layoutRect.y + fill.rect.y, fill.rect.w, fill.rect.h);
       }
-    } else {
-      if (spreadInfo.left_bg) {
-        ctx.fillStyle = spreadInfo.left_bg;
-        ctx.fillRect(
-          spreadRect.x - visibleBleedPx,
-          spreadRect.y - visibleBleedPx,
-          pageWPx + visibleBleedPx,
-          spreadRect.h + visibleBleedPx * 2,
-        );
-      }
-      if (spreadInfo.right_bg) {
-        ctx.fillStyle = spreadInfo.right_bg;
-        const rightX = spreadInfo.kind === 'cover'
-          ? spreadRect.x + pageWPx + spinePx
-          : spreadRect.x + pageWPx;
-        ctx.fillRect(
-          rightX,
-          spreadRect.y - visibleBleedPx,
-          pageWPx + visibleBleedPx,
-          spreadRect.h + visibleBleedPx * 2,
-        );
-      }
+      ctx.restore();
     }
     if (this.showBleed) {
       ctx.strokeStyle = BLEED_COLOR;

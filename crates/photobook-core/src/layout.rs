@@ -382,6 +382,8 @@ pub struct ResolvedSpread {
     pub twin_handles: Vec<ResolvedTwinHandle>,
     /// Filled by the editor (backgrounds live on the spread, not the layout).
     pub backgrounds:  Vec<ResolvedBackground>,
+    /// Page colour fills in canvas px (`bg_fills_mm`), endpaper blanks included.
+    pub fills:        Vec<crate::page::BgFill>,
 }
 
 /// A twin handle shown at the midpoint of a divider segment in a multi-pair chain.

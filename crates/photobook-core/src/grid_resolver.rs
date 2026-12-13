@@ -45,6 +45,7 @@ impl<'a> GridResolver<'a> {
             dividers:     self.resolve_dividers(root_rect),
             twin_handles: self.resolve_twin_handles(root_rect),
             backgrounds:  Vec::new(),
+            fills:        Vec::new(),
         }
     }
 

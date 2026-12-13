@@ -858,6 +858,66 @@ pub(crate) mod test_impls {
         assert_eq!((r.x, r.y, r.w, r.h), (-3.0, -3.0, 216.0, 303.0));
     }
 
+    /// Page colour fills (`bg_fills_mm`): pages up to the fold, the cover's
+    /// spine left unfilled, endpaper blanks listed but not printed, and a
+    /// single-page cover filled whole with its one colour.
+    pub fn bg_fills_cover_endpapers_and_single_page() {
+        let mut ed = ed();
+        ed.add_page();
+        ed.add_page();
+        ed.set_endpapers(true);
+        let doc = &mut ed.doc;
+        let rect = |f: &crate::page::BgFill| (f.rect.x, f.rect.y, f.rect.w, f.rect.h);
+        let (bleed, page_w, h) = (3.0, 210.0, 297.0);
+        for s in doc.spreads.iter_mut() {
+            s.left_bg = "#111111".into();
+            s.right_bg = "#222222".into();
+        }
+
+        // Wraparound cover: back up to the spine, front from the spine on.
+        let spine = doc.spine_mm();
+        let fills = doc.bg_fills_mm(0, bleed);
+        assert_eq!(fills.iter().map(|f| (f.span, f.printed)).collect::<Vec<_>>(),
+            vec![(BgSpan::Left, true), (BgSpan::Right, true)]);
+        assert_eq!(rect(&fills[0]), (-3.0, -3.0, page_w + 3.0, h + 6.0));
+        assert_eq!(rect(&fills[1]), (page_w + spine, -3.0, page_w + 3.0, h + 6.0));
+        assert_eq!(fills[1].color, "#222222");
+
+        // Normal content spread: each page from its outer bleed to the fold.
+        let mid = doc.last_content_idx() - 1;
+        assert_eq!(doc.endpaper_side(mid), None);
+        let fills = doc.bg_fills_mm(mid, bleed);
+        assert_eq!(rect(&fills[0]), (-3.0, -3.0, page_w + 3.0, h + 6.0));
+        assert_eq!(rect(&fills[1]), (page_w, -3.0, page_w + 3.0, h + 6.0));
+        assert!(fills.iter().all(|f| f.printed));
+
+        // Endpaper spreads: the blank page is listed but not printed.
+        let first = doc.spreads.iter().position(|s| s.kind == SpreadKind::Content).unwrap();
+        assert_eq!(doc.endpaper_side(first), Some("left"));
+        let fills = doc.bg_fills_mm(first, bleed);
+        assert_eq!(fills.iter().map(|f| (f.span, f.printed)).collect::<Vec<_>>(),
+            vec![(BgSpan::Left, false), (BgSpan::Right, true)]);
+        let last = doc.last_content_idx();
+        let fills = doc.bg_fills_mm(last, bleed);
+        assert_eq!(fills.iter().map(|f| (f.span, f.printed)).collect::<Vec<_>>(),
+            vec![(BgSpan::Left, true), (BgSpan::Right, false)]);
+
+        // An empty colour paints nothing.
+        doc.spreads[mid].left_bg.clear();
+        assert_eq!(doc.bg_fills_mm(mid, bleed).iter().map(|f| f.span).collect::<Vec<_>>(), vec![BgSpan::Right]);
+
+        // Single-page cover: one fill over the whole page plus bleed.
+        enable_cover_pages(&mut ed);
+        let doc = &mut ed.doc;
+        assert_eq!(doc.spreads[0].kind, SpreadKind::CoverFront);
+        doc.spreads[0].left_bg = "#333333".into();
+        doc.spreads[0].right_bg = "#333333".into();
+        let fills = doc.bg_fills_mm(0, bleed);
+        assert_eq!(fills.len(), 1);
+        assert_eq!((fills[0].span, fills[0].printed, fills[0].color.as_str()), (BgSpan::Spread, true, "#333333"));
+        assert_eq!(rect(&fills[0]), (-3.0, -3.0, page_w + 6.0, h + 6.0));
+    }
+
     pub fn bg_transform_shares_frame_maths() {
         let mut ed = ed();
         let f = first_face(&ed);
@@ -1014,6 +1074,7 @@ mod tests {
     #[test] fn bg_images_default_empty_for_old_projects() { t::bg_images_default_empty_for_old_projects(); }
     #[test] fn bg_image_one_per_page() { t::bg_image_one_per_page(); }
     #[test] fn bg_image_single_page_uses_whole_page() { t::bg_image_single_page_uses_whole_page(); }
+    #[test] fn bg_fills_cover_endpapers_and_single_page() { t::bg_fills_cover_endpapers_and_single_page(); }
     #[test] fn bg_transform_shares_frame_maths() { t::bg_transform_shares_frame_maths(); }
     #[test] fn bg_image_edits_are_undoable() { t::bg_image_edits_are_undoable(); }
     #[test] fn cover_pages_mode_carries_background_photos() { t::cover_pages_mode_carries_background_photos(); }

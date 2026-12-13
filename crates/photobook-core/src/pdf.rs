@@ -436,15 +436,12 @@ pub(crate) fn pdf_export_begin(
 /// would put it.
 struct JobPlan<'a> {
     spread: &'a crate::page::Spread,
-    spread_w: f32,
-    page_w: f32,
     /// Media margin around the trim: bleed plus the cover wrap allowance.
     bleed: f32,
     total_w: f32,
     total_h: f32,
     origin_x: f32,
     trim_w: f32,
-    endpaper_side: Option<&'static str>,
     /// Visible region in spread space (printable area ∩ this page's media).
     region: Rect,
     /// The page a single-page job prints, `None` for a whole spread.
@@ -515,8 +512,8 @@ fn plan_job<'a>(doc: &'a PhotobookDocument, job: &PageJob, base_bleed: f32, ph: 
         .collect();
 
     JobPlan {
-        spread, spread_w, page_w, bleed, total_w, total_h, origin_x, trim_w,
-        endpaper_side, region, job_page, rooms_mm, backgrounds,
+        spread, bleed, total_w, total_h, origin_x, trim_w,
+        region, job_page, rooms_mm, backgrounds,
     }
 }
 
@@ -605,10 +602,10 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
     let plan = plan_job(doc, &state.jobs[i], state.bleed, ph);
     let tasks = plan_tasks(&plan, ph, state.print_dpi);
     let spread = plan.spread;
-    let (bleed, total_w, total_h, page_w, spread_w) =
-        (plan.bleed, plan.total_w, plan.total_h, plan.page_w, plan.spread_w);
-    let (origin_x, trim_w, endpaper_side, job_page) =
-        (plan.origin_x, plan.trim_w, plan.endpaper_side, plan.job_page);
+    let (bleed, total_w, total_h) =
+        (plan.bleed, plan.total_w, plan.total_h);
+    let (origin_x, trim_w, job_page) =
+        (plan.origin_x, plan.trim_w, plan.job_page);
 
     let layer = state.layers[i].clone();
 
@@ -619,29 +616,26 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
     layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
     fill_rect(&layer, 0.0, 0.0, total_w, total_h);
 
-    // Per-page background colors — skip the non-printable side for endpaper spreads.
-    // Off-page fills are clipped away by the page's MediaBox.
-    let draw_left_bg  = endpaper_side != Some("left");
-    let draw_right_bg = endpaper_side != Some("right");
-    if let Some(side) = job_page {
-        let (draw, color) = match side {
-            BgSpan::Left => (draw_left_bg, &spread.left_bg),
-            _            => (draw_right_bg, &spread.right_bg),
-        };
-        if draw && !color.is_empty() {
-            let (r, g, b) = parse_hex_color(color);
-            layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
-            fill_rect(&layer, 0.0, 0.0, total_w, total_h);
+    // Page colours (`bg_fills_mm`), never on an endpaper blank. A spread job
+    // paints each fill where it lies (off-page parts are clipped away by the
+    // MediaBox); a single-page job paints only its own page's colour, over
+    // its whole media incl. the gutter bleed.
+    for fill in doc.bg_fills_mm(state.jobs[i].spread_idx, bleed) {
+        if !fill.printed { continue }
+        let (r, g, b) = parse_hex_color(&fill.color);
+        match job_page {
+            Some(side) if fill.span != side => continue,
+            Some(_) => {
+                layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
+                fill_rect(&layer, 0.0, 0.0, total_w, total_h);
+            }
+            None => {
+                let f = &fill.rect;
+                layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
+                // Media y runs bottom-up from the bleed edge.
+                fill_rect(&layer, to_page_x(f.x), total_h - (f.y + bleed + f.h), f.w, f.h);
+            }
         }
-    } else if draw_left_bg && !spread.left_bg.is_empty() {
-        let (r, g, b) = parse_hex_color(&spread.left_bg);
-        layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
-        fill_rect(&layer, to_page_x(-bleed), 0.0, page_w + bleed, total_h);
-    }
-    if job_page.is_none() && draw_right_bg && !spread.right_bg.is_empty() {
-        let (r, g, b) = parse_hex_color(&spread.right_bg);
-        layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
-        fill_rect(&layer, to_page_x(spread_w - page_w), 0.0, page_w + bleed, total_h);
     }
 
     // Work done by preparation workers counts towards this page.

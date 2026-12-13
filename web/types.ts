@@ -194,6 +194,17 @@ export interface ResolvedBackground {
   opacity: number;
 }
 
+/** A page colour fill (Rust `BgFill`, from `bg_fills_mm`): `rect` in canvas
+ *  px relative to the layout rect like the frames, incl. the full bleed;
+ *  `span` is the page it paints (`spread` on a single-page spread);
+ *  `printed` is false on an endpaper blank. */
+export interface BgFill {
+  span: BgSpan;
+  rect: Rect;
+  color: string;
+  printed: boolean;
+}
+
 /** What a photo pan/zoom acts on: a frame's photo or a page background. */
 export type ImageTarget = { kind: 'face'; id: number } | { kind: 'bg'; span: BgSpan };
 
@@ -204,6 +215,8 @@ export interface ResolvedSpread {
   twin_handles: TwinHandle[];
   /** Background photos, relative to the layout rect like the frames. */
   backgrounds: ResolvedBackground[];
+  /** Page colour fills, painted in order over the white page. */
+  fills: BgFill[];
 }
 
 /** Incremental delta returned by get_resolved_spread_delta(). */

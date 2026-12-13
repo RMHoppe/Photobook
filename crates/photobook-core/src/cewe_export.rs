@@ -460,17 +460,17 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
     let mut areas = Vec::new();
     let (y0, y1) = (pl.y.lo, pl.y.hi);
     let single = spread.kind.is_single_page();
-    let endpaper = doc.endpaper_side(spread_idx);
 
-    // Background colours (one per page; single-page spreads use one colour).
-    let colours: [(&str, (f32, f32), bool); 2] = if single {
-        [(&spread.left_bg, (halves[0].0, halves[1].1), true), ("", (0.0, 0.0), false)]
-    } else {
-        [(&spread.left_bg, halves[0], endpaper != Some("left")), (&spread.right_bg, halves[1], endpaper != Some("right"))]
-    };
-    for (c, (a, b), shown) in colours {
-        if !shown { continue }
-        if let Some(xml) = colour_area(c, a, b, y0, y1, 1 + areas.len() as u32) {
+    // Background colours (`bg_fills_mm`: one per page, one on a single-page
+    // spread), on the page's CEWE range; never on an endpaper blank.
+    for fill in doc.bg_fills_mm(spread_idx, doc.bleed_mm) {
+        if !fill.printed { continue }
+        let (a, b) = match fill.span {
+            BgSpan::Left => halves[0],
+            BgSpan::Right => halves[1],
+            BgSpan::Spread => (halves[0].0, halves[1].1),
+        };
+        if let Some(xml) = colour_area(&fill.color, a, b, y0, y1, 1 + areas.len() as u32) {
             areas.push(Area { z: 1 + areas.len() as u32, xml });
         }
     }

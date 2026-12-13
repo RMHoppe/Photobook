@@ -69,6 +69,20 @@ impl PhotobookEditor {
         }).collect()
     }
 
+    /// Page colour fills of spread `spread_idx` in canvas px, mapped like
+    /// `resolve_backgrounds` (endpaper blanks included; the canvas covers them
+    /// with its "Not printed" overlay). Colour edits mark structure dirty, so
+    /// the fills travel in the full payload with the background photos.
+    pub(crate) fn resolve_fills(
+        &self, spread_idx: usize, mm_to_px: f32, origin_mm: f32, bleed_mm: f32,
+    ) -> Vec<crate::page::BgFill> {
+        self.doc.bg_fills_mm(spread_idx, bleed_mm).into_iter().map(|mut f| {
+            let r = f.rect;
+            f.rect = Rect::new((r.x - origin_mm) * mm_to_px, r.y * mm_to_px, r.w * mm_to_px, r.h * mm_to_px);
+            f
+        }).collect()
+    }
+
     /// Run `f` on the current spread's background for `span` (if any) and
     /// mark the canvas for a full resend (backgrounds travel in the full
     /// payload). Returns whether a background was found.
