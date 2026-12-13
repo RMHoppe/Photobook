@@ -66,6 +66,7 @@ const TEST_NAMES: &[&str] = &[
     "single_room_produces_one_frame",
     "h_split_produces_two_frames_and_one_divider",
     "gap_shrinks_frame_rect",
+    "twin_handles_survive_t_junction_in_chain",
     // grid_layout tests
     "drag_bounds_lo_lt_hi_after_h_split",
     "drag_bounds_lo_lt_hi_after_v_split",
@@ -191,6 +192,7 @@ pub fn wasm_test_run(name: &str) {
         "single_room_produces_one_frame"                    => grt::single_room_produces_one_frame(),
         "h_split_produces_two_frames_and_one_divider"       => grt::h_split_produces_two_frames_and_one_divider(),
         "gap_shrinks_frame_rect"                            => grt::gap_shrinks_frame_rect(),
+        "twin_handles_survive_t_junction_in_chain"          => grt::twin_handles_survive_t_junction_in_chain(),
         "drag_bounds_lo_lt_hi_after_h_split"                => glt::drag_bounds_lo_lt_hi_after_h_split(),
         "drag_bounds_lo_lt_hi_after_v_split"                => glt::drag_bounds_lo_lt_hi_after_v_split(),
         "opposite_neighbours_at_t_junction"                 => glt::opposite_neighbours_at_t_junction(),

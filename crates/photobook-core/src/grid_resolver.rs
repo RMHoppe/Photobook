@@ -312,8 +312,10 @@ impl<'a> GridResolver<'a> {
     }
 
     // -----------------------------------------------------------------------
-    // Twin handles — emitted for chains with > 1 twin pair (for multi-segment
-    // chains the TS can show a handle to select / delete individual segments)
+    // Twin handles — one per twin pair of a chain with more than one segment,
+    // so the TS can show a handle to select / delete individual segments.
+    // A T-junction segment (one edge facing two) counts as a segment but has
+    // no twin pair, so it gets no handle of its own.
     // -----------------------------------------------------------------------
 
     pub fn resolve_twin_handles(&self, root_rect: Rect) -> Vec<ResolvedTwinHandle> {
@@ -323,10 +325,11 @@ impl<'a> GridResolver<'a> {
         let mut handles = Vec::new();
 
         self.for_each_chain(|is_h, chain| {
-            let interior: Vec<EdgeId> = chain.iter().copied()
-                .filter(|&e| !layout.is_boundary_edge(e) && layout.twin(e).is_some())
-                .collect();
-            if interior.len() / 2 <= 1 { return; }
+            let (interior, untwinned): (Vec<EdgeId>, Vec<EdgeId>) = chain.iter().copied()
+                .filter(|&e| !layout.is_boundary_edge(e))
+                .partition(|&e| layout.twin(e).is_some());
+            // One segment only: a single twin pair spanning the whole chain.
+            if interior.is_empty() || (interior.len() == 2 && untwinned.is_empty()) { return; }
 
             for e_id in interior {
                 if let Some(e) = layout.edges.get(&e_id) {
@@ -464,6 +467,35 @@ pub(crate) mod test_impls {
         let top = frames.iter().find(|f| f.rect.y < 10.0).unwrap();
         assert!((top.rect.h - 230.0).abs() < 1.0, "top h = {} (expected 230)", top.rect.h);
     }
+
+    /// 2×2 grid, then the bottom-left quadrant split vertically: the middle
+    /// horizontal chain now has a T-junction segment on the left, and the
+    /// right-hand twin pair must still get its segment handle.
+    pub fn twin_handles_survive_t_junction_in_chain() {
+        use crate::layout::SplitAxis::{Horizontal, Vertical};
+        let mut layout = GridLayout::new();
+        let left = layout.faces.keys().copied().next().unwrap();
+        let right = layout.split_face(left, 0.5, Vertical).unwrap();
+        let bottom_left = layout.split_face(left, 0.5, Horizontal).unwrap();
+        layout.split_face(right, 0.5, Horizontal).unwrap();
+
+        let r = GridResolver::new(&layout, &[], 1.0);
+        let h_handles = |r: &GridResolver| -> Vec<(f32, f32)> {
+            r.resolve_twin_handles(root()).iter()
+                .filter(|h| h.axis == SplitAxis::Horizontal)
+                .map(|h| (h.x, h.y))
+                .collect()
+        };
+        let near = |hs: &[(f32, f32)], x: f32| hs.iter().any(|&(hx, hy)| (hx - x).abs() < 1.0 && (hy - 250.0).abs() < 1.0);
+        let before = h_handles(&r);
+        assert!(near(&before, 250.0) && near(&before, 750.0), "2×2 handles: {before:?}");
+
+        layout.split_face(bottom_left, 0.25, Vertical).unwrap();
+        let r = GridResolver::new(&layout, &[], 1.0);
+        let after = h_handles(&r);
+        assert!(near(&after, 750.0), "right twin pair lost its handle: {after:?}");
+        assert!(!near(&after, 250.0), "T-junction segment has no twin pair: {after:?}");
+    }
 }
 
 #[cfg(test)]
@@ -472,4 +504,5 @@ mod tests {
     #[test] fn single_room_produces_one_frame() { t::single_room_produces_one_frame(); }
     #[test] fn h_split_produces_two_frames_and_one_divider() { t::h_split_produces_two_frames_and_one_divider(); }
     #[test] fn gap_shrinks_frame_rect() { t::gap_shrinks_frame_rect(); }
+    #[test] fn twin_handles_survive_t_junction_in_chain() { t::twin_handles_survive_t_junction_in_chain(); }
 }
