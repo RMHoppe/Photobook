@@ -7,8 +7,8 @@
 // error event, every request in flight rejects and the crash is counted; the
 // next call starts a fresh worker until `maxCrashes` is reached, after which
 // the client stays off for the session (as after `disable()`).
-// Main-thread code; workers import only the `WorkerCtx` type (erased at
-// compile time), so none of them loads this module.
+// Main-thread code, plus decode-worker.ts for its nested HEIC workers; the
+// other workers import only the `WorkerCtx` type (erased at compile time).
 
 /** Minimal typed view of a dedicated-worker scope. Worker globals aren't in
  *  the DOM lib the rest of the app uses, so each worker casts `self` to it. */

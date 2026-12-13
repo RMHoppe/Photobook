@@ -15,7 +15,8 @@
 
 import init, { PhotobookEditor } from './pkg/photobook_core.js';
 import type { PrepRequest, PrepResult } from './pdf-prep-worker.js';
-import { readImageSource, type ImageSource, type SpreadPhases } from './types.js';
+import type { ImageSource, SpreadPhases } from './types.js';
+import { readPhotoBytes } from './heic.js';
 import { getExportSettings, pdfExportPendingImages, pdfExportSpread, pdfExportTasks } from './wasm-bridge.js';
 import type { WorkerCtx } from './worker-client.js';
 
@@ -178,7 +179,7 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
       const ids = pdfExportPendingImages(editor);
       const reads = await Promise.all(ids.map(async id => {
         const source = sources.get(id);
-        try { return source ? { id, bytes: new Uint8Array(await readImageSource(source)) } : null; }
+        try { return source ? { id, bytes: await readPhotoBytes(source) } : null; }
         catch { return null; }
       }));
       for (const r of reads) if (r) editor.pdf_stage_image(r.id, r.bytes);

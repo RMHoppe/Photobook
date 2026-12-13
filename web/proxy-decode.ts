@@ -9,9 +9,18 @@
 // header says they already fit are decoded as-is, so small images aren't
 // blown up. A browser that rejects or ignores the resize options still ends up
 // within bounds via the same fit step.
+//
+// A HEIC is decoded by libheif (heic.ts) at full size and fitted the same way.
+// When it has a colour profile (iPhones: Display P3) the proxy is re-encoded
+// as a JPEG carrying it, so the browser converts its colours as it does for
+// any tagged photo.
+
+import { PROXY_QUALITY } from './constants.js';
+import { decodeHeic, encodeJpeg, isHeicBlob } from './heic.js';
 
 /** Decode `blob` to a bitmap no larger than `maxSide` × `maxSide`. */
 export async function decodeProxy(blob: Blob, maxSide: number): Promise<ImageBitmap> {
+  if (await isHeicBlob(blob)) return decodeHeicProxy(blob, maxSide);
   const longest = await readLongestSide(blob);
   let bitmap: ImageBitmap;
   if (longest !== null && longest <= maxSide) {
@@ -27,6 +36,15 @@ export async function decodeProxy(blob: Blob, maxSide: number): Promise<ImageBit
     }
   }
   return fitWithin(bitmap, maxSide);
+}
+
+async function decodeHeicProxy(blob: Blob, maxSide: number): Promise<ImageBitmap> {
+  const { image, icc } = await decodeHeic(new Uint8Array(await blob.arrayBuffer()));
+  const fitted = await fitWithin(await createImageBitmap(image), maxSide);
+  if (!icc) return fitted;
+  const jpeg = await encodeJpeg(fitted, PROXY_QUALITY, icc);
+  fitted.close();
+  return createImageBitmap(new Blob([jpeg as BlobPart], { type: 'image/jpeg' }));
 }
 
 /** Shrink `bitmap` (closing it) so its longest side is ≤ maxSide. */

@@ -1,9 +1,12 @@
 // exif.ts — Minimal EXIF reader: capture timestamp + GPS position, plus the
 // embedded JPEG preview used for instant sidebar thumbnails.
 //
-// Handles JPEG (APP1 "Exif" segment) and PNG (eXIf chunk). Reads just the
+// Handles JPEG (APP1 "Exif" segment), PNG (eXIf chunk) and HEIC (the Exif
+// item its `meta` box points to, read in a second slice). Reads just the
 // file head so opening a 30 MB photo doesn't pull it fully into memory.
 // Anything unparseable yields an empty result — never throws.
+
+import { heifInfo, isHeic } from './heic.js';
 
 export interface ExifInfo {
   /** Capture time (DateTimeOriginal, falling back to DateTime), local time. */
@@ -21,8 +24,8 @@ const HEAD_BYTES = 512 * 1024;
 
 export async function readExif(file: Blob): Promise<ExifInfo> {
   try {
-    const buf  = await file.slice(0, HEAD_BYTES).arrayBuffer();
-    const tiff = findTiffBlock(new DataView(buf));
+    const head = new DataView(await file.slice(0, HEAD_BYTES).arrayBuffer());
+    const tiff = isHeic(head) ? await heicTiffBlock(file, head) : findTiffBlock(head);
     return tiff ? parseTiff(tiff) : empty();
   } catch {
     return empty();
@@ -101,6 +104,17 @@ function findTiffBlock(dv: DataView): DataView | null {
     }
   }
   return null;
+}
+
+/** A HEIC's Exif item: a 4-byte offset to the TIFF header, then the block. */
+async function heicTiffBlock(file: Blob, head: DataView): Promise<DataView | null> {
+  const range = heifInfo(head)?.exif;
+  if (!range || range.length < 12 || range.length > HEAD_BYTES) return null;
+  const item = new DataView(await file.slice(range.offset, range.offset + range.length).arrayBuffer());
+  const start = 4 + item.getUint32(0);
+  return start + 8 <= item.byteLength
+    ? new DataView(item.buffer, item.byteOffset + start, item.byteLength - start)
+    : null;
 }
 
 function readAscii(dv: DataView, off: number, n: number): string {

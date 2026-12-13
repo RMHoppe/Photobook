@@ -107,7 +107,8 @@ web/
   pod/order-dialog.ts           # Order Book dialog: quote, progress, checkout handoff, history
   export-worker.ts              # PDF generation in a separate worker thread
   pdf-prep-worker.ts            # PDF photo preparation (decode, crop, resample, JPEG encode) nested in the export worker; own WASM instance
-  decode-worker.ts              # Image decoding off the main thread
+  decode-worker.ts              # Image decoding off the main thread; HEIC goes to nested copies of itself (`?heic`, HEIC_DECODE_WORKERS)
+  heic.ts                       # HEIC/HEIF: sniff, header facts (size, ICC, EXIF range from the boxes), libheif decode (lazy), in-memory JPEG with the ICC for the export (readPhotoBytes)
   worker-client.ts              # Generic reqId request/reply client for a module worker (lazy start, crash → reject in flight, restart up to maxCrashes) + downscaleBitmap; WorkerCtx type for worker scopes
   proxy-decode.ts               # Proxy decode (longest side ≤ PROXY_MAX_PX, never upscaled) + header size reader; shared by worker and fallback
   face-worker.ts                # Photo analysis worker: saliency subject box + faces (own WASM instance; lazily fetches web/models/)
@@ -183,6 +184,8 @@ Each concept below has one owner. Use it instead of re-deriving the concept else
 **Endpaper layout window** — on an endpaper spread only the printable page is editable, and frames resolve in that page's coordinates. One rule defines the window, `PhotobookDocument::layout_window_mm(idx)` → `(x_mm, w_mm)` (right page when the left is blank, left page when the right is, else the whole spread). `mm_to_px`, the background origin, PDF export and preflight use it, and `get_current_spread_info` sends it as `layout_x_mm`/`layout_w_mm`. On the TS side `CanvasRenderer.layoutWindow(info)` returns the spread and window rects in px, the window's mm offset and width and the mm→px scale; every caller (canvas draw, `spreadRect()` in main.ts, text placement, snapping and handles, the inline editor) reads it instead of testing `endpaper_side`.
 
 **No bundler** — `tsc` emits `.js` alongside `.ts` in `web/`; the Python HTTP server serves them directly. `moduleResolution: bundler` lets `.js` imports resolve `.ts` sources at compile time.
+
+**HEIC photos** (`heic.ts`) — only Safari decodes HEIC, so libheif (LGPL, the Emscripten build from `libheif-js`, vendored into `web/lib/` by `tools/vendor-libs.mjs`) is loaded on the first HEIC in each thread that needs it (~1.5 MB; ~1 s and ~100 MB WASM heap per 12 MP photo). Files are recognised by content (`isHeic`: ftyp brands; AVIF is left to the browser), so `.heic` names only matter for listing (`IMAGE_EXTS`). Size, ICC profile and the EXIF item's location come from the boxes (`heifInfo`), so `ensureDimensions` and `readExif` never decode. libheif applies the HEIF transforms (irot/imir/clap): pixels are upright and the HEIC's EXIF orientation is ignored. Proxies are decoded and fitted in `proxy-decode.ts`, re-encoded as a JPEG with the ICC when there is one so the browser colour-manages them (iPhones: Display P3). The PDF export and the CEWE export read photos through `readPhotoBytes`, which turns a HEIC into a full-size q0.95 JPEG in memory carrying its ICC profile (no EXIF), so Rust sees an ordinary tagged JPEG; nothing is written to disk. CEWE names those files `.jpg` (`file_name_for`).
 
 **Worker threads** — image decoding (`decode-worker.ts`), PDF generation (`export-worker.ts`, which starts its own `pdf-prep-worker.ts` pool) and face detection (`face-worker.ts`) run in separate Web Workers to keep the main thread responsive. All fall back gracefully if workers are unavailable (face detection then just disables itself; photos are centred).
 

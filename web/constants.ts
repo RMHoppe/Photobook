@@ -30,8 +30,13 @@ export const PROXY_QUALITY = 0.85;
 /** Maximum concurrent image decodes (createImageBitmap calls). */
 export const DECODE_CONCURRENCY = 4;
 
-/** Image file extensions recognised by the sidebar and image-loader modal. */
-export const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif'] as const;
+/** Nested workers decode-worker.ts runs for HEIC proxies (libheif: ~1 s and
+ *  ~100 MB of WASM memory each for a 12 MP photo). */
+export const HEIC_DECODE_WORKERS = 2;
+
+/** Image file extensions recognised by the sidebar and image-loader modal.
+ *  HEIC/HEIF are decoded by libheif (heic.ts), the rest by the browser. */
+export const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.heic', '.heif'] as const;
 
 /** True when `name` has one of IMAGE_EXTS, the formats the app decodes. */
 export function isImageName(name: string): boolean {

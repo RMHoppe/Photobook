@@ -46,6 +46,7 @@ import { ensureSignature, cachedSignature, groupSimilar, similarityAvailable, SI
 import type { ImageSource, SimilarityLevel } from './types.js';
 import { IMAGE_DRAG_MIME } from './image-drop.js';
 import { decodeProxy, headerDims } from './proxy-decode.js';
+import { heifInfo, isHeic } from './heic.js';
 import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, isImageName, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
 import { LruCache, rasterBytes } from './lru.js';
 import { workerClient } from './worker-client.js';
@@ -1120,9 +1121,9 @@ export class ImageSidebar {
 
   /**
    * Returns the natural pixel dimensions of the image as displayed (EXIF
-   * orientation applied, as the browser draws it). A JPEG's come from its
-   * header; other formats are decoded once at full resolution and the bitmap
-   * freed at once. Cached after first call. Falls back to _buffers for
+   * orientation applied, as the browser draws it). A JPEG's or HEIC's come
+   * from its header; other formats are decoded once at full resolution and
+   * the bitmap freed at once. Cached after first call. Falls back to _buffers for
    * buffer-loaded images.
    */
   async ensureDimensions(id: string): Promise<[number, number] | null> {
@@ -1130,8 +1131,8 @@ export class ImageSidebar {
     const file = await this._getFile(id);
     const blob = file ?? (this._buffers.has(id) ? new Blob([this._buffers.get(id)!]) : null);
     if (!blob) return null;
-    const dims = await jpegDisplayDims(blob) ?? await (async (): Promise<[number, number]> => {
-      const bm = await createImageBitmap(blob);
+    const dims = await headerDisplayDims(blob) ?? await (async (): Promise<[number, number]> => {
+      const bm = await decodeProxy(blob, Infinity);
       const d: [number, number] = [bm.width, bm.height];
       bm.close();
       return d;
@@ -1282,14 +1283,20 @@ function applyExifOrientation(ctx: CanvasRenderingContext2D, orientation: number
   }
 }
 
-/** JPEG header bytes searched for the frame size; covers large APPn segments. */
+/** Header bytes searched for the frame size; covers large JPEG APPn
+ *  segments and a HEIC's `meta` box. */
 const DIMS_HEAD_BYTES = 256 * 1024;
 
 /** A JPEG's displayed [width, height] from its header and EXIF orientation,
- *  or null for other formats (and unreadable headers). */
-async function jpegDisplayDims(blob: Blob): Promise<[number, number] | null> {
+ *  a HEIC's from its boxes (crop and rotation applied), or null for other
+ *  formats (and unreadable headers). */
+async function headerDisplayDims(blob: Blob): Promise<[number, number] | null> {
   try {
     const dv = new DataView(await blob.slice(0, DIMS_HEAD_BYTES).arrayBuffer());
+    if (isHeic(dv)) {
+      const info = heifInfo(dv);
+      return info && info.width > 0 && info.height > 0 ? [info.width, info.height] : null;
+    }
     if (dv.byteLength < 2 || dv.getUint16(0) !== 0xFFD8) return null;
     const dims = headerDims(dv);
     if (!dims) return null;

@@ -13,6 +13,7 @@
 
 import type { PhotobookEditor } from './pkg/photobook_core.js';
 import { readImageSource, type CeweProduct } from './types.js';
+import { isHeicBlob, readPhotoBytes } from './heic.js';
 import { exportCeweMcf, getPageSizeMm, getUsedImageIds } from './wasm-bridge.js';
 import {
   CEWE_FORMATS, CEWE_PRODUCTS, defaultCeweProduct, getCeweFormat, getCeweProduct, nearestCeweFormat,
@@ -245,8 +246,11 @@ export class ExportDialog {
       });
 
       const sources = await getFiles(new Set(res.files.map(f => f.imageId)));
-      const blobs = new Map(await Promise.all(sources.map(async f =>
-        [f.id, typeof f.source === 'string' ? new Blob([await readImageSource(f.source)]) : f.source] as const)));
+      // A HEIC goes in as a JPEG made in memory (CEWE's file name says .jpg).
+      const blobs = new Map(await Promise.all(sources.map(async f => {
+        const blob = typeof f.source === 'string' ? new Blob([await readImageSource(f.source)]) : f.source;
+        return [f.id, await isHeicBlob(blob) ? new Blob([await readPhotoBytes(blob) as BlobPart]) : blob] as const;
+      })));
       const missing = res.files.filter(f => !blobs.has(f.imageId));
       const entries: ZipEntry[] = [
         { name: `${name}.mcf`, data: new Blob([res.mcf], { type: 'application/xml' }) },

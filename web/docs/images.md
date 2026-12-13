@@ -111,6 +111,9 @@ Select a single frame that contains an image and a details panel appears at the 
 |--------|--------|------------|
 | JPEG | Yes | Yes |
 | PNG | Yes | Yes; transparency rendered on white |
+| HEIC / HEIF (iPhone photos) | Yes | Yes |
 | WebP, GIF, AVIF | Yes (if the browser can decode them) | **No** — the frame is left empty in the exported PDF |
+
+HEIC photos are read directly; you don't need to convert them first. The app decodes them itself, and the first one takes a moment while the decoder loads. A HEIC photo takes about a second to show, longer than a JPEG. In the PDF and in a CEWE project it goes in as a high-quality JPEG with its colour profile, and your original files stay as they are.
 
 > Convert WebP, GIF, or AVIF photos to JPEG or PNG before placing them in a book you intend to print.

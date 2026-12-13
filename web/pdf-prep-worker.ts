@@ -4,10 +4,12 @@
 // WASM instance and turns photo placements (`PrepTask`s from
 // `pdf_export_tasks`) into ready JPEG image objects with `pdf_prepare_task`:
 // decode at the needed scale, crop, resample, sRGB, encode. The export worker
-// stages the results and only assembles the pages.
+// stages the results and only assembles the pages. A HEIC is first decoded to
+// an in-memory JPEG (heic.ts `readPhotoBytes`).
 
 import init, { pdf_prepare_task } from './pkg/photobook_core.js';
-import { readImageSource, type ImageSource } from './types.js';
+import type { ImageSource } from './types.js';
+import { readPhotoBytes } from './heic.js';
 import type { WorkerCtx } from './worker-client.js';
 
 const ctx = self as unknown as WorkerCtx;
@@ -38,7 +40,7 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
     await ready;
     if (last?.id !== msg.imageId) {
       const source = sources.get(msg.imageId);
-      last = source ? { id: msg.imageId, bytes: new Uint8Array(await readImageSource(source)) } : null;
+      last = source ? { id: msg.imageId, bytes: await readPhotoBytes(source) } : null;
     }
     if (last) bytes = pdf_prepare_task(msg.task, last.bytes);
   } catch {

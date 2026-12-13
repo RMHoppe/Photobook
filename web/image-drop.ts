@@ -38,7 +38,7 @@ export function readImageDrop(dt: DataTransfer | null): ImageDropPayload | null 
     return { kind: 'ids', ids: [raw] };
   }
   // The same rule as a folder scan: by extension, the formats the app decodes.
-  // An image/* MIME type alone would let HEIC, TIFF or BMP through, which no
+  // An image/* MIME type alone would let TIFF or BMP through, which no
   // folder ever shows and the decoder can't read.
   const files = Array.from(dt.files).filter(f => isImageName(f.name));
   return files.length > 0 ? { kind: 'files', files } : null;

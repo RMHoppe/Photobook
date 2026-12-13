@@ -39,7 +39,7 @@ The exported PDF:
 - Embeds fonts used in text elements and page numbers
 - Applies corner radius and border styling at pixel level
 
-> Only JPEG and PNG images are embedded in the PDF; WebP, GIF, and AVIF frames export empty. For best print quality, use JPEG or PNG images at a minimum of 300 DPI at their intended print size. You can adjust the target DPI in **Project Settings → Print DPI**.
+> Only JPEG, PNG and HEIC images are embedded in the PDF; WebP, GIF, and AVIF frames export empty. For best print quality, use JPEG or PNG images at a minimum of 300 DPI at their intended print size. You can adjust the target DPI in **Project Settings → Print DPI**.
 
 Images without an embedded profile are assumed to be sRGB. Invalid or unsupported profiles retain the decoder's default colours; profile-based CMYK conversion is not supported.
 
