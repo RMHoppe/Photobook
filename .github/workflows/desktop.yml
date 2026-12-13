@@ -1,9 +1,11 @@
 name: Desktop app
 
 # Pushing a tag desktop-v<version> (e.g. desktop-v0.2.0) builds the macOS
-# (current and legacy, for macOS 11) and Windows apps at that version and attaches them to a *draft* GitHub release
-# for review; publishing the draft makes it the download that
-# releases/latest and the app's update check point to.
+# (current and legacy, for macOS 11) and Windows apps at that version and
+# publishes them as a GitHub release once every build has succeeded; it
+# becomes the download that releases/latest and the app's update check point
+# to. "What's new" is the annotated tag's message (git tag -a ... -m "- ..."),
+# or else the feat/fix commit subjects since the previous desktop-v* tag.
 # Running the workflow by hand builds the same files as workflow artifacts
 # only, without a release. Tag builds also attach the signed web-app bundle
 # (Photobook-<version>-web-shell<n>.pbweb) that installed apps use for quick
@@ -183,6 +185,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v4
         with:
@@ -190,13 +194,30 @@ jobs:
           path: dist/
           merge-multiple: true
 
-      - name: Create draft release
+      - name: Write release notes
+        run: |
+          VERSION="${GITHUB_REF_NAME#desktop-v}"
+          # checkout leaves the pushed tag lightweight; fetch it again to read its message.
+          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          if [ "$(git cat-file -t "$GITHUB_REF_NAME")" = tag ]; then
+            git tag -l --format='%(contents)' "$GITHUB_REF_NAME" | sed '/-----BEGIN/,$d' > /tmp/changes.md
+          else
+            PREV=$(git describe --tags --abbrev=0 --match 'desktop-v*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+            git log --no-merges --format=%s ${PREV:+"$PREV.."}"$GITHUB_REF_NAME" \
+              | sed -nE 's/^(feat|fix)(\([^)]*\))?!?: *(.*)$/\3/p' \
+              | awk '{ print "- " toupper(substr($0, 1, 1)) substr($0, 2) }' > /tmp/changes.md
+          fi
+          [ -s /tmp/changes.md ] || echo "- Maintenance release." > /tmp/changes.md
+          awk -v v="$VERSION" '
+            /\{\{CHANGES\}\}/ { while ((getline l < "/tmp/changes.md") > 0) print l; next }
+            { gsub(/\{\{VERSION\}\}/, v); print }
+          ' desktop/release-notes.md > /tmp/notes.md
+          cat /tmp/notes.md
+
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="${GITHUB_REF_NAME#desktop-v}"
-          sed "s/{{VERSION}}/${VERSION}/g" desktop/release-notes.md > /tmp/notes.md
           gh release create "$GITHUB_REF_NAME" dist/* \
-            --draft \
-            --title "Photobook ${VERSION} (desktop)" \
+            --title "Photobook ${GITHUB_REF_NAME#desktop-v} (desktop)" \
             --notes-file /tmp/notes.md

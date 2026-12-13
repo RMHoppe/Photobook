@@ -1,10 +1,10 @@
-<!-- Template for the draft release the desktop workflow creates.
-     {{VERSION}} is replaced by the tag's version. Add what changed below
-     before publishing the draft. -->
+<!-- Template for the release the desktop workflow publishes. The workflow
+     fills in the tag's version and, under "What's new", the annotated tag's
+     message or else the feat/fix commit subjects since the last release. -->
 
 ## What's new
 
-- 
+{{CHANGES}}
 
 ## Download
 
