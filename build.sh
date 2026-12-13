@@ -20,14 +20,13 @@ wasm-pack build crates/photobook-core \
   --out-dir "$(pwd)/web/test-pkg" \
   --features wasm-test
 
-if [ ! -d "node_modules/marked" ]; then
+if [ ! -d "node_modules/marked" ] || [ ! -d "node_modules/libheif-js" ]; then
   echo "==> Installing npm dependencies..."
   npm install
 fi
 
 echo "==> Copying vendor libs..."
-mkdir -p web/lib
-cp node_modules/marked/lib/marked.esm.js web/lib/marked.esm.js
+node tools/vendor-libs.mjs
 
 echo "==> Compiling TypeScript..."
 npx tsc

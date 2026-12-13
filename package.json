@@ -9,6 +9,7 @@
     "check": "tsc --noEmit && node tools/check-single-sources.mjs"
   },
   "dependencies": {
+    "libheif-js": "1.23.7",
     "marked": "^18.0.3"
   }
 }

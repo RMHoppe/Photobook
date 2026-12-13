@@ -89,9 +89,7 @@ jobs:
           '
 
       - name: Copy vendor libs
-        run: |
-          mkdir -p web/lib
-          cp node_modules/marked/lib/marked.esm.js web/lib/marked.esm.js
+        run: node tools/vendor-libs.mjs
 
       # The signed web-app bundle installed apps fetch as a quick update
       # (desktop/updates.cjs). Signed with the Ed25519 key in the secret

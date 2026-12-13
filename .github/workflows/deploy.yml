@@ -97,9 +97,7 @@ jobs:
           '
 
       - name: Copy vendor libs
-        run: |
-          mkdir -p web/lib
-          cp node_modules/marked/lib/marked.esm.js web/lib/marked.esm.js
+        run: node tools/vendor-libs.mjs
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

@@ -14,6 +14,7 @@ Browser-based editor for designing print-ready photo books. Runs entirely client
 ```bash
 ./build.sh          # compile WASM + TypeScript, then starts dev server at http://localhost:8080
 npm run check       # type-check (tsc --noEmit) + single-source check (tools/check-single-sources.mjs), no emit
+node tools/vendor-libs.mjs   # refresh web/lib/ (marked, libheif) after npm install; build.sh runs it
 ```
 
 Desktop app (after building the web app): `cd desktop && npm install`, then `npm run start` (loads the current `web/` build), `npm run dist:mac` (dmg + zip, arm64 and x64; needs macOS 12+), `npm run dist:mac-legacy` (the same on Electron 37 for macOS 11 Big Sur, `electron-builder-legacy.yml`; keep `main.cjs`/`preload.cjs` to Electron 37 APIs and the web app to Chromium 138) or `npm run dist:win` (NSIS, x64; cross-builds from macOS without wine). Output goes to `desktop/dist/`.
@@ -153,6 +154,7 @@ desktop/                        # Electron wrapper (own package.json; npm run st
 tools/
   layout-sheet.mjs              # Contact sheet of the built-in layout presets (node; needs web/pkg + npx tsc)
   check-single-sources.mjs      # Fails `npm run check` when a concept from "Single sources" is re-implemented outside its owner
+  vendor-libs.mjs               # Copies marked + libheif (wrapped as an ES module, .wasm, LGPL licence) from node_modules to web/lib/; run by build.sh and CI
 ```
 
 ## Single sources
