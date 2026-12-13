@@ -250,9 +250,19 @@ impl PhotobookEditor {
                     any_deleted = true;
                 }
             } else {
-                if self.doc.current_spread().layout.face_rect(id).is_none() { continue; }
-                if self.doc.current_spread_mut().layout.delete_face(id) {
+                let spread = self.doc.current_spread_mut();
+                if spread.layout.face_rect(id).is_none() { continue; }
+                let centres: Vec<_> = spread.pinwheel_centers.iter()
+                    .map(|&c| (c, spread.layout.face_rect(c)))
+                    .collect();
+                if spread.layout.delete_face(id) {
                     any_deleted = true;
+                    // A centre that neighbours grew into is no longer a
+                    // pinwheel centre (dissolving it would misplace edges).
+                    spread.pinwheel_centers = centres.into_iter()
+                        .filter(|&(c, rect)| rect.is_some() && spread.layout.face_rect(c) == rect)
+                        .map(|(c, _)| c)
+                        .collect();
                 }
             }
         }

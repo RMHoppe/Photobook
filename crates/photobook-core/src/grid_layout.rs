@@ -871,14 +871,56 @@ impl GridLayout {
         Some(merged_id)
     }
 
-    /// Delete `face_id` by merging it with a neighbor through its first interior edge.
+    /// Delete `face_id`. Preferably it merges with a neighbour through the
+    /// first interior edge (top, bottom, left, right) that has an exact twin;
+    /// a failed attempt changes nothing (`delete_twin_pair` finds the twin
+    /// before it mutates). Failing that, the neighbours along one side grow
+    /// over it (`grow_neighbours_over`), e.g. the two frames under a wide one.
     pub fn delete_face(&mut self, face_id: FaceId) -> bool {
-        let face = match self.faces.get(&face_id) { Some(f) => f.clone(), None => return false };
+        let Some(face) = self.faces.get(&face_id) else { return false };
         let [top, right, bottom, left] = face.edge_ids();
-        for eid in [top, bottom, left, right] {
-            if !self.is_boundary_edge(eid) {
-                return self.delete_twin_pair(eid).is_some();
+        // delete_twin_pair already refuses boundary edges.
+        [top, bottom, left, right].into_iter()
+            .any(|eid| self.delete_twin_pair(eid).is_some())
+            || self.grow_neighbours_over(face_id)
+    }
+
+    /// Remove `face_id` by stretching the faces along one of its sides (tried
+    /// top, bottom, left, right) across it to its opposite edge. A side
+    /// qualifies when its neighbours lie within it and together cover it, so
+    /// each stays a rectangle and the hole is filled exactly; they take over
+    /// that opposite edge's offset, gap and boundary flag. Returns false,
+    /// changing nothing, when no side qualifies.
+    fn grow_neighbours_over(&mut self, face_id: FaceId) -> bool {
+        let Some(face) = self.faces.get(&face_id).cloned() else { return false };
+        // (side whose neighbours grow, the edge they grow to)
+        let sides = [
+            (face.top_edge_id, face.bottom_edge_id),
+            (face.bottom_edge_id, face.top_edge_id),
+            (face.left_edge_id, face.right_edge_id),
+            (face.right_edge_id, face.left_edge_id),
+        ];
+        for (side, far) in sides {
+            if self.is_boundary_edge(side) { continue; }
+            let Some((lo, hi)) = self.edge_extent(side) else { continue };
+            let neighbours: Vec<(EdgeId, Option<(f32, f32)>)> = self.opposite_neighbours(side)
+                .map(|nb| (nb.id, self.edge_extent(nb.id)))
+                .collect();
+            let fits = !neighbours.is_empty() && neighbours.iter()
+                .all(|(_, ext)| matches!(ext, Some((nlo, nhi)) if *nlo > lo - EPS && *nhi < hi + EPS));
+            let covered: f32 = neighbours.iter().filter_map(|(_, ext)| ext.map(|(a, b)| b - a)).sum();
+            if !fits || (covered - (hi - lo)).abs() > EPS * 10.0 { continue; }
+            let Some(far) = self.edges.get(&far).cloned() else { continue };
+            for (id, _) in neighbours {
+                if let Some(e) = self.edges.get_mut(&id) {
+                    e.offset = far.offset;
+                    e.half_gap = far.half_gap;
+                    e.is_boundary = far.is_boundary;
+                }
             }
+            for eid in face.edge_ids() { self.edges.remove(&eid); }
+            self.faces.remove(&face_id);
+            return true;
         }
         false
     }

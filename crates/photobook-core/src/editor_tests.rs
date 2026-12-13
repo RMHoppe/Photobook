@@ -431,6 +431,99 @@ pub(crate) mod test_impls {
         assert_eq!(face_count(&ed), 1);
     }
 
+    /// Left page whole; right page split into a top frame over two bottom
+    /// frames. Returns the editor and the faces (left, top-right,
+    /// bottom-middle, bottom-right), found by position.
+    fn t_junction_page() -> (PhotobookEditor, [u32; 4]) {
+        let mut ed = ed();
+        let f = first_face(&ed);
+        ed.split_face_at(f, "v", 0.5);
+        let at = |ed: &PhotobookEditor, x: f32, y: f32| -> u32 {
+            let layout = &ed.doc.current_spread().layout;
+            *layout.faces.keys().find(|&&id| {
+                let (fx, fy, fw, fh) = layout.face_rect(id).unwrap();
+                x > fx && x < fx + fw && y > fy && y < fy + fh
+            }).unwrap()
+        };
+        ed.split_face_at(at(&ed, 0.75, 0.5), "h", 0.55);
+        ed.split_face_at(at(&ed, 0.75, 0.8), "v", 0.56);
+        assert_eq!(face_count(&ed), 4);
+        let faces = [at(&ed, 0.25, 0.5), at(&ed, 0.75, 0.2), at(&ed, 0.6, 0.8), at(&ed, 0.9, 0.8)];
+        (ed, faces)
+    }
+
+    /// A frame whose first interior edge (its top, at a T-junction) has no
+    /// twin is still deleted through its side divider.
+    pub fn delete_face_skips_t_junction_edge() {
+        for victim in [2, 3] {
+            let (mut ed, faces) = t_junction_page();
+            let survivor = faces[5 - victim];
+            ed.selection = vec![faces[victim]];
+            assert!(ed.delete_selected(), "bottom frame {victim} should be deletable");
+            assert_eq!(face_count(&ed), 3);
+            let layout = &ed.doc.current_spread().layout;
+            let merged = layout.faces.keys()
+                .find(|&&id| id == faces[victim] || id == survivor).copied().unwrap();
+            let (x, y, w, h) = layout.face_rect(merged).unwrap();
+            assert!((x - 0.5).abs() < 1e-4 && (w - 0.5).abs() < 1e-4, "merged frame spans the bottom of the right page");
+            assert!((y - 0.55).abs() < 1e-4 && (y + h - 1.0).abs() < 1e-4);
+        }
+    }
+
+    /// The frames still tile the spread: no overlaps, no holes.
+    fn assert_tiles_spread(ed: &PhotobookEditor) {
+        let layout = &ed.doc.current_spread().layout;
+        let rects: Vec<_> = layout.faces.keys().map(|&id| layout.face_rect(id).unwrap()).collect();
+        let area: f32 = rects.iter().map(|r| r.2 * r.3).sum();
+        assert!((area - 1.0).abs() < 1e-4, "frames cover {area} of the spread");
+        for (i, a) in rects.iter().enumerate() {
+            assert!(a.2 > 0.0 && a.3 > 0.0);
+            for b in &rects[i + 1..] {
+                let w = ((a.0 + a.2).min(b.0 + b.2) - a.0.max(b.0)).max(0.0);
+                let h = ((a.1 + a.3).min(b.1 + b.3) - a.1.max(b.1)).max(0.0);
+                assert!(w * h < 1e-6, "frames {a:?} and {b:?} overlap");
+            }
+        }
+    }
+
+    /// A frame with no exact twin is deleted by growing the frames along one
+    /// side over it: the top frame by the two under it, the left page by the
+    /// two frames of the right column.
+    pub fn delete_face_grows_neighbours_over_it() {
+        // (victim, a grown neighbour, its rect afterwards)
+        let cases = [(1, 2, (0.5, 0.0, 0.28, 1.0)), (0, 1, (0.0, 0.0, 1.0, 0.55))];
+        for (victim, grown, expected) in cases {
+            let (mut ed, faces) = t_junction_page();
+            ed.selection = vec![faces[victim]];
+            assert!(ed.delete_selected(), "frame {victim} should be deletable");
+            assert_eq!(face_count(&ed), 3);
+            assert_tiles_spread(&ed);
+            let (x, y, w, h) = ed.doc.current_spread().layout.face_rect(faces[grown]).unwrap();
+            for (got, want) in [(x, expected.0), (y, expected.1), (w, expected.2), (h, expected.3)] {
+                assert!((got - want).abs() < 1e-4, "frame {grown}: got {:?}, want {expected:?}", (x, y, w, h));
+            }
+        }
+    }
+
+    /// Deleting a pinwheel spoke grows the centre (and a neighbouring spoke)
+    /// over it; the centre stops being registered as one.
+    pub fn delete_pinwheel_spoke_unregisters_centre() {
+        let mut ed = ed();
+        let f = first_face(&ed);
+        assert!(ed.split_face_into_quadrant_n(f, 2));
+        let (x, y, tl, tr, bl, br) = ed.doc.current_spread().layout.find_xjunctions()[0];
+        ed.begin_pinwheel_spawn(tl, tr, bl, br, x, y);
+        ed.update_pinwheel_spawn(x + 0.1, y - 0.1);
+        ed.end_pinwheel_spawn();
+        assert_eq!(face_count(&ed), 5);
+        assert_eq!(ed.doc.current_spread().pinwheel_centers.len(), 1);
+        ed.selection = vec![tl];
+        assert!(ed.delete_selected());
+        assert_eq!(face_count(&ed), 4);
+        assert_tiles_spread(&ed);
+        assert!(ed.doc.current_spread().pinwheel_centers.is_empty());
+    }
+
     // -----------------------------------------------------------------------
     // Layout clipboard
     // -----------------------------------------------------------------------
@@ -1054,6 +1147,9 @@ mod tests {
     #[test] fn snap_excludes_the_dragged_chain() { t::snap_excludes_the_dragged_chain(); }
     #[test] fn boundary_edge_cannot_be_deleted() { t::boundary_edge_cannot_be_deleted(); }
     #[test] fn delete_selected_face() { t::delete_selected_face(); }
+    #[test] fn delete_face_skips_t_junction_edge() { t::delete_face_skips_t_junction_edge(); }
+    #[test] fn delete_face_grows_neighbours_over_it() { t::delete_face_grows_neighbours_over_it(); }
+    #[test] fn delete_pinwheel_spoke_unregisters_centre() { t::delete_pinwheel_spoke_unregisters_centre(); }
     #[test] fn paste_multiframe_layout_into_single_frame() { t::paste_multiframe_layout_into_single_frame(); }
     #[test] fn paste_single_frame_over_multiframe_region() { t::paste_single_frame_over_multiframe_region(); }
     #[test] fn paste_layout_preserves_target_outline_and_outside_frames() { t::paste_layout_preserves_target_outline_and_outside_frames(); }
