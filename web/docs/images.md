@@ -36,7 +36,7 @@ The same works on the canvas. Hold **Space** while the pointer is over a frame's
 
 ## Grouping similar photos
 
-Tick **Group similar** below the sort menu to stack photos that are near-identical, such as the shots of a burst, copies of the same picture, or several attempts at the same framing. Each stack shows its best photo, the sharpest and best exposed one, with a number in the bottom-right corner that counts the photos in the stack. Click the number to show the other photos of the stack right after it on a tinted band, and click it again to hide them.
+Tick **Group similar** below the sort menu to stack photos that are near-identical, such as the shots of a burst, copies of the same picture, or several attempts at the same framing. Each stack shows its best photo, the sharpest and best exposed one, with a number in the bottom-right corner that counts the photos in the stack. Click the number to open the stack: its photos appear together on a tinted panel, starting on a new row with the best one first (marked **Best**). Click the number again to close it. While the photos are being compared, a percentage next to the menu and a thin bar under it show the progress.
 
 The menu next to the checkbox sets how alike photos must be.
 

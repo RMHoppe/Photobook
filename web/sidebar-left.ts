@@ -30,8 +30,10 @@
 //   - Every photo at the level is signed (similarity.ts: EXIF preview, else
 //     proxy) and grouped in Rust; each series collapses behind its best photo,
 //     which carries a count badge. Clicking the badge expands the variations
-//     right after it on a tinted strip; hidden variations are skipped by
-//     shift-range selection and dropped from the selection on collapse.
+//     right after it as a block of whole rows on a tinted panel (the lead
+//     marked "Best"), keeping the lead where it was on screen; hidden
+//     variations are skipped by shift-range selection and dropped from the
+//     selection on collapse. Signing progress is a percentage plus a bar.
 //   - A collapsed stack's tick shows when any of its photos is in the book.
 //
 // Selection model:
@@ -605,9 +607,22 @@ export class ImageSidebar {
     }
   }
 
-  private _setGroupStatus(text: string): void {
+  /** Grouping status next to the level select. While photos are being signed
+   *  (`done`/`total`) it shows a short percentage and a bar along the sort
+   *  bar's bottom edge, so long counts never widen the narrow sidebar. */
+  private _setGroupStatus(text: string, done?: number, total?: number): void {
     const el = this._sortBarEl?.querySelector<HTMLElement>('#image-group-status');
-    if (el) el.textContent = text;
+    const bar = this._sortBarEl?.querySelector<HTMLElement>('#image-group-progress');
+    const busy = done !== undefined && total !== undefined && total > 0;
+    if (el) {
+      el.textContent = busy ? `${Math.floor((100 * done) / total)} %` : text;
+      el.title = busy ? `Comparing photos: ${done} of ${total}` : '';
+    }
+    if (bar) {
+      bar.hidden = !busy;
+      const fill = bar.firstElementChild as HTMLElement | null;
+      if (fill && busy) fill.style.width = `${(100 * done) / total}%`;
+    }
   }
 
   /** The file behind `id`, or its bytes for a buffer-loaded image. */
@@ -626,7 +641,7 @@ export class ImageSidebar {
     const todo = ids.filter(id => cachedSignature(id) === undefined);
     if (todo.length > 0 && similarityAvailable()) {
       let next = 0, done = 0;
-      this._setGroupStatus(`0 / ${todo.length}`);
+      this._setGroupStatus('', 0, todo.length);
       await Promise.all(Array.from({ length: SIGN_CONCURRENCY }, async () => {
         while (next < todo.length && seq === this._groupSeq) {
           const id = todo[next++];
@@ -634,7 +649,7 @@ export class ImageSidebar {
             .catch(() => null);
           done++;
           if (seq === this._groupSeq && (done % 8 === 0 || done === todo.length)) {
-            this._setGroupStatus(`${done} / ${todo.length}`);
+            this._setGroupStatus('', done, todo.length);
           }
         }
       }));
@@ -701,7 +716,12 @@ export class ImageSidebar {
             e.stopPropagation();
             const l = el.dataset.id!;
             if (!this._expanded.delete(l)) this._expanded.add(l);
+            // Keep the stack's lead where it is on screen: opening may move it
+            // to the start of a row, and the variations push the rest down.
+            const scroll = this._scrollEl;
+            const before = el.getBoundingClientRect().top;
             this._layoutStacks();
+            if (scroll) scroll.scrollTop += el.getBoundingClientRect().top - before;
           });
           // A press on the badge must not start a tile drag.
           badge.draggable = false;
@@ -716,7 +736,12 @@ export class ImageSidebar {
       } else {
         badge?.remove();
       }
-      this.gridEl.appendChild(el); // moves it; folder tiles stay ahead
+    }
+    // Move only what is out of order (folder tiles stay ahead): expanding or
+    // collapsing keeps the order, so it moves nothing and the scroll holds.
+    const current = [...tiles.values()];
+    if (current.length !== order.length || current.some((el, i) => el.dataset.id !== order[i])) {
+      for (const id of order) this.gridEl.appendChild(tiles.get(id)!);
     }
 
     const lastClicked = this._lastClickedIdx !== null ? this._ids[this._lastClickedIdx] : null;
