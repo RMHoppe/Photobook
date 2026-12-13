@@ -104,7 +104,7 @@ export interface OrderProvider {
   quote(req: QuoteRequest): Promise<Quote>;
 
   /** Create the order and transfer the files. Rejects with a DOMException
-   *  named 'AbortError' (or Error('Export cancelled')) when `signal` fires. */
+   *  named 'AbortError' (or a CancelledError) when `signal` fires. */
   createOrder(
     req: OrderRequest,
     onProgress: (p: OrderProgress) => void,

@@ -1,5 +1,6 @@
 // image-loader-modal.ts — Modal for locating project images on project open.
-import { IMAGE_EXTS } from './constants.js';
+import { isImageName } from './constants.js';
+import { pickFolder } from './utils.js';
 //
 // Workflow:
 //   1. Caller supplies the list of missing image IDs and opens the modal.
@@ -160,25 +161,14 @@ export class ImageLoaderModal {
   // ---------------------------------------------------------------------------
 
   private async _selectFolder(): Promise<void> {
-    if ('showDirectoryPicker' in window) {
-      await this._selectFolderViaAPI();
+    const picked = await pickFolder();
+    if (!picked) return;
+    if (picked.kind === 'handle') {
+      void this._onFolderPicked?.(picked.handle);
+      await this.scanHandle(picked.handle);
     } else {
-      await this._selectFolderViaInput();
+      await this._processFileList(picked.files);
     }
-  }
-
-  private async _selectFolderViaAPI(): Promise<void> {
-    let dirHandle: FileSystemDirectoryHandle;
-    try {
-      dirHandle = await (window as typeof window & {
-        showDirectoryPicker(opts?: object): Promise<FileSystemDirectoryHandle>;
-      }).showDirectoryPicker({ mode: 'read' });
-    } catch {
-      return; // user cancelled
-    }
-
-    void this._onFolderPicked?.(dirHandle);
-    await this.scanHandle(dirHandle);
   }
 
   /** Recursively scan a directory handle and link every matching pending
@@ -215,20 +205,6 @@ export class ImageLoaderModal {
     console.info(`[images] scanned ${files.length} photos in “${dirHandle.name}” and linked ${linked} in ${Math.round(performance.now() - t0)} ms`);
   }
 
-  private _selectFolderViaInput(): Promise<void> {
-    return new Promise((resolve) => {
-      const input = document.createElement('input');
-      input.type  = 'file';
-      (input as HTMLInputElement & { webkitdirectory: boolean }).webkitdirectory = true;
-      input.addEventListener('change', () => {
-        if (!input.files || input.files.length === 0) { resolve(); return; }
-        void this._processFileList(input.files).then(resolve);
-      });
-      input.addEventListener('cancel', () => resolve());
-      input.click();
-    });
-  }
-
   private async _processFileList(files: FileList): Promise<void> {
     this.selectBtn.disabled   = true;
     this.continueBtn.disabled = true;
@@ -241,7 +217,7 @@ export class ImageLoaderModal {
     const byName = new Map<string, File>();
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      if (!IMAGE_EXTS.some(ext => file.name.toLowerCase().endsWith(ext))) continue;
+      if (!isImageName(file.name)) continue;
       const relPath   = file.webkitRelativePath;
       const prefixLen = relPath.indexOf('/') + 1;
       byPath.set(relPath.slice(prefixLen), file);
@@ -295,7 +271,7 @@ export class ImageLoaderModal {
             for await (const [name, handle] of (dir as unknown as DirEntries)) {
               if (handle.kind === 'directory') {
                 queue.push([handle as FileSystemDirectoryHandle, `${prefix}${name}/`]);
-              } else if (IMAGE_EXTS.some(ext => name.toLowerCase().endsWith(ext))) {
+              } else if (isImageName(name)) {
                 files.push([prefix + name, handle as FileSystemFileHandle]);
               }
             }

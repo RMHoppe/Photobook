@@ -21,6 +21,7 @@ import { getPrintShopSpec } from './print-shop-specs.js';
 import { buildZip, type ZipEntry } from './zip.js';
 import type { ImageFileSource } from './export.js';
 import { showToast } from './toast.js';
+import { CancelledError, downloadBlob, isCancelled } from './utils.js';
 
 type ExportKind = 'pdf' | 'cewe';
 
@@ -225,7 +226,7 @@ export class ExportDialog {
       const used = [...getUsedImageIds(editor)];
       let done = 0;
       for (const id of used) {
-        if (signal.aborted) throw new Error('Export cancelled');
+        if (signal.aborted) throw new CancelledError();
         const dims = await ensureDimensions(id).catch(() => null);
         if (dims) editor.register_image_size(id, dims[0], dims[1]);
         setProgress(0.1 * (++done / Math.max(1, used.length)));
@@ -255,12 +256,7 @@ export class ExportDialog {
       ];
       const zip = await buildZip(entries, f => setProgress(0.1 + 0.9 * f), signal);
 
-      const url = URL.createObjectURL(zip);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${name} (CEWE).zip`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      downloadBlob(zip, `${name} (CEWE).zip`);
 
       const warnings = [...res.warnings];
       if (missing.length > 0) {
@@ -269,10 +265,9 @@ export class ExportDialog {
       }
       this.showResult(name, product, res.normalPages, warnings);
     } catch (err) {
-      const msg = (err as Error).message;
-      if (msg !== 'Export cancelled') {
+      if (!isCancelled(err)) {
         console.error('CEWE export failed', err);
-        showToast('CEWE export failed: ' + msg, 'error');
+        showToast('CEWE export failed: ' + (err as Error).message, 'error');
       }
     } finally {
       this.abort = null;

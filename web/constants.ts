@@ -33,6 +33,15 @@ export const DECODE_CONCURRENCY = 4;
 /** Image file extensions recognised by the sidebar and image-loader modal. */
 export const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif'] as const;
 
+/** True when `name` has one of IMAGE_EXTS, the formats the app decodes. */
+export function isImageName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return IMAGE_EXTS.some(ext => lower.endsWith(ext));
+}
+
+/** Delay before an edited panel or tool-dialog field is applied. */
+export const EDIT_DEBOUNCE_MS = 150;
+
 /** Byte budget for the canvas decoded-image cache (LRU-evicted). */
 export const CANVAS_IMAGE_BUDGET_BYTES = 192 * 1024 * 1024;
 

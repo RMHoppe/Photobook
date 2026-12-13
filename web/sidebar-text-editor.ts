@@ -3,6 +3,7 @@
 import type { TextElement } from './types.js';
 import { DEFAULT_FONT_FAMILY } from './fonts.js';
 import { debounce } from './utils.js';
+import { EDIT_DEBOUNCE_MS } from './constants.js';
 import { bindInputs, setAutoNumField, fontFamilyOptions, setFontFamilySelect } from './ui-fields.js';
 
 export class TextElementEditor {
@@ -269,5 +270,5 @@ export class TextElementEditor {
       rotation_deg: gNum('rotation_deg'),
     };
     this.onChange(updated);
-  }, 150);
+  }, EDIT_DEBOUNCE_MS);
 }

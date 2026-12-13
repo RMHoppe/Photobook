@@ -4,6 +4,7 @@
 import { numField } from './ui-fields.js';
 import { SidesEditor } from './margin-mode-controller.js';
 import { debounce } from './utils.js';
+import { EDIT_DEBOUNCE_MS } from './constants.js';
 import type { InnerGaps } from './types.js';
 
 export class InnerGapDialog {
@@ -51,5 +52,5 @@ export class InnerGapDialog {
 
   private _emitDebounced = debounce(() => {
     this._onChange(this._gaps.read());
-  }, 120);
+  }, EDIT_DEBOUNCE_MS);
 }

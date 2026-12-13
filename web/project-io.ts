@@ -7,6 +7,7 @@
 // Image data is NOT embedded — images must be re-linked via the image folder picker.
 
 import type { PhotobookEditor } from './pkg/photobook_core.js';
+import { downloadBlob } from './utils.js';
 
 export interface SaveFile {
   format: 'photobook';
@@ -96,11 +97,7 @@ export async function saveProject(documentJson: string, name = 'project'): Promi
   }
 
   // Fallback: trigger a browser download.
-  const blob = new Blob([content], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = Object.assign(document.createElement('a'), { href: url, download: `${filename}.photobook` });
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadBlob(new Blob([content], { type: 'application/json' }), `${filename}.photobook`);
   return { ok: true, handle: null, name: filename };
 }
 

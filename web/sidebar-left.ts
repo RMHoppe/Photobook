@@ -46,11 +46,12 @@ import { ensureSignature, cachedSignature, groupSimilar, similarityAvailable, SI
 import type { ImageSource, SimilarityLevel } from './types.js';
 import { IMAGE_DRAG_MIME } from './image-drop.js';
 import { decodeProxy, headerDims } from './proxy-decode.js';
-import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, IMAGE_EXTS, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
+import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, isImageName, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
 import { LruCache, rasterBytes } from './lru.js';
 import { workerClient } from './worker-client.js';
 import type { DecodeReply, DecodeRequest } from './decode-worker.js';
 import { desktopImageId, exportUrl } from './desktop.js';
+import { pickFolder } from './utils.js';
 
 /** Image browser order: file name (natural: IMG_2 before IMG_10), capture
  *  time (EXIF, else file time, as auto-layout reads it) or file size. */
@@ -264,33 +265,10 @@ export class ImageSidebar {
   }
 
   async openFolder(): Promise<void> {
-    if ('showDirectoryPicker' in window) {
-      let dirHandle: FileSystemDirectoryHandle;
-      try {
-        dirHandle = await (window as typeof window & {
-          showDirectoryPicker(opts?: object): Promise<FileSystemDirectoryHandle>;
-        }).showDirectoryPicker({ mode: 'read' });
-      } catch {
-        return; // user cancelled
-      }
-      await this.openFolderHandle(dirHandle);
-    } else {
-      await this._openFolderViaInput();
-    }
-  }
-
-  private _openFolderViaInput(): Promise<void> {
-    return new Promise((resolve) => {
-      const input = document.createElement('input');
-      input.type = 'file';
-      (input as HTMLInputElement & { webkitdirectory: boolean }).webkitdirectory = true;
-      input.addEventListener('change', () => {
-        if (!input.files || input.files.length === 0) { resolve(); return; }
-        void this.openFolderFallback(input.files).then(resolve);
-      });
-      input.addEventListener('cancel', () => resolve());
-      input.click();
-    });
+    const picked = await pickFolder();
+    if (!picked) return;
+    if (picked.kind === 'handle') await this.openFolderHandle(picked.handle);
+    else await this.openFolderFallback(picked.files);
   }
 
   /** Load a directory handle already acquired via showDirectoryPicker. */
@@ -329,7 +307,7 @@ export class ImageSidebar {
 
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      if (!IMAGE_EXTS.some(ext => file.name.toLowerCase().endsWith(ext))) continue;
+      if (!isImageName(file.name)) continue;
       const relPath   = file.webkitRelativePath;
       const prefixLen = relPath.indexOf('/') + 1;
       const id = relPath.slice(prefixLen); // strip "rootFolder/" prefix
@@ -442,7 +420,7 @@ export class ImageSidebar {
       if (handle.kind === 'directory') {
         subDirs.push({ name, handle: handle as FileSystemDirectoryHandle });
       } else if (handle.kind === 'file') {
-        if (!IMAGE_EXTS.some(ext => name.toLowerCase().endsWith(ext))) continue;
+        if (!isImageName(name)) continue;
         pendingFiles.push({ name, fileHandle: handle as FileSystemFileHandle });
       }
     }

@@ -13,6 +13,7 @@ import { showToast } from '../toast.js';
 import { readPodOrders, upsertPodOrder, type PodOrderRecord } from '../persist.js';
 import type { OrderProvider, ProviderProduct, Quote, OrderPhase } from './provider.js';
 import { getOrderTarget, getProvider, isSimulated } from './registry.js';
+import { downloadBlob, isCancelled } from '../utils.js';
 
 type View = 'configure' | 'working' | 'checkout' | 'exported' | 'error';
 
@@ -289,16 +290,12 @@ export class OrderDialog {
         signal: this.abort.signal,
       });
       for (const pdf of pdfs) {
-        const url = URL.createObjectURL(new Blob([pdf.bytes as unknown as BlobPart], { type: 'application/pdf' }));
-        const a = Object.assign(document.createElement('a'), { href: url, download: pdf.name });
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        downloadBlob(new Blob([pdf.bytes as unknown as BlobPart], { type: 'application/pdf' }), pdf.name);
       }
       this.view = 'exported';
       this._renderNew();
     } catch (err) {
-      const cancelled = (err as Error).name === 'AbortError' || (err as Error).message === 'Export cancelled';
-      if (cancelled) {
+      if (isCancelled(err)) {
         this.view = 'configure';
         this._renderNew();
         this._scheduleQuote(0);
@@ -390,9 +387,7 @@ export class OrderDialog {
       this.view = 'checkout';
       this._renderNew();
     } catch (err) {
-      const cancelled = (err as Error).name === 'AbortError'
-        || (err as Error).message === 'Export cancelled';
-      if (cancelled) {
+      if (isCancelled(err)) {
         this.view = 'configure';
         this._renderNew();
         this._scheduleQuote(0);

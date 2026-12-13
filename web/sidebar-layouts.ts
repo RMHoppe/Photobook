@@ -13,6 +13,7 @@ import {
 } from './layout-library.js';
 import { readPrefs, writePrefs } from './persist.js';
 import { showToast } from './toast.js';
+import { downloadBlob } from './utils.js';
 
 export interface LayoutBrowserDeps {
   /** Page size and spacing the thumbnails are drawn for. */
@@ -221,12 +222,7 @@ export class LayoutBrowser {
 
   private _export(): void {
     if (!allLayouts().some(l => !l.builtin)) { showToast('You have no saved layouts yet.', 'info'); return; }
-    const blob = new Blob([exportCustomLayouts()], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'photobook-layouts.json';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    downloadBlob(new Blob([exportCustomLayouts()], { type: 'application/json' }), 'photobook-layouts.json');
   }
 
   private _import(): void {

@@ -4,6 +4,8 @@
 // an image drag from other drags (e.g. a spread-thumbnail reorder) during
 // `dragover`, when only the types — not the data — are readable.
 
+import { isImageName } from './constants.js';
+
 /** Drag type set by sidebar image tiles; the payload is a JSON array of image ids. */
 export const IMAGE_DRAG_MIME = 'application/x-photobook-images';
 
@@ -35,6 +37,9 @@ export function readImageDrop(dt: DataTransfer | null): ImageDropPayload | null 
     } catch { /* not JSON — a bare id */ }
     return { kind: 'ids', ids: [raw] };
   }
-  const files = Array.from(dt.files).filter(f => f.type.startsWith('image/'));
+  // The same rule as a folder scan: by extension, the formats the app decodes.
+  // An image/* MIME type alone would let HEIC, TIFF or BMP through, which no
+  // folder ever shows and the decoder can't read.
+  const files = Array.from(dt.files).filter(f => isImageName(f.name));
   return files.length > 0 ? { kind: 'files', files } : null;
 }

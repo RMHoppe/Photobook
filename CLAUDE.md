@@ -127,6 +127,7 @@ web/
   models/                       # SeetaFace face model (~1.2 MB, BSD-2; see models/README.md)
   toast.ts                      # Toast notification display
   ui-fields.ts                  # Reusable numeric field + toggle components
+  utils.ts                      # Shared UI helpers: debounce, pickFolder, downloadBlob, confirmDialog, CancelledError + isCancelled
   mobile.ts                     # In-browser WASM test runner (loaded by index.html below 1024 px instead of main.ts)
   exif.ts                       # Minimal EXIF reader (capture time + GPS) from JPEG APP1 / PNG eXIf
   desktop.ts                    # Desktop app integration (inert in the browser): native-dialog pickers, path-backed file/folder handles, absolute-path image ids, menu + OS file opening

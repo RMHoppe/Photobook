@@ -13,6 +13,7 @@ import { showToast } from './toast.js';
 import type { ExportedPdf, ExportWorkerTimings } from './export-worker.js';
 import type { ImageSource, SpreadPhases } from './types.js';
 import { getUsedImageIds } from './wasm-bridge.js';
+import { CancelledError, downloadBlob, isCancelled } from './utils.js';
 
 export type { ExportedPdf };
 
@@ -99,7 +100,7 @@ export interface GeneratePdfOptions {
   /** Overall progress 0..1 (input gathering ≈ 0–0.1, worker 0.1–1). */
   onProgress: (fraction: number) => void;
   /** Aborting kills the worker (a fresh one is created for the next run)
-   *  and rejects with Error('Export cancelled'). */
+   *  and rejects with a CancelledError. */
   signal?: AbortSignal;
 }
 
@@ -127,7 +128,7 @@ export async function generatePdfs(
   const fonts = await collectExportFonts(editor);
   const collectFontsMs = performance.now() - tFontsStart;
 
-  if (signal?.aborted) throw new Error('Export cancelled');
+  if (signal?.aborted) throw new CancelledError();
   onProgress(0.1);
 
   // --- Hand off to the worker. Files and Blobs are posted as handles (no
@@ -151,7 +152,7 @@ export async function generatePdfs(
     const onAbort = () => {
       cleanup();
       killWorker();
-      reject(new Error('Export cancelled'));
+      reject(new CancelledError());
     };
     const cleanup = () => {
       w.removeEventListener('message', onMessage);
@@ -203,19 +204,12 @@ export async function exportPdf(
 
     // --- Trigger downloads (two files for a split cover/body export) ---
     for (const pdf of pdfs) {
-      const blob = new Blob([pdf.bytes as unknown as BlobPart], { type: 'application/pdf' });
-      const url  = URL.createObjectURL(blob);
-      const a    = document.createElement('a');
-      a.href     = url;
-      a.download = pdf.name;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      downloadBlob(new Blob([pdf.bytes as unknown as BlobPart], { type: 'application/pdf' }), pdf.name);
     }
   } catch (err) {
-    const msg = (err as Error).message;
-    if (msg !== 'Export cancelled') {
+    if (!isCancelled(err)) {
       console.error('PDF export failed', err);
-      showToast('PDF export failed: ' + msg, 'error');
+      showToast('PDF export failed: ' + (err as Error).message, 'error');
     }
   } finally {
     btn.disabled    = false;

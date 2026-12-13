@@ -2,6 +2,7 @@
 
 import type { ProjectSettingsData, PageNumbering } from './types.js';
 import { debounce } from './utils.js';
+import { EDIT_DEBOUNCE_MS } from './constants.js';
 import { numField, wrapField, bindInputs, fontFamilyOptions, setFontFamilySelect } from './ui-fields.js';
 import { getPrintShopSpec, printShopOptionsHtml } from './print-shop-specs.js';
 export type { ProjectSettingsData };
@@ -354,7 +355,7 @@ export class ProjectSettingsPanel {
       start:     Math.round(num('pn-start', p.start)),
     };
     this.onPageNumbers(this._pn);
-  }, 150);
+  }, EDIT_DEBOUNCE_MS);
 
   private _applySpecSettings(s: Partial<ProjectSettingsData>): void {
     const num: [keyof ProjectSettingsData, string][] = [
@@ -460,5 +461,5 @@ export class ProjectSettingsPanel {
       cover_wrap_mm:      g('cover-wrap'),
       print_spec_id:      this.containerEl.querySelector<HTMLSelectElement>('#ps-print-spec')?.value ?? '',
     });
-  }, 150);
+  }, EDIT_DEBOUNCE_MS);
 }

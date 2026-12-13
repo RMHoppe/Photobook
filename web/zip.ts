@@ -6,6 +6,8 @@
 // otherwise never copied, so a book's worth of photos is not held in memory.
 // No ZIP64: entries and the archive must stay below 4 GiB.
 
+import { CancelledError } from './utils.js';
+
 export interface ZipEntry {
   /** Path inside the archive, '/'-separated. */
   name: string;
@@ -27,7 +29,7 @@ export async function crc32(blob: Blob, onBytes?: (n: number) => void, signal?: 
   let c = 0xffffffff;
   const reader = blob.stream().getReader();
   for (;;) {
-    if (signal?.aborted) { await reader.cancel(); throw new Error('Export cancelled'); }
+    if (signal?.aborted) { await reader.cancel(); throw new CancelledError(); }
     const { done, value } = await reader.read();
     if (done) break;
     for (let i = 0; i < value.length; i++) c = CRC_TABLE[(c ^ value[i]) & 0xff] ^ (c >>> 8);

@@ -9,6 +9,7 @@ import { BoxModelEditor, DividerPanel, ProjectSettingsPanel, SpreadSettingsPanel
 import type { ProjectSettingsData, SpreadSettingsData } from './sidebar-right.js';
 import { Footer } from './footer.js';
 import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
+import { confirmDialog, type ConfirmButton } from './utils.js';
 import { idleMode, splitPreviewMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
 import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, getBoxModel, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, type PageLayoutRequest} from './wasm-bridge.js';
@@ -1188,20 +1189,6 @@ const autoLayoutDialog = new AutoLayoutDialog({
 
 let footerSpreadSelected = false;
 
-const deleteSpreadDialog = document.createElement('dialog');
-deleteSpreadDialog.className = 'confirm-dialog';
-deleteSpreadDialog.innerHTML = `
-  <p>Delete this spread?</p>
-  <div class="confirm-dialog-actions">
-    <button id="btn-dsd-cancel">Cancel</button>
-    <button id="btn-dsd-confirm" class="btn-danger">Delete</button>
-  </div>
-`;
-document.body.appendChild(deleteSpreadDialog);
-
-deleteSpreadDialog.querySelector('#btn-dsd-cancel')!.addEventListener('click', () => {
-  deleteSpreadDialog.close();
-});
 // Page-count rule feedback when adding/removing spreads is blocked.
 function addPageChecked(): boolean {
   if (editor.add_page()) return true;
@@ -1209,8 +1196,18 @@ function addPageChecked(): boolean {
   return false;
 }
 
-deleteSpreadDialog.querySelector('#btn-dsd-confirm')!.addEventListener('click', () => {
-  deleteSpreadDialog.close();
+let deleteSpreadDialogOpen = false;
+
+/** Ask before deleting the current spread, then delete it. */
+async function confirmDeleteSpread(): Promise<void> {
+  if (deleteSpreadDialogOpen) return;
+  deleteSpreadDialogOpen = true;
+  const choice = await confirmDialog('Delete this spread?', [
+    { id: 'cancel', label: 'Cancel' },
+    { id: 'delete', label: 'Delete', className: 'btn-danger' },
+  ]);
+  deleteSpreadDialogOpen = false;
+  if (choice !== 'delete') return;
   const idx = footer.currentIdx;
   undoManager.snapshot();
   if (!editor.remove_page(idx)) {
@@ -1218,48 +1215,10 @@ deleteSpreadDialog.querySelector('#btn-dsd-confirm')!.addEventListener('click', 
   }
   footerSpreadSelected = false;
   commit();
-});
-
-const cannotDeleteDialog = document.createElement('dialog');
-cannotDeleteDialog.className = 'confirm-dialog';
-cannotDeleteDialog.innerHTML = `
-  <p id="cannot-delete-msg"></p>
-  <div class="confirm-dialog-actions">
-    <button id="btn-cdd-ok">OK</button>
-  </div>
-`;
-document.body.appendChild(cannotDeleteDialog);
-cannotDeleteDialog.querySelector('#btn-cdd-ok')!.addEventListener('click', () => {
-  cannotDeleteDialog.close();
-});
-
-const fontAccessWarningDialog = document.createElement('dialog');
-fontAccessWarningDialog.className = 'confirm-dialog';
-fontAccessWarningDialog.innerHTML = `
-  <p id="font-warning-msg"></p>
-  <div class="confirm-dialog-actions">
-    <button id="btn-faw-ok">OK</button>
-  </div>
-`;
-document.body.appendChild(fontAccessWarningDialog);
-fontAccessWarningDialog.querySelector('#btn-faw-ok')!.addEventListener('click', () => {
-  fontAccessWarningDialog.close();
-});
+}
 
 // Preflight dialog — shown before export when the document violates the
 // selected print-shop spec (or the default low-DPI rule).
-const preflightDialog = document.createElement('dialog');
-preflightDialog.className = 'confirm-dialog preflight-dialog';
-preflightDialog.innerHTML = `
-  <p id="pf-summary"></p>
-  <ul id="pf-list"></ul>
-  <div class="confirm-dialog-actions">
-    <button id="btn-pf-cancel">Cancel</button>
-    <button id="btn-pf-continue">Export anyway</button>
-  </div>
-`;
-document.body.appendChild(preflightDialog);
-
 interface PreflightDialogOptions {
   /** Label of the proceed button ("Export anyway" / "Order anyway"). */
   continueLabel: string;
@@ -1272,49 +1231,31 @@ function showPreflightDialog(
   issues: PreflightIssue[],
   opts: PreflightDialogOptions = { continueLabel: 'Export anyway', allowContinueOnError: true },
 ): Promise<boolean> {
-  const summary = preflightDialog.querySelector<HTMLElement>('#pf-summary')!;
-  const list    = preflightDialog.querySelector<HTMLUListElement>('#pf-list')!;
   const errors  = issues.filter(i => i.severity === 'error').length;
   const blocked = errors > 0 && !opts.allowContinueOnError;
-  summary.textContent = blocked
+  const summary = blocked
     ? `Preflight found ${issues.length} issue${issues.length === 1 ? '' : 's'} — ${errors} must be fixed before ordering:`
     : errors > 0
       ? `Preflight found ${issues.length} issue${issues.length === 1 ? '' : 's'} — ${errors} would likely be rejected by the print shop:`
       : `Preflight found ${issues.length} warning${issues.length === 1 ? '' : 's'}:`;
+  const list = document.createElement('ul');
   list.replaceChildren(...issues.map(i => {
     const li = document.createElement('li');
     li.className = i.severity === 'error' ? 'pf-error' : 'pf-warning';
     li.textContent = i.message;
     return li;
   }));
-  const continueBtn = preflightDialog.querySelector<HTMLButtonElement>('#btn-pf-continue')!;
-  continueBtn.textContent = opts.continueLabel;
-  continueBtn.hidden = blocked;
-  return new Promise<boolean>((resolve) => {
-    const done = (ok: boolean) => { cleanup(); preflightDialog.close(); resolve(ok); };
-    const onCancel   = () => done(false);
-    const onContinue = () => done(true);
-    const onClose    = () => done(false);
-    const cleanup = () => {
-      preflightDialog.querySelector('#btn-pf-cancel')!.removeEventListener('click', onCancel);
-      preflightDialog.querySelector('#btn-pf-continue')!.removeEventListener('click', onContinue);
-      preflightDialog.removeEventListener('cancel', onClose);
-    };
-    preflightDialog.querySelector('#btn-pf-cancel')!.addEventListener('click', onCancel);
-    preflightDialog.querySelector('#btn-pf-continue')!.addEventListener('click', onContinue);
-    preflightDialog.addEventListener('cancel', onClose);
-    preflightDialog.showModal();
-  });
+  const buttons: Array<ConfirmButton<'cancel' | 'continue'>> = [{ id: 'cancel', label: 'Cancel' }];
+  if (!blocked) buttons.push({ id: 'continue', label: opts.continueLabel });
+  return confirmDialog(summary, buttons, { className: 'preflight-dialog', content: list })
+    .then(choice => choice === 'continue');
 }
 
 function showFontAccessWarning(code: 'not_supported' | 'denied'): void {
-  const msg = fontAccessWarningDialog.querySelector<HTMLElement>('#font-warning-msg')!;
-  if (code === 'not_supported') {
-    msg.textContent = 'Your browser does not support the Local Font Access API. This feature is currently available in Chrome and Edge.';
-  } else {
-    msg.textContent = 'Permission to access local fonts was denied. You can allow access in your browser\'s site settings.';
-  }
-  fontAccessWarningDialog.showModal();
+  void confirmDialog(code === 'not_supported'
+    ? 'Your browser does not support the Local Font Access API. This feature is currently available in Chrome and Edge.'
+    : 'Permission to access local fonts was denied. You can allow access in your browser\'s site settings.',
+    [{ id: 'ok', label: 'OK' }]);
 }
 
 /** Why the current spread can't be deleted, or null when deletion is allowed. */
@@ -1984,7 +1925,7 @@ document.addEventListener('keydown', (e) => {
     case 'Delete':
     case 'Backspace': {
       if (footerSpreadSelected && editor.can_remove_page(footer.currentIdx)) {
-        deleteSpreadDialog.showModal();
+        void confirmDeleteSpread();
         break;
       }
       if (renderer.selectedTextIds.size > 0) {
@@ -2212,10 +2153,9 @@ document.getElementById('btn-add-spread')!.addEventListener('click', () => {
 document.getElementById('btn-remove-spread')!.addEventListener('click', () => {
   const reason = spreadDeleteBlockReason();
   if (reason === null) {
-    deleteSpreadDialog.showModal();
+    void confirmDeleteSpread();
   } else {
-    cannotDeleteDialog.querySelector<HTMLElement>('#cannot-delete-msg')!.textContent = reason;
-    cannotDeleteDialog.showModal();
+    void confirmDialog(reason, [{ id: 'ok', label: 'OK' }]);
   }
 });
 

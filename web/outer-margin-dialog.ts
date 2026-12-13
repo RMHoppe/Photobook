@@ -4,6 +4,7 @@
 import { numField } from './ui-fields.js';
 import { SidesEditor, sidesModes, sidesValues, type Sides, type SideKey } from './margin-mode-controller.js';
 import { debounce } from './utils.js';
+import { EDIT_DEBOUNCE_MS } from './constants.js';
 
 export class OuterMarginDialog {
   private readonly _el: HTMLElement;
@@ -39,5 +40,5 @@ export class OuterMarginDialog {
 
   private _emitDebounced = debounce(() => {
     this._onChange(this._sides.read());
-  }, 120);
+  }, EDIT_DEBOUNCE_MS);
 }

@@ -5,6 +5,7 @@
 
 import type { BoxModel } from './types.js';
 import { debounce } from './utils.js';
+import { EDIT_DEBOUNCE_MS } from './constants.js';
 import { numField, numFieldWithDice, colorField, selectField, bindInputs, setNumField, readNumField } from './ui-fields.js';
 import { SidesEditor, sidesModes, sidesValues, type Sides, type SideKey } from './margin-mode-controller.js';
 
@@ -401,5 +402,5 @@ export class BoxModelEditor {
       opacity: this._gOffset('opacity'),
     };
     this.onChange(JSON.stringify(bm));
-  }, 150);
+  }, EDIT_DEBOUNCE_MS);
 }

@@ -4,6 +4,7 @@ import type { BoundaryGap, MultiDividerGaps } from './types.js';
 import { SidesEditor, type KeyValues } from './margin-mode-controller.js';
 import { numField } from './ui-fields.js';
 import { debounce } from './utils.js';
+import { EDIT_DEBOUNCE_MS } from './constants.js';
 
 /** A divider's gap is two half-gaps, one per side of the line: above/below a
  *  horizontal divider, left/right of a vertical one. */
@@ -79,7 +80,7 @@ export class DividerPanel {
         h: { a: g.top,  b: g.bottom },
         v: { a: g.left, b: g.right },
       });
-    }, 150);
+    }, EDIT_DEBOUNCE_MS);
     gaps.bind(this.containerEl, () => emit());
   }
 
