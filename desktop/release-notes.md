@@ -24,7 +24,7 @@ To update, install the new version over the old one. Your projects and settings 
 
 These builds are not signed, so the operating system asks you to confirm the first start.
 
-**macOS.** Open the `.dmg` and drag Photobook into Applications. Open it once; macOS says it cannot check the app. Then go to **System Settings → Privacy & Security**, click **Open Anyway** next to the message about Photobook, and confirm with your password. After that the app opens normally.
+**macOS.** Open the `.dmg` and drag Photobook into Applications. Open it once; macOS says it cannot check the app. Then go to **System Settings → Privacy & Security**, click **Open Anyway** next to the message about Photobook, and confirm with your password. After that the app opens normally. On macOS 11 Big Sur the same button is in **System Preferences → Security & Privacy → General**, or Control-click the app in Applications, choose **Open** and confirm.
 
 **Windows.** Run the installer. If SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**.
 
