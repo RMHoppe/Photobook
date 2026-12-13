@@ -5,12 +5,14 @@
 // page-count rules (enforced when adding/removing spreads). Onboarding a new
 // print shop means adding one entry here with the values from their spec sheet.
 //
-// The peecho-layflat entry is taken from a real spec sheet
-// (pod/peecho/File specs - Layflat Book.pdf); the other entries are generic
-// starting points to be replaced with real shop specs as shops are onboarded.
+// The Peecho and CEWE presets are generated from their shops' catalogues
+// (pod/peecho-catalog.ts, cewe-catalog.ts), one per product line and size or
+// per format; the generic entries are starting points to be replaced with
+// real shop specs as shops are onboarded.
 
 import type { PrintShopSpec, PreflightRules } from './types.js';
 import { CEWE_FORMATS, CEWE_PRODUCTS } from './cewe-catalog.js';
+import { PEECHO_OFFERINGS, peechoSizes, type PeechoCategory } from './pod/peecho-catalog.js';
 
 /** Rules used when no preset is selected: only warn about very low DPI. */
 export const DEFAULT_PREFLIGHT_RULES: PreflightRules = {
@@ -21,104 +23,86 @@ export const DEFAULT_PREFLIGHT_RULES: PreflightRules = {
   check_gutter: true,
 };
 
+/** The structural settings of each Peecho product line, which the catalogue
+ *  does not carry. Sizes and page limits come from PEECHO_OFFERINGS.
+ *
+ *  Peecho takes one PDF of single pages with the front cover first and the
+ *  back cover last, and generates the spine, blanks, bleed and cut marks
+ *  itself (content size = book size, RGB, 300 dpi, 10 mm safe margin). The
+ *  layflat's PDF page 2 is the first right-hand book page and its
+ *  second-to-last page a left-hand one, which is the endpapers option; for
+ *  hard- and softcovers Peecho adds the inside covers and binding sheets
+ *  itself, so endpapers stay off. Sources are Peecho's "File set up
+ *  guidelines" for each line (pod/peecho/). */
+const PEECHO_LINES: { category: PeechoCategory; name: string; endpapers: boolean; check_gutter: boolean }[] = [
+  { category: 'layflat',   name: 'Layflat',   endpapers: true,  check_gutter: false },  // no inner margin
+  { category: 'hardcover', name: 'Hardcover', endpapers: false, check_gutter: true },
+  { category: 'softcover', name: 'Softcover', endpapers: false, check_gutter: true },
+];
+
+/** Size of the presets saved before they were generated per size: their ids
+ *  carry no size suffix, so projects that store them keep resolving. */
+const PEECHO_LEGACY_SIZE = { widthMm: 297, heightMm: 210 };
+
+function peechoSizeLabel(w: number, h: number): string {
+  const named: Record<string, string> = {
+    '297x210': 'A4 landscape', '210x297': 'A4 portrait',
+    '210x148': 'A5 landscape', '148x210': 'A5 portrait',
+    '280x216': 'Letter landscape', '216x280': 'Letter portrait',
+  };
+  const kind = named[`${w}x${h}`] ?? (w === h ? (w > 250 ? 'Large square' : 'Square') : `${w}×${h} mm`);
+  return `${kind} (${w}×${h} mm)`;
+}
+
+/** One preset per Peecho product line and page size. Peecho counts PDF pages
+ *  including both covers, while the page-count rules count interior pages
+ *  (content spreads × 2, endpaper halves included). With endpapers the two
+ *  skipped endpaper blanks cancel against the two cover pages, so the PDF has
+ *  exactly the interior pages; without, it has two more. A size offered in
+ *  several page ranges (standard, ">300 pgs" and luxury variants) gets the
+ *  union of their ranges, which the catalogue keeps contiguous; the quote
+ *  picks the matching variant for the actual page count. */
+function peechoSpecs(): PrintShopSpec[] {
+  const isLegacy = (size: { widthMm: number; heightMm: number }) =>
+    size.widthMm === PEECHO_LEGACY_SIZE.widthMm && size.heightMm === PEECHO_LEGACY_SIZE.heightMm;
+  return PEECHO_LINES.flatMap(line => peechoSizes(line.category)
+    // The legacy size first (the default), the others in catalogue order.
+    .sort((a, b) => Number(isLegacy(b)) - Number(isLegacy(a)))
+    .map((size): PrintShopSpec => {
+      const offerings = PEECHO_OFFERINGS.filter(o => o.category === line.category
+        && o.widthMm === size.widthMm && o.heightMm === size.heightMm);
+      const coverPages = line.endpapers ? 0 : 2;
+      const legacy = isLegacy(size);
+      return {
+        id: legacy ? `peecho-${line.category}` : `peecho-${line.category}-${size.widthMm}x${size.heightMm}`,
+        name: `Peecho — ${line.name}, ${peechoSizeLabel(size.widthMm, size.heightMm)}`,
+        order: { providerId: 'peecho', productId: line.category },
+        settings: {
+          page_width_mm: size.widthMm,
+          page_height_mm: size.heightMm,
+          bleed_mm: 0,
+          safe_zone_mm: 10,
+          print_dpi: 300,
+          endpapers: line.endpapers,
+          export_crop_marks: false,
+          export_split_cover: false,
+          export_body_pages: true,
+          export_cover_pages: true,
+          cover_wrap_mm: 0,
+        },
+        rules: {
+          min_effective_dpi: 200,  // the spec asks for 300 dpi; warn below 200
+          min_interior_pages: Math.min(...offerings.map(o => o.minPages)) - coverPages,
+          max_interior_pages: Math.max(...offerings.map(o => o.maxPages)) - coverPages,
+          page_count_multiple_of: 2,  // Peecho requires an even PDF page count
+          check_gutter: line.check_gutter,
+        },
+      };
+    }));
+}
+
 export const PRINT_SHOP_SPECS: PrintShopSpec[] = [
-  {
-    // Source: Peecho "Layflat photo books — File set up guidelines".
-    // One PDF of single pages: front cover first, back cover last (Peecho
-    // generates the spine, blanks, bleed and cut marks themselves). Content
-    // size = book size (no bleed), RGB, 300 dpi, 10 mm safe margin on the
-    // outside edges only (layflat — no gutter margin), 18–122 PDF pages.
-    // Page 2 of the PDF is the first right-hand book page and the
-    // second-to-last page is a left-hand page, which matches the endpapers
-    // option, so it is enabled here.
-    id: 'peecho-layflat',
-    name: 'Peecho — Layflat photo book',
-    order: { providerId: 'peecho', productId: 'layflat' },
-    settings: {
-      page_width_mm: 297,   // A4 landscape; 210×210 and 297×297 are also offered
-      page_height_mm: 210,
-      bleed_mm: 0,
-      safe_zone_mm: 10,
-      print_dpi: 300,
-      endpapers: true,
-      export_crop_marks: false,
-      export_split_cover: false,
-      export_body_pages: true,
-      export_cover_pages: true,
-      cover_wrap_mm: 0,
-    },
-    rules: {
-      min_effective_dpi: 200,      // spec asks for 300 dpi; warn below 200
-      // Peecho counts PDF pages (18–122). With endpapers on, exported PDF
-      // pages = interior pages exactly: the two endpaper blanks that are
-      // skipped cancel against the two cover pages.
-      min_interior_pages: 18,
-      max_interior_pages: 122,
-      page_count_multiple_of: 2,
-      check_gutter: false,         // layflat: no inner margin required
-    },
-  },
-  {
-    // Source: Peecho "Hardcover photo books — File set up guidelines".
-    // Same single-file/single-pages/cover-as-front-and-back-pages structure as
-    // the layflat, but WITHOUT endpapers: Peecho adds blank inside-cover pages
-    // and binding sheets themselves. 24–500 total PDF pages including covers
-    // (even number); interior pages = total - 2.
-    id: 'peecho-hardcover',
-    name: 'Peecho — Hardcover photo book',
-    order: { providerId: 'peecho', productId: 'hardcover' },
-    settings: {
-      page_width_mm: 297,   // A4 landscape; also A5, Letter, 210×210, 294×294
-      page_height_mm: 210,
-      bleed_mm: 0,
-      safe_zone_mm: 10,
-      print_dpi: 300,
-      endpapers: false,     // Peecho adds binding sheets and inner covers
-      export_crop_marks: false,
-      export_split_cover: false,
-      export_body_pages: true,
-      export_cover_pages: true,
-      cover_wrap_mm: 0,
-    },
-    rules: {
-      min_effective_dpi: 200,
-      // Peecho counts total PDF pages (24–500). Without endpapers, exported
-      // pages = interior_page_count + 2 (covers). So interior rules = total - 2.
-      min_interior_pages: 22,
-      max_interior_pages: 498,
-      page_count_multiple_of: 2,
-      check_gutter: true,   // bound book: keep content away from spine
-    },
-  },
-  {
-    // Source: Peecho "Softcover photo books — File set up guidelines".
-    // Same structure as the hardcover preset. 20–300 total PDF pages including
-    // covers (even number); interior pages = total - 2.
-    id: 'peecho-softcover',
-    name: 'Peecho — Softcover photo book',
-    order: { providerId: 'peecho', productId: 'softcover' },
-    settings: {
-      page_width_mm: 297,   // A4 landscape; also A5, A5 portrait, A4 portrait, 210×210
-      page_height_mm: 210,
-      bleed_mm: 0,
-      safe_zone_mm: 10,
-      print_dpi: 300,
-      endpapers: false,     // Peecho adds blank inside-cover pages
-      export_crop_marks: false,
-      export_split_cover: false,
-      export_body_pages: true,
-      export_cover_pages: true,
-      cover_wrap_mm: 0,
-    },
-    rules: {
-      min_effective_dpi: 200,
-      // Peecho counts total PDF pages (20–300). interior rules = total - 2.
-      min_interior_pages: 18,
-      max_interior_pages: 298,
-      page_count_multiple_of: 2,
-      check_gutter: true,
-    },
-  },
+  ...peechoSpecs(),
   {
     id: 'generic-digital',
     name: 'Generic digital print (spreads)',

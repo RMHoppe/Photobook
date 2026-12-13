@@ -8,7 +8,7 @@ The shop prints, ships, and handles payment. Your photos and the finished PDF st
 
 ## How to order
 
-1. **Pick a print-on-demand preset** in **Project Settings → Print shop preset** (for example *Peecho — Layflat photo book*). Presets configure the page setup the shop expects and unlock the **Order Book** button in the toolbar. Generic presets are download-only.
+1. **Pick a print-on-demand preset** in **Project Settings → Print shop preset** (for example *Peecho — Layflat, A4 landscape*; there is one preset per product and page size). Presets configure the page setup the shop expects and unlock the **Order Book** button in the toolbar. Generic presets are download-only.
 2. **Design your book.** The preset enforces the shop's page-count limits while you add or remove spreads.
 3. Click **Order Book**. The pre-flight check runs first — unlike a plain export, problems the shop would reject (wrong page count, for example) **block ordering** until fixed. Warnings (low-resolution images, text near the trim) still let you continue.
 4. **Review the order**: product, page size, page count, options (paper type, finish), and a live price estimate. The final price including shipping and taxes is always shown at checkout.
