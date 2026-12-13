@@ -108,7 +108,10 @@ function readablePath(webP) {
 function contentSecurityPolicy(html) {
   const hashes = [];
   for (const m of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)) {
-    hashes.push(`'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
+    // The HTML parser turns CRLF/CR into LF before the browser hashes an inline
+    // script, so hash the same text (a CRLF checkout would otherwise block it).
+    const source = m[1].replace(/\r\n?/g, '\n');
+    hashes.push(`'sha256-${crypto.createHash('sha256').update(source).digest('base64')}'`);
   }
   return [
     "default-src 'self'",
