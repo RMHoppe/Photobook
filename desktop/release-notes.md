@@ -1,0 +1,27 @@
+<!-- Template for the draft release the desktop workflow creates.
+     {{VERSION}} is replaced by the tag's version. Add what changed below
+     before publishing the draft. -->
+
+## What's new
+
+- 
+
+## Download
+
+| Computer | File |
+|---|---|
+| Mac with Apple silicon (M1 or newer) | `Photobook-{{VERSION}}-mac-arm64.dmg` |
+| Mac with an Intel processor | `Photobook-{{VERSION}}-mac-x64.dmg` |
+| Windows 10 or 11 | `Photobook-{{VERSION}}-win-x64-setup.exe` |
+
+To update, install the new version over the old one. Your projects and settings are kept.
+
+## First start
+
+These builds are not signed, so the operating system asks you to confirm the first start.
+
+**macOS.** Open the `.dmg` and drag Photobook into Applications. Open it once; macOS says it cannot check the app. Then go to **System Settings → Privacy & Security**, click **Open Anyway** next to the message about Photobook, and confirm with your password. After that the app opens normally.
+
+**Windows.** Run the installer. If SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**.
+
+The web version at https://rmhoppe.github.io/Photobook/ needs no installation.

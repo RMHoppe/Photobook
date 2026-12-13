@@ -1843,6 +1843,9 @@ button.primary:hover { background: #5a9fe8; }
 }
 .start-card .start-link:hover { color: var(--text); }
 .start-privacy { margin: 28px 0 0; font-size: 11px; color: var(--text-muted); opacity: 0.7; }
+.start-desktop { margin: 6px 0 0; font-size: 11px; color: var(--text-muted); opacity: 0.7; }
+.start-desktop a { color: inherit; }
+.start-desktop a:hover { color: var(--text); }
 
 /* ---- Mobile landing page ---- */
 #mobile-landing { display: none; }

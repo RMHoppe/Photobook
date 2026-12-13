@@ -4,10 +4,22 @@ Photobook is also available as a desktop app for macOS and Windows. It is the sa
 
 ## Table of Contents
 
+- [Downloading](#downloading)
 - [Installing on macOS](#installing-on-macos)
 - [Installing on Windows](#installing-on-windows)
 - [What works differently](#what-works-differently)
 - [Moving projects between the app and the browser](#moving-projects-between-the-app-and-the-browser)
+- [Updates](#updates)
+
+## Downloading
+
+The newest version is on the [release page](https://github.com/RMHoppe/Photobook/releases/latest). Pick the file for your computer from **Assets**.
+
+| Computer | File |
+|---|---|
+| Mac with Apple silicon (M1 or newer) | `…-mac-arm64.dmg` |
+| Mac with an Intel processor | `…-mac-x64.dmg` |
+| Windows 10 or 11 | `…-win-x64-setup.exe` |
 
 ## Installing on macOS
 
@@ -39,3 +51,7 @@ The app works offline, except for the toolbar icons, which load from the interne
 ## Moving projects between the app and the browser
 
 Project files work in both. A project saved by the desktop app names its photos by their full location. When you open it in the browser, the editor asks for the image folder as usual and finds the photos by their location inside that folder (or by file name). A project made in the browser opens in the app too. Open its image folder once and the app re-attaches it automatically from then on.
+
+## Updates
+
+A few seconds after it starts, the app checks GitHub for a newer release. If there is one, it offers to open the release page, where you download the new version and install it over the old one. Your projects and settings are kept. **Skip This Version** stops the reminder until the next release, and **Help → Check for Updates…** checks at any time. The app cannot update itself, because it is not signed. The check sends nothing but an ordinary request for the list of releases.

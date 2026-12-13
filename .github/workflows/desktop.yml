@@ -1,0 +1,167 @@
+name: Desktop app
+
+# Pushing a tag desktop-v<version> (e.g. desktop-v0.2.0) builds the macOS and
+# Windows apps at that version and attaches them to a *draft* GitHub release
+# for review; publishing the draft makes it the download that
+# releases/latest and the app's update check point to.
+# Running the workflow by hand builds the same files as workflow artifacts
+# only, without a release.
+
+on:
+  push:
+    tags: ['desktop-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # The web app the desktop app packages. These steps mirror the build job in
+  # deploy.yml: keep the wasm-bindgen pin and the wasm-opt flags in sync.
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Build WASM
+        run: |
+          cargo build --lib --target wasm32-unknown-unknown --release -p photobook-core
+          WBVER=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | grep '^version' | cut -d'"' -f2)
+          curl -sL "https://github.com/rustwasm/wasm-bindgen/releases/download/${WBVER}/wasm-bindgen-${WBVER}-x86_64-unknown-linux-musl.tar.gz" \
+            | tar xz -C /tmp
+          cp "/tmp/wasm-bindgen-${WBVER}-x86_64-unknown-linux-musl/wasm-bindgen" ~/.cargo/bin/
+          mkdir -p web/pkg
+          wasm-bindgen --out-dir web/pkg --target web target/wasm32-unknown-unknown/release/photobook_core.wasm
+
+      - name: Optimize WASM
+        run: |
+          BINARYEN=version_132
+          curl -sL "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN}/binaryen-${BINARYEN}-x86_64-linux.tar.gz" \
+            | tar xz -C /tmp
+          "/tmp/binaryen-${BINARYEN}/bin/wasm-opt" -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \
+            web/pkg/photobook_core_bg.wasm -o web/pkg/photobook_core_bg.wasm
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Compile TypeScript
+        run: npx tsc
+
+      - name: Smoke-test WASM
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const m = await import("./web/pkg/photobook_core.js");
+            m.initSync({ module: fs.readFileSync("web/pkg/photobook_core_bg.wasm") });
+            console.log("wasm init ok");
+          '
+
+      - name: Copy vendor libs
+        run: |
+          mkdir -p web/lib
+          cp node_modules/marked/lib/marked.esm.js web/lib/marked.esm.js
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: web/
+          retention-days: 1
+
+  # Each platform on its own runner. No signing: the mac builds get an ad-hoc
+  # signature (electron-builder.yml), Windows builds are unsigned.
+  package:
+    needs: web
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            dist: dist:mac
+          - os: windows-latest
+            dist: dist:win
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web/
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        run: npm ci
+
+      - name: Take the version from the tag
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        shell: bash
+        run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#desktop-v}"
+
+      - name: Build installers
+        run: npm run ${{ matrix.dist }} -- --publish never
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: |
+            desktop/dist/*.dmg
+            desktop/dist/*.zip
+            desktop/dist/*.exe
+          if-no-files-found: error
+
+  release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: dist/
+          merge-multiple: true
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#desktop-v}"
+          sed "s/{{VERSION}}/${VERSION}/g" desktop/release-notes.md > /tmp/notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --draft \
+            --title "Photobook ${VERSION} (desktop)" \
+            --notes-file /tmp/notes.md

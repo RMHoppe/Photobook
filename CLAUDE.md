@@ -137,6 +137,8 @@ web/
 desktop/                        # Electron wrapper (own package.json; npm run start / dist:mac / dist:win → desktop/dist/)
   main.cjs                      # Main process: app:// scheme, file serving by path, IPC, dialogs, downloads, menu, single instance, window state
   preload.cjs                   # contextBridge API window.photobookDesktop (mirrored by DesktopApi in web/desktop.ts)
+  updates.cjs                   # Update check: newest published desktop-v* GitHub release → "Download" dialog (no self-update; unsigned)
+  release-notes.md              # Template for the draft release body ({{VERSION}}); install steps for unsigned builds
   electron-builder.yml          # Packaging: files copied from web/, file association, mac dmg+zip (ad-hoc signed), win NSIS
   build/icon.svg, icon.png      # App icon (npm run icon regenerates the PNG; electron-builder makes .icns/.ico)
 
@@ -195,3 +197,5 @@ Pinned to `image = "0.24"` in `crates/photobook-core/Cargo.toml` for `printpdf` 
 ## CI/CD
 
 GitHub Actions (`.github/workflows/deploy.yml`) builds WASM + TS and deploys to GitHub Pages on push to `main`. The workflow pins `wasm-bindgen` version by reading it from `Cargo.lock` and downloading the matching CLI binary directly from GitHub Releases.
+
+Desktop releases (`.github/workflows/desktop.yml`) run on a pushed tag `desktop-v<version>`. One job builds the web app (the same steps as deploy.yml, so keep the wasm-bindgen pin and wasm-opt flags in sync), macOS and Windows runners package it with the version taken from the tag (`npm version` in `desktop/`), and a last job creates a *draft* release with the dmg/zip/exe and `desktop/release-notes.md` as its body. Publishing the draft makes it `releases/latest`, which the README, the browser start screen (`#start-desktop`, hidden in the app) and the app's update check (`updates.cjs`: drafts, pre-releases and non-`desktop-v` tags are ignored; once at startup when packaged, plus Help → Check for Updates) point to. Running the workflow by hand builds the installers as workflow artifacts without a release. To release: `git tag desktop-v0.2.0 && git push origin desktop-v0.2.0`, wait for the workflow, add notes to the draft and publish it.

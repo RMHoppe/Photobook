@@ -29,6 +29,12 @@ Open [rmhoppe.github.io/Photobook](https://rmhoppe.github.io/Photobook/) in a mo
 
 In-app help is available via the **?** button in the toolbar.
 
+## Desktop app
+
+Photobook is also available as a desktop app for macOS and Windows. **[Download the latest release →](https://github.com/RMHoppe/Photobook/releases/latest)**
+
+It is the same editor, but it remembers photos and project files by their location on disk. Projects therefore reopen with all their photos and without permission prompts. The builds are not signed, so macOS and Windows ask you to confirm the first start. The [desktop documentation](web/docs/desktop.md) explains the steps.
+
 ## Browser Requirements
 
 | Feature | Required API |

@@ -27,7 +27,7 @@ import { DocsPanel } from './docs-panel.js';
 import { saveProject, openProject, writeProjectFile, serializeProject, filePermission, canWriteFiles } from './project-io.js';
 import { readAutosave, writeAutosave, clearAutosave, requestPersistentStorage, recentFolders, rememberFolder, projectFolder, rememberProjectFolder, folderPermission, readPrefs, writePrefs } from './persist.js';
 import { OrderDialog } from './pod/order-dialog.js';
-import { connectDesktop, droppedImageId, imageHandlesForIds, showDesktopDocument } from './desktop.js';
+import { connectDesktop, desktop, droppedImageId, imageHandlesForIds, showDesktopDocument } from './desktop.js';
 import { getOrderTarget } from './pod/registry.js';
 import { PAGE_FORMAT_GROUPS } from './sidebar-project-settings.js';
 import { ImageLoaderModal } from './image-loader-modal.js';
@@ -174,6 +174,8 @@ let _fileWrites: Promise<unknown> = Promise.resolve();
 
 const saveStatusEl = document.getElementById('save-status')!;
 const startScreenEl = document.getElementById('start-screen')!;
+// The browser build points to the desktop app's downloads; the app itself doesn't.
+document.getElementById('start-desktop')!.hidden = desktop !== null;
 
 function autosaveToFileEnabled(): boolean {
   return readPrefs().autosaveToFile !== false;

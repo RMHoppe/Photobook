@@ -16,6 +16,7 @@ directories:
 files:
   - main.cjs
   - preload.cjs
+  - updates.cjs
   - package.json
   - from: ../web
     to: web

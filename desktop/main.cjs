@@ -18,6 +18,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { Readable } = require('node:stream');
+const { checkForUpdates, scheduleUpdateCheck } = require('./updates.cjs');
 
 const SCHEME = 'app';
 const ORIGIN = `${SCHEME}://photobook`;
@@ -587,6 +588,8 @@ function buildMenu() {
     role: 'help',
     submenu: [
       { label: 'Photobook Documentation', click: () => sendCommand('docs') },
+      { type: 'separator' },
+      { label: 'Check for Updates…', click: () => { void checkForUpdates(() => mainWindow, true); } },
     ],
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -621,6 +624,7 @@ if (!app.requestSingleInstanceLock()) {
     configureSession();
     buildMenu();
     createWindow();
+    scheduleUpdateCheck(() => mainWindow);
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
