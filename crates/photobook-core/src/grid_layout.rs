@@ -11,7 +11,7 @@
 //! (two coincident edges with opposite `Facing`, see `twin()`), and
 //! T-junction neighbours and divider chains are found by the same matching.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use crate::layout::{BoxModel, FrameTransform, ObjectFit};
 /// Re-exported so out-of-crate callers (examples, tools) can drive `split_face`.
@@ -159,6 +159,13 @@ pub struct GridFace {
     pub image: ImageContent,
     pub box_model: BoxModel,
     pub z_index: i32,
+}
+
+impl GridFace {
+    /// The face's four edges in CSS order (top, right, bottom, left).
+    pub fn edge_ids(&self) -> [EdgeId; 4] {
+        [self.top_edge_id, self.right_edge_id, self.bottom_edge_id, self.left_edge_id]
+    }
 }
 
 /// A clipboard-safe frame inside a rectangular layout patch. Geometry is
@@ -469,7 +476,7 @@ impl GridLayout {
     pub(crate) fn replace_faces(&mut self, remove: &[FaceId], frames: &[NewFrame]) -> Vec<FaceId> {
         for id in remove {
             if let Some(face) = self.faces.remove(id) {
-                for eid in [face.top_edge_id, face.right_edge_id, face.bottom_edge_id, face.left_edge_id] {
+                for eid in face.edge_ids() {
                     self.edges.remove(&eid);
                 }
             }
@@ -707,20 +714,48 @@ impl GridLayout {
     // Twin pair helper
     // -----------------------------------------------------------------------
 
+    /// Edges on the same line as `edge_id` (same orientation, offset within
+    /// `EPS`) with the opposite `Facing`, each with its extent. Empty when
+    /// `edge_id` or its extent is unknown.
+    fn coincident_opposites(&self, edge_id: EdgeId) -> impl Iterator<Item = (&Edge, (f32, f32))> + '_ {
+        let probe = self.edges.get(&edge_id)
+            .filter(|_| self.edge_extent(edge_id).is_some())
+            .map(|e| (e.orientation.clone(), e.offset, e.facing.opposite()));
+        probe.into_iter().flat_map(move |(orientation, offset, facing)| {
+            self.edges.values()
+                .filter(move |o| o.id != edge_id && o.orientation == orientation
+                    && o.facing == facing && (o.offset - offset).abs() < EPS)
+                .filter_map(move |o| self.edge_extent(o.id).map(|ext| (o, ext)))
+        })
+    }
+
+    /// The edges facing `edge_id` across its line: coincident, opposite
+    /// `Facing`, and overlapping its extent by more than `EPS` (edges that
+    /// only touch end to end are excluded). At a T-junction the long side
+    /// yields every short side along it; an exact twin is one of them.
+    pub fn opposite_neighbours(&self, edge_id: EdgeId) -> impl Iterator<Item = &Edge> + '_ {
+        let ext = self.edge_extent(edge_id);
+        self.coincident_opposites(edge_id).filter_map(move |(o, (lo, hi))| {
+            let (elo, ehi) = ext?;
+            (lo < ehi - EPS && hi > elo + EPS).then_some(o)
+        })
+    }
+
+    /// Whether `edge_id` lies between two of `faces`: its own face is in the
+    /// set, it is not a boundary edge, and some opposite neighbour's face is in
+    /// the set too.
+    pub fn is_inner_edge(&self, edge_id: EdgeId, faces: &HashSet<FaceId>) -> bool {
+        let Some(e) = self.edges.get(&edge_id) else { return false };
+        if e.is_boundary || !faces.contains(&e.face_id) { return false; }
+        self.opposite_neighbours(edge_id).any(|nb| faces.contains(&nb.face_id))
+    }
+
     /// Find the twin of `edge_id` (same orientation/offset/extent, opposite facing).
     pub fn twin(&self, edge_id: EdgeId) -> Option<EdgeId> {
-        let e = self.edges.get(&edge_id)?;
-        let target = e.facing.opposite();
         let (elo, ehi) = self.edge_extent(edge_id)?;
-        self.edges.values().find(|o| {
-            o.id != edge_id
-                && o.orientation == e.orientation
-                && o.facing == target
-                && (o.offset - e.offset).abs() < EPS
-                && self.edge_extent(o.id)
-                    .map(|(lo, hi)| (lo - elo).abs() < EPS && (hi - ehi).abs() < EPS)
-                    .unwrap_or(false)
-        }).map(|o| o.id)
+        self.coincident_opposites(edge_id)
+            .find(|(_, (lo, hi))| (lo - elo).abs() < EPS && (hi - ehi).abs() < EPS)
+            .map(|(o, _)| o.id)
     }
 
     // -----------------------------------------------------------------------
@@ -839,7 +874,8 @@ impl GridLayout {
     /// Delete `face_id` by merging it with a neighbor through its first interior edge.
     pub fn delete_face(&mut self, face_id: FaceId) -> bool {
         let face = match self.faces.get(&face_id) { Some(f) => f.clone(), None => return false };
-        for &eid in &[face.top_edge_id, face.bottom_edge_id, face.left_edge_id, face.right_edge_id] {
+        let [top, right, bottom, left] = face.edge_ids();
+        for eid in [top, bottom, left, right] {
             if !self.is_boundary_edge(eid) {
                 return self.delete_twin_pair(eid).is_some();
             }
@@ -1406,6 +1442,88 @@ pub(crate) mod test_impls {
         let (lo, hi) = layout.chain_drag_bounds(&chain, 300.0, 200.0).expect("bounds should exist");
         assert!(lo < hi, "lo={lo} must be < hi={hi}");
     }
+
+    /// A layout tiled by `rects` (left, top, right, bottom); face ids in order.
+    fn tiled(rects: &[(f32, f32, f32, f32)]) -> (GridLayout, Vec<FaceId>) {
+        let mut layout = GridLayout::new();
+        let f0 = *layout.faces.keys().next().unwrap();
+        let frames: Vec<NewFrame> = rects.iter().map(|&(left, top, right, bottom)| NewFrame {
+            left, top, right, bottom, half_gaps: [0.0; 4],
+            image: ImageContent::default(), box_model: BoxModel::default(), z_index: 0,
+        }).collect();
+        let ids = layout.replace_faces(&[f0], &frames);
+        (layout, ids)
+    }
+
+    fn neighbour_faces(layout: &GridLayout, eid: EdgeId) -> Vec<FaceId> {
+        let mut v: Vec<FaceId> = layout.opposite_neighbours(eid).map(|e| e.face_id).collect();
+        v.sort_unstable();
+        v
+    }
+
+    pub fn opposite_neighbours_at_t_junction() {
+        // A spans the top; B and C sit side by side below it.
+        let (l, ids) = tiled(&[(0.0, 0.0, 1.0, 0.5), (0.0, 0.5, 0.5, 1.0), (0.5, 0.5, 1.0, 1.0)]);
+        let (a, b, c) = (&l.faces[&ids[0]], &l.faces[&ids[1]], &l.faces[&ids[2]]);
+        assert_eq!(neighbour_faces(&l, a.bottom_edge_id), vec![ids[1], ids[2]]);
+        assert_eq!(neighbour_faces(&l, b.top_edge_id), vec![ids[0]]);
+        assert_eq!(neighbour_faces(&l, c.top_edge_id), vec![ids[0]]);
+        assert_eq!(l.twin(a.bottom_edge_id), None);
+        assert_eq!(l.twin(b.right_edge_id), Some(c.left_edge_id));
+        // Boundary edges have no neighbours.
+        assert_eq!(neighbour_faces(&l, a.top_edge_id), Vec::<FaceId>::new());
+
+        let ab: HashSet<FaceId> = [ids[0], ids[1]].into();
+        assert!(l.is_inner_edge(a.bottom_edge_id, &ab));
+        assert!(l.is_inner_edge(b.top_edge_id, &ab));
+        assert!(!l.is_inner_edge(c.top_edge_id, &ab));
+        assert!(!l.is_inner_edge(b.right_edge_id, &ab));
+        assert!(!l.is_inner_edge(a.top_edge_id, &ab));
+    }
+
+    pub fn opposite_neighbours_skip_end_touching_edges() {
+        // 2x2 grid: TL, TR, BL, BR.
+        let (l, ids) = tiled(&[
+            (0.0, 0.0, 0.5, 0.5), (0.5, 0.0, 1.0, 0.5),
+            (0.0, 0.5, 0.5, 1.0), (0.5, 0.5, 1.0, 1.0),
+        ]);
+        let tl = &l.faces[&ids[0]];
+        // TL's bottom meets BR's top only at the point x = 0.5.
+        assert_eq!(neighbour_faces(&l, tl.bottom_edge_id), vec![ids[2]]);
+        assert_eq!(neighbour_faces(&l, tl.right_edge_id), vec![ids[1]]);
+        let diagonal: HashSet<FaceId> = [ids[0], ids[3]].into();
+        for eid in tl.edge_ids() {
+            assert!(!l.is_inner_edge(eid, &diagonal));
+        }
+        assert_eq!(l.twin(tl.bottom_edge_id), Some(l.faces[&ids[2]].top_edge_id));
+    }
+
+    pub fn opposite_neighbours_in_pinwheel() {
+        let (a, b) = (1.0 / 3.0, 2.0 / 3.0);
+        let (l, ids) = tiled(&[
+            (a, a, b, b),       // centre
+            (0.0, 0.0, b, a),   // top-left arm
+            (b, 0.0, 1.0, b),   // top-right arm
+            (a, b, 1.0, 1.0),   // bottom-right arm
+            (0.0, a, a, 1.0),   // bottom-left arm
+        ]);
+        let (c, tl, tr, br, bl) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+        let centre = &l.faces[&c];
+        assert_eq!(neighbour_faces(&l, centre.top_edge_id), vec![tl]);
+        assert_eq!(neighbour_faces(&l, centre.right_edge_id), vec![tr]);
+        assert_eq!(neighbour_faces(&l, centre.bottom_edge_id), vec![br]);
+        assert_eq!(neighbour_faces(&l, centre.left_edge_id), vec![bl]);
+        // The top-left arm's bottom runs past the centre over the bottom-left arm.
+        let mut expect = vec![c, bl];
+        expect.sort_unstable();
+        assert_eq!(neighbour_faces(&l, l.faces[&tl].bottom_edge_id), expect);
+        for eid in centre.edge_ids() { assert_eq!(l.twin(eid), None); }
+
+        let pair: HashSet<FaceId> = [c, tl].into();
+        assert!(l.is_inner_edge(centre.top_edge_id, &pair));
+        assert!(!l.is_inner_edge(centre.right_edge_id, &pair));
+        assert!(!l.is_inner_edge(centre.left_edge_id, &pair));
+    }
 }
 
 #[cfg(test)]
@@ -1413,4 +1531,7 @@ mod tests {
     use super::test_impls as t;
     #[test] fn drag_bounds_lo_lt_hi_after_h_split() { t::drag_bounds_lo_lt_hi_after_h_split(); }
     #[test] fn drag_bounds_lo_lt_hi_after_v_split() { t::drag_bounds_lo_lt_hi_after_v_split(); }
+    #[test] fn opposite_neighbours_at_t_junction() { t::opposite_neighbours_at_t_junction(); }
+    #[test] fn opposite_neighbours_skip_end_touching_edges() { t::opposite_neighbours_skip_end_touching_edges(); }
+    #[test] fn opposite_neighbours_in_pinwheel() { t::opposite_neighbours_in_pinwheel(); }
 }

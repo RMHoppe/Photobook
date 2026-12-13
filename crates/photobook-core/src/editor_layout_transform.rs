@@ -87,7 +87,7 @@ impl PhotobookEditor {
         }
         for &id in &sel {
             if let Some(f) = spread.layout.faces.get_mut(&id) {
-                let (l, t, r, b) = (f.left_edge_id, f.top_edge_id, f.right_edge_id, f.bottom_edge_id);
+                let [t, r, b, l] = f.edge_ids();
                 f.left_edge_id   = b;
                 f.top_edge_id    = l;
                 f.right_edge_id  = t;
@@ -186,7 +186,7 @@ impl PhotobookEditor {
         }
         for &id in &sel {
             if let Some(f) = spread.layout.faces.get_mut(&id) {
-                let (l, t, r, b) = (f.left_edge_id, f.top_edge_id, f.right_edge_id, f.bottom_edge_id);
+                let [t, r, b, l] = f.edge_ids();
                 f.left_edge_id   = t;
                 f.top_edge_id    = r;
                 f.right_edge_id  = b;

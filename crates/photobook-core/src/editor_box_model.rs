@@ -11,14 +11,11 @@ fn selection_outer_edge(
     selected: &std::collections::HashSet<FaceId>,
     eid: EdgeId,
 ) -> bool {
-    let Some(edge) = layout.edges.get(&eid) else { return false };
+    if !layout.edges.contains_key(&eid) { return false }
     let Some((lo, hi)) = layout.edge_extent(eid) else { return false };
-    let mut covered: Vec<_> = layout.edges.values().filter(|other| {
-        other.orientation == edge.orientation && other.facing != edge.facing
-            && (other.offset - edge.offset).abs() < EPS
-            && selected.contains(&other.face_id)
-    }).filter_map(|other| layout.edge_extent(other.id))
-        .filter(|&(a, b)| a < hi - EPS && b > lo + EPS).collect();
+    let mut covered: Vec<_> = layout.opposite_neighbours(eid)
+        .filter(|other| selected.contains(&other.face_id))
+        .filter_map(|other| layout.edge_extent(other.id)).collect();
     covered.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut end = lo;
     for (a, b) in covered {
@@ -163,12 +160,11 @@ impl PhotobookEditor {
         let Some(id) = self.transform_target_node() else { return };
         let layout = &self.doc.current_spread().layout;
         let Some(face) = layout.faces.get(&id) else { return };
-        let ids = (face.top_edge_id, face.right_edge_id, face.bottom_edge_id, face.left_edge_id);
+        let ids = face.edge_ids();
         let layout = &mut self.doc.current_spread_mut().layout;
-        layout.set_half_gap(ids.0, top);
-        layout.set_half_gap(ids.1, right);
-        layout.set_half_gap(ids.2, bottom);
-        layout.set_half_gap(ids.3, left);
+        for (eid, v) in ids.into_iter().zip([top, right, bottom, left]) {
+            layout.set_half_gap(eid, v);
+        }
         self.mark_structure_dirty();
     }
 
@@ -262,42 +258,16 @@ impl PhotobookEditor {
             let layout = &self.doc.current_spread().layout;
             let mut updates: Vec<(crate::grid_layout::EdgeId, f32)> = Vec::new();
 
-            // Collect all edges that are collinear with `eid` (same orientation +
-            // offset), have the opposite Facing, and whose extent strictly overlaps
-            // `eid`'s extent (more than a single shared point).
-            // Returns (EdgeId, FaceId) pairs for the matching edges.
-            let collinear_opposite_neighbors =
-                |eid: crate::grid_layout::EdgeId| -> Vec<(crate::grid_layout::EdgeId, crate::grid_layout::FaceId)> {
-                    let Some(e) = layout.edges.get(&eid) else { return Vec::new() };
-                    let Some((elo, ehi)) = layout.edge_extent(eid) else { return Vec::new() };
-                    let opp = e.facing.opposite();
-                    layout.edges.values()
-                        .filter(|nb| {
-                            nb.id != eid
-                            && nb.orientation == e.orientation
-                            && (nb.offset - e.offset).abs() < crate::grid_layout::EPS
-                            && nb.facing == opp
-                            && layout.edge_extent(nb.id)
-                                .map(|(nlo, nhi)| {
-                                    nlo < ehi - crate::grid_layout::EPS
-                                    && nhi > elo + crate::grid_layout::EPS
-                                })
-                                .unwrap_or(false)
-                        })
-                        .map(|nb| (nb.id, nb.face_id))
-                        .collect()
-                };
+            // Collinear opposite-facing edges overlapping `eid` (more than a
+            // shared point), as (EdgeId, FaceId) pairs.
+            let collinear_opposite_neighbors = |eid: EdgeId| -> Vec<(EdgeId, FaceId)> {
+                layout.opposite_neighbours(eid).map(|nb| (nb.id, nb.face_id)).collect()
+            };
 
             // ── Phase 1: positive half_gap on every outer edge ───────────────
             for &face_id in &self.selection {
                 let Some(face) = layout.faces.get(&face_id) else { continue };
-                let face_edges = [
-                    (0usize, face.top_edge_id),
-                    (1,      face.right_edge_id),
-                    (2,      face.bottom_edge_id),
-                    (3,      face.left_edge_id),
-                ];
-                for (dir, eid) in face_edges {
+                for (dir, eid) in face.edge_ids().into_iter().enumerate() {
                     let is_outer = selection_outer_edge(layout, &sel, eid);
                     if is_outer {
                         if let Some(v) = margin_for_dir(dir) { updates.push((eid, v)); }
@@ -506,22 +476,7 @@ impl PhotobookEditor {
             // Only shift edges that are strictly interior to the selection (both
             // sides belong to selected faces). Perimeter edges that border
             // non-selected faces define the bounding box and must not be moved.
-            let is_selection_inner = |eid: EdgeId| -> bool {
-                let Some(e) = layout.edges.get(&eid) else { return false };
-                if e.is_boundary || !sel.contains(&e.face_id) { return false }
-                let opp = e.facing.opposite();
-                let Some((elo, ehi)) = layout.edge_extent(eid) else { return false };
-                layout.edges.values().any(|nb| {
-                    nb.id != eid
-                    && nb.orientation == e.orientation
-                    && (nb.offset - e.offset).abs() < EPS
-                    && nb.facing == opp
-                    && sel.contains(&nb.face_id)
-                    && layout.edge_extent(nb.id)
-                        .map(|(nlo, nhi)| nlo < ehi - EPS && nhi > elo + EPS)
-                        .unwrap_or(false)
-                })
-            };
+            let is_selection_inner = |eid: EdgeId| layout.is_inner_edge(eid, &sel);
 
             original.iter().filter_map(|(&eid, &orig)| {
                 if pinned.contains(&eid) || !is_selection_inner(eid) { return None; }
@@ -573,28 +528,13 @@ impl PhotobookEditor {
             self.selection.iter().copied().collect();
         let layout = &self.doc.current_spread().layout;
 
-        let is_inner = |eid: crate::grid_layout::EdgeId| -> bool {
-            let Some(e) = layout.edges.get(&eid) else { return false };
-            if e.is_boundary || !sel.contains(&e.face_id) { return false }
-            let opp = e.facing.opposite();
-            let Some((elo, ehi)) = layout.edge_extent(eid) else { return false };
-            layout.edges.values().any(|nb| {
-                nb.id != eid
-                && nb.orientation == e.orientation
-                && (nb.offset - e.offset).abs() < crate::grid_layout::EPS
-                && nb.facing == opp
-                && sel.contains(&nb.face_id)
-                && layout.edge_extent(nb.id)
-                    .map(|(nlo, nhi)| nlo < ehi - crate::grid_layout::EPS && nhi > elo + crate::grid_layout::EPS)
-                    .unwrap_or(false)
-            })
-        };
+        let is_inner = |eid: EdgeId| layout.is_inner_edge(eid, &sel);
 
         let mut h_gaps: Vec<f32> = Vec::new();
         let mut v_gaps: Vec<f32> = Vec::new();
         for &face_id in &self.selection {
             let Some(face) = layout.faces.get(&face_id) else { continue };
-            for eid in [face.top_edge_id, face.bottom_edge_id, face.left_edge_id, face.right_edge_id] {
+            for eid in face.edge_ids() {
                 if !is_inner(eid) { continue }
                 let Some(e) = layout.edges.get(&eid) else { continue };
                 // Dialog shows the total visual gap (both sides combined), so multiply by 2.
@@ -635,27 +575,12 @@ impl PhotobookEditor {
         let updates: Vec<(crate::grid_layout::EdgeId, f32)> = {
             let layout = &self.doc.current_spread().layout;
 
-            let is_inner = |eid: crate::grid_layout::EdgeId| -> bool {
-                let Some(e) = layout.edges.get(&eid) else { return false };
-                if e.is_boundary || !sel.contains(&e.face_id) { return false }
-                let opp = e.facing.opposite();
-                let Some((elo, ehi)) = layout.edge_extent(eid) else { return false };
-                layout.edges.values().any(|nb| {
-                    nb.id != eid
-                    && nb.orientation == e.orientation
-                    && (nb.offset - e.offset).abs() < crate::grid_layout::EPS
-                    && nb.facing == opp
-                    && sel.contains(&nb.face_id)
-                    && layout.edge_extent(nb.id)
-                        .map(|(nlo, nhi)| nlo < ehi - crate::grid_layout::EPS && nhi > elo + crate::grid_layout::EPS)
-                        .unwrap_or(false)
-                })
-            };
+            let is_inner = |eid: EdgeId| layout.is_inner_edge(eid, &sel);
 
             let mut updates = Vec::new();
             for &face_id in &self.selection {
                 let Some(face) = layout.faces.get(&face_id) else { continue };
-                for eid in [face.top_edge_id, face.bottom_edge_id, face.left_edge_id, face.right_edge_id] {
+                for eid in face.edge_ids() {
                     if !is_inner(eid) { continue }
                     let Some(e) = layout.edges.get(&eid) else { continue };
                     // Dialog value is the total visual gap; each side gets half.
@@ -688,7 +613,7 @@ impl PhotobookEditor {
         for &fid in &self.selection {
             let Some(face) = layout.faces.get(&fid) else { continue };
             if face.box_model.face_rotation_deg.abs() > EPS { return true; }
-            for eid in [face.top_edge_id, face.right_edge_id, face.bottom_edge_id, face.left_edge_id] {
+            for eid in face.edge_ids() {
                 if let Some(e) = layout.edges.get(&eid) {
                     if e.half_gap.abs() > EPS { return true; }
                 }
@@ -708,7 +633,7 @@ impl PhotobookEditor {
             let layout = &self.doc.current_spread().layout;
             self.selection.iter()
                 .filter_map(|&fid| layout.faces.get(&fid))
-                .flat_map(|f| [f.top_edge_id, f.bottom_edge_id, f.left_edge_id, f.right_edge_id])
+                .flat_map(|f| f.edge_ids())
                 .collect()
         };
         let layout = &mut self.doc.current_spread_mut().layout;

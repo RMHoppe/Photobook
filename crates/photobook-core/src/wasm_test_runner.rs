@@ -64,6 +64,9 @@ const TEST_NAMES: &[&str] = &[
     // grid_layout tests
     "drag_bounds_lo_lt_hi_after_h_split",
     "drag_bounds_lo_lt_hi_after_v_split",
+    "opposite_neighbours_at_t_junction",
+    "opposite_neighbours_skip_end_touching_edges",
+    "opposite_neighbours_in_pinwheel",
     // auto_layout tests
     "shape_counts_match_schroeder_numbers",
     "every_image_placed_once_in_capture_order",
@@ -180,6 +183,9 @@ pub fn wasm_test_run(name: &str) {
         "gap_shrinks_frame_rect"                            => grt::gap_shrinks_frame_rect(),
         "drag_bounds_lo_lt_hi_after_h_split"                => glt::drag_bounds_lo_lt_hi_after_h_split(),
         "drag_bounds_lo_lt_hi_after_v_split"                => glt::drag_bounds_lo_lt_hi_after_v_split(),
+        "opposite_neighbours_at_t_junction"                 => glt::opposite_neighbours_at_t_junction(),
+        "opposite_neighbours_skip_end_touching_edges"       => glt::opposite_neighbours_skip_end_touching_edges(),
+        "opposite_neighbours_in_pinwheel"                   => glt::opposite_neighbours_in_pinwheel(),
         "shape_counts_match_schroeder_numbers"               => alt::shape_counts_match_schroeder_numbers(),
         "every_image_placed_once_in_capture_order"           => alt::every_image_placed_once_in_capture_order(),
         "cells_tile_content_area_without_overlap"            => alt::cells_tile_content_area_without_overlap(),

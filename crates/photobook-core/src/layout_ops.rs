@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
-use crate::grid_layout::{EdgeId, FaceId, GridLayout, EPS};
+use crate::grid_layout::{EdgeId, FaceId, GridLayout};
 use crate::layout::BorderPosition;
 
 /// A length in an op: millimetres, or a percentage of the page's content box
@@ -242,7 +242,7 @@ pub fn adjust_face_field(layout: &mut GridLayout, face: FaceId, field: &str, f: 
         return;
     }
     let Some(fc) = layout.faces.get(&face) else { return };
-    let (top, right, bottom, left) = (fc.top_edge_id, fc.right_edge_id, fc.bottom_edge_id, fc.left_edge_id);
+    let [top, right, bottom, left] = fc.edge_ids();
     let Some((kind, side)) = field.split_once('-').or(if field == "rotation" { Some(("rotation", "")) } else { None }) else { return };
     // Components as (top, right, bottom, left) / (tl, tr, br, bl) for radii.
     let mask: [bool; 4] = match side {
@@ -324,29 +324,13 @@ pub fn shuffle_layers(layout: &mut GridLayout, ids: &[FaceId], rng: &mut Rng) {
 /// that lies between two of `faces`, one value per chain.
 pub fn randomize_inner_gaps(layout: &mut GridLayout, faces: &HashSet<FaceId>, min: f32, max: f32, rng: &mut Rng) {
     if faces.is_empty() { return; }
-    let is_inner = |layout: &GridLayout, eid: EdgeId| -> bool {
-        let Some(e) = layout.edges.get(&eid) else { return false };
-        if e.is_boundary || !faces.contains(&e.face_id) { return false; }
-        let opp = e.facing.opposite();
-        let Some((elo, ehi)) = layout.edge_extent(eid) else { return false };
-        layout.edges.values().any(|nb| {
-            nb.id != eid
-                && nb.orientation == e.orientation
-                && (nb.offset - e.offset).abs() < EPS
-                && nb.facing == opp
-                && faces.contains(&nb.face_id)
-                && layout.edge_extent(nb.id)
-                    .map(|(nlo, nhi)| nlo < ehi - EPS && nhi > elo + EPS)
-                    .unwrap_or(false)
-        })
-    };
     let mut seen = HashSet::<EdgeId>::new();
     let mut ids: Vec<EdgeId> = layout.edges.keys().copied().collect();
     ids.sort_unstable(); // deterministic for a seeded rng
     let mut assignments: Vec<(Vec<EdgeId>, f32)> = Vec::new();
     for eid in ids {
         if seen.contains(&eid) { continue; }
-        if !is_inner(layout, eid) { seen.insert(eid); continue; }
+        if !layout.is_inner_edge(eid, faces) { seen.insert(eid); continue; }
         let chain = layout.chain_for_edge(eid);
         for &id in &chain { seen.insert(id); }
         assignments.push((chain, rng.range(min, max).max(0.0)));
