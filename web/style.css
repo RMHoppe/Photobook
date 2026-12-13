@@ -35,9 +35,20 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(-
 .app-title { font-weight: 600; font-size: 15px; color: var(--text); margin-right: 8px; display: inline-flex; align-items: center; gap: 8px; }
 .app-mark { height: 22px; width: 22px; }
 .toolbar-actions { display: flex; gap: 6px; align-items: center; }
-.save-status { font-size: 11px; color: var(--text-muted); white-space: nowrap; min-width: 0; }
-.save-status[data-state="dirty"] { color: var(--accent); }
 .toolbar-sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Document chip: project name + save state; click = Save As. */
+.doc-chip {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+  background: transparent; border-color: transparent; color: var(--text);
+  font-size: 13px; padding: 3px 8px;
+}
+.doc-chip:hover { background: var(--border); border-color: #555; }
+.doc-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-name[data-unnamed] { color: var(--text-muted); font-style: italic; }
+.doc-state { font-size: 15px; line-height: 1; color: var(--text-muted); }
+.doc-state[data-state="dirty"] { color: var(--accent); }
 
 /* Shared progress track/fill pattern (export + wasm loader) */
 .export-progress,

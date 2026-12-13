@@ -173,6 +173,9 @@ let fileAutosavePaused = false;
 let _fileWrites: Promise<unknown> = Promise.resolve();
 
 const saveStatusEl = document.getElementById('save-status')!;
+const docChipEl = document.getElementById('doc-chip')!;
+const docNameEl = document.getElementById('doc-name')!;
+const saveStateIconEl = document.getElementById('save-state-icon')!;
 const startScreenEl = document.getElementById('start-screen')!;
 // The browser build points to the desktop app's downloads; the app itself doesn't.
 document.getElementById('start-desktop')!.hidden = desktop !== null;
@@ -264,32 +267,45 @@ function writeToFile(file: FileSystemFileHandle, quiet: boolean): Promise<boolea
   return run;
 }
 
-/** Toolbar status next to Save: saved, saving, paused or unsaved. */
+/** Toolbar document chip: the project's name and its save state (saved,
+ *  saving, paused or unsaved) as an icon, the full sentence in the tooltip
+ *  and, for screen readers, in a live region. */
 function updateSaveStatus(json = editor.save_state()): void {
   const dirty = json !== savedJson;
   const fileName = projectFile?.name ?? '';
   const auto = projectFile !== null && autosaveToFileEnabled();
   let text = '';
-  let title = '';
+  let detail = '';
+  let icon = '';
   if (projectFile && !dirty) {
     text = 'Saved';
-    title = `All changes are saved to ${fileName}`;
+    detail = `All changes are saved to ${fileName}`;
+    icon = 'ti-circle-check';
   } else if (dirty && auto && !fileAutosavePaused) {
     text = 'Saving…';
-    title = `Changes are saved to ${fileName} automatically`;
+    detail = `Changes are saved to ${fileName} automatically`;
+    icon = 'ti-loader-2 ti-spin';
   } else if (dirty && auto) {
     text = 'Autosave paused';
-    title = `Press Save (Ctrl+S) to save to ${fileName} and resume saving automatically`;
+    detail = `Press Save (Ctrl+S) to save to ${fileName} and resume saving automatically`;
+    icon = 'ti-alert-circle';
   } else if (dirty) {
     text = projectFile ? 'Unsaved changes' : 'Not saved to a file';
-    title = projectFile
+    detail = projectFile
       ? `Press Save (Ctrl+S) to save to ${fileName}`
       : 'Changes are kept in this browser for recovery. Press Save to save a project file.';
+    icon = 'ti-circle-dot';
   }
+  const name = projectFile ? projectFile.name.replace(/\.(photobook|json)$/i, '')
+    : projectNamed ? lastSaveName : '';
+  docNameEl.textContent = name || 'Untitled';
+  docNameEl.toggleAttribute('data-unnamed', !name);
+  saveStateIconEl.className = `doc-state ti ${icon}`;
+  saveStateIconEl.hidden = !icon;
+  saveStateIconEl.dataset.state = !dirty || (auto && !fileAutosavePaused) ? 'ok' : 'dirty';
   saveStatusEl.textContent = text;
-  saveStatusEl.title = title;
+  docChipEl.title = (text ? `${text}. ${detail}\n` : '') + 'Click to save as… (Ctrl+Shift+S)';
   showDesktopDocument(projectFile, dirty);
-  saveStatusEl.dataset.state = !dirty || (auto && !fileAutosavePaused) ? 'ok' : 'dirty';
 }
 
 /** The current document now belongs to `file` (after Save As, Open, New,
@@ -2028,7 +2044,7 @@ async function saveInPlace(): Promise<void> {
 }
 
 document.getElementById('btn-save-project')!.addEventListener('click', () => { void saveInPlace(); });
-document.getElementById('btn-save-as-project')!.addEventListener('click', () => saveAsDialog.open());
+document.getElementById('doc-chip')!.addEventListener('click', () => saveAsDialog.open());
 
 /** Run the open-project picker + load flow. Returns true when a project was
  *  loaded, false on cancel or error (errors surface an alert). Shared by the
