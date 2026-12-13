@@ -32,7 +32,7 @@ use crate::grid_layout::ImageContent;
 use crate::grid_resolver::resolve_frames_mm;
 use crate::layout::{BorderPosition, BoxModel, ObjectFit, Rect};
 use crate::page::{BgSpan, PhotobookDocument, Spread, SpreadKind, TextElement};
-use crate::utils::image_cover_factors;
+use crate::utils::{image_cover_factors, parse_hex_color, BLACK, WHITE};
 use crate::PhotobookEditor;
 
 /// One CEWE photo book article (see `web/cewe-catalog.ts`), in mm.
@@ -213,17 +213,9 @@ fn url_encode(s: &str) -> String {
     o
 }
 
-/// "#RRGGBB" → (r, g, b); None for empty/invalid.
-fn parse_rgb(s: &str) -> Option<(u8, u8, u8)> {
-    let h = s.strip_prefix('#')?;
-    if h.len() != 6 { return None; }
-    let v = u32::from_str_radix(h, 16).ok()?;
-    Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
-}
-
 /// CEWE's "#AARRGGBB".
 fn argb(s: &str, alpha: f32) -> String {
-    let (r, g, b) = parse_rgb(s).unwrap_or((0, 0, 0));
+    let (r, g, b) = parse_hex_color(s).unwrap_or(BLACK);
     format!("#{:02x}{:02x}{:02x}{:02x}", (alpha.clamp(0.0, 1.0) * 255.0).round() as u8, r, g, b)
 }
 
@@ -361,7 +353,7 @@ fn decoration_xml(bm: &BoxModel, scale: f32, warn: &mut Warnings) -> String {
     }
     let s = &bm.shadow;
     if s.opacity > 0.0 && (s.distance > 0.0 || s.blur > 0.0) {
-        if parse_rgb(&s.color).is_some_and(|c| c != (0, 0, 0)) {
+        if parse_hex_color(&s.color).is_some_and(|c| c != BLACK) {
             warn.add("CEWE shadows are black: coloured shadows were made black");
         }
         // Ours: light direction CCW from 3 o'clock, shadow the opposite way.
@@ -383,7 +375,10 @@ fn text_html(t: &TextElement, family: &str, size_pt: f32) -> String {
     let weight = if st.bold { 700 } else { 400 };
     let style = if st.italic { "italic" } else { "normal" };
     let deco = if st.underline { " text-decoration: underline;" } else { "" };
-    let color = parse_rgb(&st.color).map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}")).unwrap_or("#000000".into());
+    let color = {
+        let (r, g, b) = parse_hex_color(&st.color).unwrap_or(BLACK);
+        format!("#{r:02x}{g:02x}{b:02x}")
+    };
     let fam = esc(family);
     let size = num(size_pt);
     let line_h = (t.line_height * 100.0).round() as i32;
@@ -445,8 +440,8 @@ fn empty_text_html() -> &'static str {
 /// A page-filling colour: an empty text box with that background colour,
 /// the only CEWE element that paints an arbitrary colour.
 fn colour_area(color: &str, x0: f32, x1: f32, y0: f32, y1: f32, z: u32) -> Option<String> {
-    let (r, g, b) = parse_rgb(color)?;
-    if (r, g, b) == (255, 255, 255) { return None; } // CEWE's default paper
+    let (r, g, b) = parse_hex_color(color).unwrap_or(WHITE);
+    if (r, g, b) == WHITE { return None; } // CEWE's default paper
     let argb_int = 0xFF00_0000u32 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
     Some(format!(
         r##"<area areatype="textarea" backgroundcolor="{}">{}<decoration/><text applySpotColor="0" areaTextType="content"><![CDATA[{}]]><outline width="0"/><textFormat Alignment="ALIGNTOP,ALIGNLEFT" IndentMargin="0" VerticalIndentMargin="0" backgroundColor="#00000000" font="Noto Sans,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1" foregroundColor="#ff000000" hasOutline="0" hyphenation="0" letterSpacing="0" lineHeight="100"/></text></area>"##,

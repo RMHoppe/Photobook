@@ -11,7 +11,7 @@ use crate::font_registry::{font_key, FontRegistry};
 use crate::text_layout::layout_text;
 use crate::page_numbers::page_number_elements;
 use crate::grid_resolver::resolve_frames_mm;
-use crate::utils::image_cover_factors;
+use crate::utils::{image_cover_factors, parse_hex_color, BLACK, WHITE};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -622,7 +622,7 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
     // its whole media incl. the gutter bleed.
     for fill in doc.bg_fills_mm(state.jobs[i].spread_idx, bleed) {
         if !fill.printed { continue }
-        let (r, g, b) = parse_hex_color(&fill.color);
+        let (r, g, b) = rgb01(&fill.color, WHITE);
         match job_page {
             Some(side) if fill.span != side => continue,
             Some(_) => {
@@ -1502,7 +1502,7 @@ fn draw_shadow(
     apply_node_ctm(layer, bm.face_rotation_deg, frame, bleed, page_h_mm);
     let blur = sh.blur.max(0.0);
     if blur < SHADOW_MIN_BLUR_MM {
-        let (cr, cg, cb) = parse_hex_color(&sh.color);
+        let (cr, cg, cb) = rgb01(&sh.color, BLACK);
         layer.set_fill_and_stroke_alpha(alpha, alpha);
         layer.set_fill_color(Color::Rgb(Rgb::new(cr, cg, cb, None)));
         add_rrect_path(layer, outline, bleed, page_h_mm);
@@ -1628,8 +1628,8 @@ fn box_blur_v(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize) {
 /// soft mask (same size, for the widest reader support; the flat colour
 /// compresses to almost nothing).
 fn shadow_xobject(mask: ShadowMask, color: &str) -> ImageXObject {
-    let (r, g, b) = parse_hex_color(color);
-    let rgb = [r, g, b].map(|c| (c * 255.0).round() as u8);
+    let (r, g, b) = parse_hex_color(color).unwrap_or(BLACK);
+    let rgb = [r, g, b];
     let n = mask.width * mask.height;
     let mut image_data = Vec::with_capacity(n * 3);
     for _ in 0..n { image_data.extend_from_slice(&rgb); }
@@ -1728,14 +1728,10 @@ fn add_rrect_path(layer: &PdfLayerReference, r: &RRect, bleed: f32, page_h_mm: f
 #[inline]
 fn mm_to_pt(mm: f32) -> f32 { mm * 72.0 / 25.4 }
 
-/// Parse "#RRGGBB" to linear (0..1) RGB floats. Falls back to white on errors.
-fn parse_hex_color(hex: &str) -> (f32, f32, f32) {
-    let h = hex.trim_start_matches('#');
-    if h.len() != 6 { return (1.0, 1.0, 1.0); }
-    let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(255) as f32 / 255.0;
-    let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(255) as f32 / 255.0;
-    let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(255) as f32 / 255.0;
-    (r, g, b)
+/// A hex colour as 0..1 RGB floats, `fallback` when it does not parse.
+fn rgb01(color: &str, fallback: (u8, u8, u8)) -> (f32, f32, f32) {
+    let (r, g, b) = parse_hex_color(color).unwrap_or(fallback);
+    (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
 /// Fill a rectangle with the layer's current fill colour (PDF bottom-left coords).
@@ -1810,7 +1806,7 @@ fn draw_crop_marks(layer: &PdfLayerReference, bleed: f32, pw: f32, ph: f32) {
 /// Fill a border ring (page mm) with the even-odd rule.
 fn draw_border(layer: &PdfLayerReference, ring: &Ring, color: &str, bleed: f32, page_h_mm: f32) {
     use printpdf::lopdf::content::Operation;
-    let (cr, cg, cb) = parse_hex_color(color);
+    let (cr, cg, cb) = rgb01(color, BLACK);
     layer.save_graphics_state();
     layer.set_fill_color(Color::Rgb(Rgb::new(cr, cg, cb, None)));
     add_rrect_path(layer, &ring.outer, bleed, page_h_mm);
@@ -1872,7 +1868,7 @@ fn draw_text_elements(
                 Err(_) => continue,
             },
         };
-        let (r, g, b) = parse_hex_color(&el.style.color);
+        let (r, g, b) = rgb01(&el.style.color, BLACK);
 
         // Local layout point (mm, y down from the element's top-left) → page
         // point (pt, y up). Rotation is counter-clockwise about the box

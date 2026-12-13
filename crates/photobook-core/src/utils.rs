@@ -37,3 +37,44 @@ pub fn image_cover_factors(
     (cover_scale, rot_factor, total_scale)
 }
 
+
+/// White: the fallback for an invalid page colour (bare paper).
+pub const WHITE: (u8, u8, u8) = (255, 255, 255);
+/// Black: the fallback for an invalid ink colour (text, border, shadow), the
+/// canvas default fill.
+pub const BLACK: (u8, u8, u8) = (0, 0, 0);
+
+/// Parse a CSS hex colour, "#RRGGBB" or "#RGB" (case-insensitive; the `#` is
+/// optional), into 8-bit RGB. `None` for anything else, so each caller picks
+/// its own fallback (`WHITE` for page fills, `BLACK` for ink).
+pub fn parse_hex_color(s: &str) -> Option<(u8, u8, u8)> {
+    let h = s.trim();
+    let h = h.strip_prefix('#').unwrap_or(h);
+    if !h.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let digit = |i: usize| u8::from_str_radix(&h[i..i + 1], 16).ok();
+    match h.len() {
+        6 => {
+            let v = u32::from_str_radix(h, 16).ok()?;
+            Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
+        }
+        3 => Some((digit(0)? * 17, digit(1)? * 17, digit(2)? * 17)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hex_colours() {
+        assert_eq!(parse_hex_color("#1a2B3c"), Some((0x1a, 0x2b, 0x3c)));
+        assert_eq!(parse_hex_color("#FFFFFF"), Some(WHITE));
+        assert_eq!(parse_hex_color("00ff80"), Some((0, 255, 128)));
+        assert_eq!(parse_hex_color("#f0A"), Some((255, 0, 170)));
+        assert_eq!(parse_hex_color(" #000000 "), Some(BLACK));
+        for bad in ["", "#", "#12345", "#1234567", "#ggg", "#12 456", "red", "#+12345", "#ü12"] {
+            assert_eq!(parse_hex_color(bad), None, "{bad:?}");
+        }
+    }
+}
