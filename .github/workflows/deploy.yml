@@ -77,6 +77,11 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      # Fails when a concept from CLAUDE.md's "Single sources" is re-implemented
+      # outside its owner (npm run check runs the same script locally).
+      - name: Check single sources
+        run: node tools/check-single-sources.mjs
+
       - name: Compile TypeScript
         run: npx tsc
 
