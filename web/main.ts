@@ -11,7 +11,7 @@ import { Footer } from './footer.js';
 import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
 import { idleMode, splitPreviewMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
-import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, type PageLayoutRequest} from './wasm-bridge.js';
+import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, getBoxModel, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, type PageLayoutRequest} from './wasm-bridge.js';
 import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets, ImageTarget } from './types.js';
 import { isSinglePageKind } from './types.js';
 import { getPrintShopSpec, printShopOptionsHtml, DEFAULT_PREFLIGHT_RULES } from './print-shop-specs.js';
@@ -622,7 +622,7 @@ function hideMissingImagesBanner(): void {
 }
 
 function checkMissingImages(): void {
-  const usedIds: string[] = JSON.parse(editor.get_used_image_ids());
+  const usedIds = [...getUsedImageIds(editor)];
   const loadedIds = new Set(sidebar.loadedImageIds());
   const missing = usedIds.filter(id => !loadedIds.has(id));
   if (missing.length > 0) showMissingImagesBanner(missing);
@@ -1018,7 +1018,7 @@ function refreshBoxModel(): void {
   let singleFrameWithImage = false;
   if (hasFaces) {
     const selectionCount  = editor.get_selection_count();
-    const bmJson          = editor.get_face_box_model();
+    const boxModel        = getBoxModel(editor);
     const sel             = editor.get_selected();
     const zIndex          = (selectionCount === 1 && sel !== NULL_ID)
       ? editor.get_face_z_index(sel) : undefined;
@@ -1027,7 +1027,7 @@ function refreshBoxModel(): void {
       const frame = getRenderList(editor, renderer.lastLayoutRect.w || 1, renderer.lastLayoutRect.h || 1).find(f => f.id === sel);
       singleFrameWithImage = !!(frame?.image_id);
     }
-    boxEditor.update(bmJson, zIndex, selectionCount, `${editor.get_current_spread_index()}:${getAllSelected(editor).join(',')}`);
+    boxEditor.update(boxModel, zIndex, selectionCount, `${editor.get_current_spread_index()}:${getAllSelected(editor).join(',')}`);
   }
   // Image metadata lives in its own panel pinned to the sidebar bottom; only
   // meaningful for exactly one selected frame that holds an image.
@@ -2165,7 +2165,7 @@ async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<vo
   const t0 = performance.now();
   const since = () => `${Math.round(performance.now() - t0)} ms`;
   // Desktop app: photos named by absolute path load from where they are.
-  sidebar.registerFileHandles(await imageHandlesForIds(JSON.parse(editor.get_used_image_ids()) as string[]));
+  sidebar.registerFileHandles(await imageHandlesForIds([...getUsedImageIds(editor)]));
 
   currentFolder = null;
   const ownFolder = file ? await projectFolder(file) : null;
@@ -2182,7 +2182,7 @@ async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<vo
   }
 
   // Show the image-loader modal for any images not already in the sidebar.
-  const usedIds: string[] = JSON.parse(editor.get_used_image_ids());
+  const usedIds = [...getUsedImageIds(editor)];
   const loadedIds = new Set(sidebar.loadedImageIds());
   const missing = usedIds.filter(id => !loadedIds.has(id));
   if (missing.length > 0) {

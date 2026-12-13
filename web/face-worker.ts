@@ -9,7 +9,8 @@
 // cannot load, `faces` is null and the subject is still found; a WASM
 // failure replies with an error string.
 
-import init, { FaceDetector, detect_subject_rgba } from './pkg/photobook_core.js';
+import init, { FaceDetector } from './pkg/photobook_core.js';
+import { detectFaces, detectSubject } from './wasm-bridge.js';
 import type { AutoLayoutFaceBox } from './types.js';
 
 interface WorkerCtx {
@@ -59,13 +60,13 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
     g.drawImage(bitmap, 0, 0);
     bitmap.close();
     const rgba = new Uint8Array(g.getImageData(0, 0, width, height).data.buffer);
-    const subject = JSON.parse(detect_subject_rgba(rgba, width, height)) as AutoLayoutFaceBox | null;
+    const subject = detectSubject(rgba, width, height);
 
     let faces: AutoLayoutFaceBox[] | null = null;
     let faceError: string | undefined;
     try {
       const detector = await getDetector();
-      const raw = JSON.parse(detector.detect_rgba(rgba, width, height)) as Array<AutoLayoutFaceBox & { score: number }>;
+      const raw = detectFaces(detector, rgba, width, height);
       faces = raw.map(({ x, y, w, h }) => ({ x, y, w, h }));
     } catch (err) {
       faceError = String(err);

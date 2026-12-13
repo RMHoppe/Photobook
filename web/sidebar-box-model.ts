@@ -60,8 +60,7 @@ export class BoxModelEditor {
 
   /** `selectionKey` identifies the selection; a new one resets the side
    *  modes to what the values show. */
-  update(boxModelJson: string, zIndex?: number, selectionCount = 1, selectionKey?: string): void {
-    const bm = JSON.parse(boxModelJson) as BoxModel;
+  update(bm: BoxModel, zIndex?: number, selectionCount = 1, selectionKey?: string): void {
     // A new selection shows each group in the mode its values call for.
     const reset = selectionKey !== this._selectionKey;
     this._selectionKey = selectionKey;

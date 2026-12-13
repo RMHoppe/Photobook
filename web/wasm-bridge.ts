@@ -5,7 +5,12 @@
 // Callers import from here instead of calling editor.get_xxx() + JSON.parse() directly,
 // so a Rust field rename produces a TypeScript compile error rather than a silent undefined.
 
-import { PhotobookEditor, compute_image_cover, group_similar_photos, page_layout_preview, tiling_from_steps, tiling_to_steps } from './pkg/photobook_core.js';
+// Imports only the generated bindings and types, so the workers (which own
+// their own WASM instance) can import these wrappers too.
+import {
+  PhotobookEditor, FaceDetector, compute_image_cover, detect_subject_rgba, group_similar_photos,
+  image_fingerprint_rgba, image_quality_rgba, page_layout_preview, tiling_from_steps, tiling_to_steps,
+} from './pkg/photobook_core.js';
 import type {
   SpreadInfo, SpreadSummary, PageSize, ExportSettings,
   PreflightRules, PreflightIssue,
@@ -21,6 +26,7 @@ import type {
   LayoutCell, LayoutDropPreview, LayoutPageSide, ApplyPageLayoutResult, PageLayoutReadResult, LayoutOp, LayoutPreviewResult, TilingStep, TilingFromStepsResult, TilingToStepsResult,
   GroupSimilarRequest, SimilarGroup,
   CeweExportRequest, CeweExportResult,
+  PrepTask, SpreadPhases, AutoLayoutFaceBox, DetectedFace, PhotoFingerprint, PhotoQuality,
 } from './types.js';
 
 // ---------------------------------------------------------------------------
@@ -47,6 +53,30 @@ export function getPdfPageCount(editor: PhotobookEditor): number {
 
 export function getExportSettings(editor: PhotobookEditor): ExportSettings {
   return JSON.parse(editor.get_export_settings()) as ExportSettings;
+}
+
+// ---------------------------------------------------------------------------
+// Staged PDF export (export-worker.ts)
+// ---------------------------------------------------------------------------
+
+/** Photo placements of every page of the running export pass, by page. */
+export function pdfExportTasks(editor: PhotobookEditor): PrepTask[][] {
+  return JSON.parse(editor.pdf_export_tasks()) as PrepTask[][];
+}
+
+/** Image ids the next pdfExportSpread draws that are not staged yet. */
+export function pdfExportPendingImages(editor: PhotobookEditor): string[] {
+  return JSON.parse(editor.pdf_export_pending_images()) as string[];
+}
+
+const NO_SPREAD_PHASES: SpreadPhases = { decode_ms: 0, crop_ms: 0, resample_ms: 0, color_ms: 0, encode_ms: 0, image_count: 0 };
+
+/** Render the next page of the running export; returns its phase timings
+ *  (zeros when Rust has none to report). */
+export function pdfExportSpread(editor: PhotobookEditor): SpreadPhases {
+  const json = editor.pdf_export_spread();
+  try { return { ...NO_SPREAD_PHASES, ...(JSON.parse(json) as Partial<SpreadPhases>) }; }
+  catch { return { ...NO_SPREAD_PHASES }; }
 }
 
 export function getPreflightReport(editor: PhotobookEditor, rules: PreflightRules): PreflightIssue[] {
@@ -436,6 +466,32 @@ export function getPageLayout(editor: PhotobookEditor, side: LayoutPageSide): Pa
 /** Series of near-identical photos (singletons left out), best one first. */
 export function groupSimilarPhotos(req: GroupSimilarRequest): SimilarGroup[] {
   return JSON.parse(group_similar_photos(JSON.stringify(req))) as SimilarGroup[];
+}
+
+// ---------------------------------------------------------------------------
+// Photo analysis (face-worker.ts, similar-worker.ts)
+// ---------------------------------------------------------------------------
+
+/** Main subject of an RGBA buffer, normalised to the image; null = none. */
+export function detectSubject(rgba: Uint8Array, width: number, height: number): AutoLayoutFaceBox | null {
+  return JSON.parse(detect_subject_rgba(rgba, width, height)) as AutoLayoutFaceBox | null;
+}
+
+/** Frontal faces in an RGBA buffer, normalised to the image. */
+export function detectFaces(detector: FaceDetector, rgba: Uint8Array, width: number, height: number): DetectedFace[] {
+  return JSON.parse(detector.detect_rgba(rgba, width, height)) as DetectedFace[];
+}
+
+/** Visual fingerprint of an RGBA rendition; null for a too-small image. */
+export function imageFingerprint(
+  rgba: Uint8Array, width: number, height: number, orientation: number, aspect: number,
+): PhotoFingerprint | null {
+  return JSON.parse(image_fingerprint_rgba(rgba, width, height, orientation, aspect)) as PhotoFingerprint | null;
+}
+
+/** Sharpness and clipping of an RGBA rendition; null for a too-small image. */
+export function imageQuality(rgba: Uint8Array, width: number, height: number, aspect: number): PhotoQuality | null {
+  return JSON.parse(image_quality_rgba(rgba, width, height, aspect)) as PhotoQuality | null;
 }
 
 // ---------------------------------------------------------------------------

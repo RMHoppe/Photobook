@@ -10,8 +10,9 @@
 import type { PhotobookEditor } from './pkg/photobook_core.js';
 import { collectExportFonts } from './fonts.js';
 import { showToast } from './toast.js';
-import type { ExportedPdf, ExportWorkerTimings, SpreadPhases } from './export-worker.js';
-import type { ImageSource } from './types.js';
+import type { ExportedPdf, ExportWorkerTimings } from './export-worker.js';
+import type { ImageSource, SpreadPhases } from './types.js';
+import { getUsedImageIds } from './wasm-bridge.js';
 
 export type { ExportedPdf };
 
@@ -113,7 +114,7 @@ export async function generatePdfs(
   const tExportStart = performance.now();
 
   // --- Gather inputs on the main thread (cheap: IDs, JSON, buffer refs) ---
-  const usedIds = new Set<string>(JSON.parse(editor.get_used_image_ids()) as string[]);
+  const usedIds = getUsedImageIds(editor);
   const documentJson = editor.save_state();
 
   const tImagesStart = performance.now();

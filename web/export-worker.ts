@@ -15,7 +15,8 @@
 
 import init, { PhotobookEditor } from './pkg/photobook_core.js';
 import type { PrepRequest, PrepResult } from './pdf-prep-worker.js';
-import { readImageSource, type ImageSource } from './types.js';
+import { readImageSource, type ImageSource, type SpreadPhases } from './types.js';
+import { getExportSettings, pdfExportPendingImages, pdfExportSpread, pdfExportTasks } from './wasm-bridge.js';
 
 // Worker globals aren't in the DOM lib used by the rest of the app; cast a
 // minimal typed view of the dedicated-worker scope.
@@ -33,15 +34,6 @@ interface ExportRequest {
   documentJson: string;
   images: ExportImage[];
   fonts: ExportFont[];
-}
-
-export interface SpreadPhases {
-  decode_ms: number;
-  crop_ms: number;
-  resample_ms: number;
-  color_ms: number;
-  encode_ms: number;
-  image_count: number;
 }
 
 export interface ExportWorkerTimings {
@@ -152,8 +144,6 @@ class PrepPool {
   }
 }
 
-interface PrepTaskJson { image_id: string }
-
 ctx.addEventListener('message', async (e: MessageEvent) => {
   const msg = e.data as ExportRequest;
   if (!msg || msg.type !== 'export') return;
@@ -190,7 +180,7 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
     // unreadable file leaves its frames empty, as a missing photo does.
     const stagePending = async (): Promise<void> => {
       const t0 = performance.now();
-      const ids = JSON.parse(editor.pdf_export_pending_images()) as string[];
+      const ids = pdfExportPendingImages(editor);
       const reads = await Promise.all(ids.map(async id => {
         const source = sources.get(id);
         try { return source ? { id, bytes: new Uint8Array(await readImageSource(source)) } : null; }
@@ -211,7 +201,7 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
 
     // A split export runs the pipeline twice (cover, then body); fonts stay
     // registered and each pass stages its own pages' photos.
-    const settings = JSON.parse(editor.get_export_settings()) as { split_cover: boolean };
+    const settings = getExportSettings(editor);
     const passes: { target: string; name: string }[] = settings.split_cover
       ? [{ target: 'cover', name: 'photobook-cover.pdf' },
          { target: 'body',  name: 'photobook-body.pdf' }]
@@ -231,7 +221,7 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
 
       // Placements go to the pool in page order, a few per worker ahead of
       // the page being drawn; a page waits only for its own.
-      const tasks = JSON.parse(editor.pdf_export_tasks()) as PrepTaskJson[][];
+      const tasks = pdfExportTasks(editor);
       const results: Promise<Uint8Array>[][] = [];
       let dispatched = 0;
       let queued = 0;
@@ -257,10 +247,9 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
         });
         await stagePending();
         const ts = performance.now();
-        const phasesJson = editor.pdf_export_spread();
+        const phases = pdfExportSpread(editor);
         perSpreadMs.push(performance.now() - ts);
-        try { perSpreadPhases.push(JSON.parse(phasesJson) as SpreadPhases); }
-        catch { perSpreadPhases.push({ decode_ms: 0, crop_ms: 0, resample_ms: 0, color_ms: 0, encode_ms: 0, image_count: 0 }); }
+        perSpreadPhases.push(phases);
         const passFraction = (pi + (i + 1) / Math.max(total, 1)) / passes.length;
         ctx.postMessage({ type: 'progress', reqId, fraction: 0.15 + passFraction * 0.85 });
       }

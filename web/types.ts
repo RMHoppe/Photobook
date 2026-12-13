@@ -640,6 +640,35 @@ export interface ExportSettings {
   cover_wrap_mm: number;
 }
 
+/** One photo placement of a page in the running PDF export (`PrepTask` in
+ *  pdf.rs), from pdf_export_tasks(). Preparation workers get it back as JSON
+ *  for pdf_prepare_task, so the fields mirror the Rust struct. */
+export interface PrepTask {
+  image_id: string;
+  /** Frame (or fitted background) rect and its visible part, page mm: [x, y, w, h]. */
+  frame: [number, number, number, number];
+  visible: [number, number, number, number];
+  bleed: number;
+  ph: number;
+  pan_x: number;
+  pan_y: number;
+  scale: number;
+  rotation_deg: number;
+  flip_h: boolean;
+  flip_v: boolean;
+  print_dpi: number;
+}
+
+/** Per-phase timing of one exported page (`SpreadTimes` in pdf.rs), from pdf_export_spread(). */
+export interface SpreadPhases {
+  decode_ms: number;
+  crop_ms: number;
+  resample_ms: number;
+  color_ms: number;
+  encode_ms: number;
+  image_count: number;
+}
+
 /** Rules passed to get_preflight_report(). 0 disables a check. */
 export interface PreflightRules {
   min_effective_dpi: number;
@@ -732,6 +761,9 @@ export interface SimilarGroup { ids: string[]; }
 
 /** A face bounding box normalised to the (EXIF-oriented) image, 0..1. */
 export interface AutoLayoutFaceBox { x: number; y: number; w: number; h: number; }
+
+/** A detected face (`DetectedFace` in face_detect.rs), from FaceDetector.detect_rgba(). */
+export interface DetectedFace extends AutoLayoutFaceBox { score: number; }
 
 export interface AutoLayoutImage {
   id: string;

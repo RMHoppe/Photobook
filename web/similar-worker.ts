@@ -7,7 +7,8 @@
 // (1 and 0 for an already-upright bitmap); a WASM failure replies with an
 // error string.
 
-import init, { image_fingerprint_rgba, image_quality_rgba } from './pkg/photobook_core.js';
+import init from './pkg/photobook_core.js';
+import { imageFingerprint, imageQuality } from './wasm-bridge.js';
 import type { PhotoFingerprint, PhotoQuality } from './types.js';
 
 interface WorkerCtx {
@@ -42,8 +43,8 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
     g.drawImage(bitmap, 0, 0);
     bitmap.close();
     const rgba = new Uint8Array(g.getImageData(0, 0, width, height).data.buffer);
-    const fp = JSON.parse(image_fingerprint_rgba(rgba, width, height, orientation, aspect)) as PhotoFingerprint | null;
-    const q = JSON.parse(image_quality_rgba(rgba, width, height, aspect)) as PhotoQuality | null;
+    const fp = imageFingerprint(rgba, width, height, orientation, aspect);
+    const q = imageQuality(rgba, width, height, aspect);
     ctx.postMessage({ reqId, fp, q } satisfies SignReply);
   } catch (err) {
     bitmap.close();

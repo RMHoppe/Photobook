@@ -147,7 +147,7 @@ tools/
 
 ## Key Architecture Decisions
 
-**WASM boundary pattern** — every Rust method returning JSON has a typed wrapper in `wasm-bridge.ts`. Callers never call `JSON.parse()` directly; field renames in Rust become TS compile errors. `types.ts` is the single source of truth for all WASM-crossing JSON shapes.
+**WASM boundary pattern** — every Rust method returning JSON has a typed wrapper in `wasm-bridge.ts`. Callers never call `JSON.parse()` directly; field renames in Rust become TS compile errors. `types.ts` is the single source of truth for all WASM-crossing JSON shapes. `wasm-bridge.ts` imports only `pkg/` and `types.ts`, so the workers use the same wrappers (free functions such as `detectSubject`, or ones taking their own editor instance).
 
 **Coincident-Edge Grid** (`grid_layout.rs`) — the layout model. `GridLayout` holds `GridFace` and `Edge` maps; every face privately owns four edges and edges are never shared. An `Edge` is only `orientation + scalar offset + Facing` (extent derived from its face). Topology is not stored: adjacency is recovered from geometry by matching coincident edges — an interior divider is a *twin pair* (two coincident edges, opposite `Facing`, found by `twin()`), and T-junction neighbours / chains are found the same way. Not guillotine-restricted (pinwheels allowed). `GridResolver` converts to canvas-space `RenderFrame` for drawing.
 
