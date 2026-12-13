@@ -12,6 +12,7 @@
   { "title": "Exporting to PDF",          "file": "export-pdf.md" },
   { "title": "Exporting to CEWE",         "file": "export-cewe.md" },
   { "title": "Ordering a Printed Book",   "file": "ordering.md" },
+  { "title": "Desktop App",               "file": "desktop.md" },
   { "title": "Keyboard Shortcuts",        "file": "shortcuts.md" },
   { "title": "Glossary",                  "file": "glossary.md" }
 ]

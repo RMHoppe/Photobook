@@ -15,7 +15,7 @@ Click **Save** in the toolbar or press **Cmd/Ctrl+S**. The first time, you choos
 
 With **Save changes to this file automatically** ticked in the save dialog (the default), every change is written to the project file a couple of seconds after you make it. The label next to **Save** shows the state: *Saved*, *Saving…*, or *Unsaved changes*. A project you opened, or one restored after a reload, needs your permission before the editor can write to its file. After your first change the browser asks for it the next time you click or press a key. Allow it and autosave carries on. If you decline, the label reads *Autosave paused*, and one click on **Save** resumes it.
 
-Saving to a chosen file and saving automatically need Chrome or Edge. Other browsers, such as Firefox and Safari, can't write to a file you opened. There, **Save** downloads a copy to your Downloads folder under the project's name without asking (only an unnamed project asks for a name first), and your changes between saves are kept only in the [session autosave](#session-restore-autosave).
+Saving to a chosen file and saving automatically need Chrome or Edge. Other browsers, such as Firefox and Safari, can't write to a file you opened. There, **Save** downloads a copy to your Downloads folder under the project's name without asking (only an unnamed project asks for a name first), and your changes between saves are kept only in the [session autosave](#session-restore-autosave). The [desktop app](desktop.md) saves, autosaves and reopens projects and their photos without any of these limits or prompts.
 
 If you close the tab with changes that are not in a project file, the browser asks you to confirm.
 
@@ -27,11 +27,13 @@ The project file stores the complete layout, text, and styling. Images are store
 
 Click **Load** in the toolbar and select a `.photobook` file. The layout is restored immediately, and **Save** then writes to that file.
 
+The editor remembers which image folder you used with each project file. Loading the project re-attaches that folder (the browser may ask you to confirm folder access), so the photos come back without a file picker. For a project it has not seen with a folder yet, it tries the most recently opened folder. This works in browsers with folder access (Chrome, Edge); in Firefox and Safari you select the folder again.
+
 If images cannot be found at their original paths, a banner appears asking you to locate the folder. See [Re-linking missing images](#re-linking-missing-images) below.
 
 ## Session restore (autosave)
 
-While you work, the editor automatically keeps a snapshot of the current document in the browser's local storage (a couple of seconds after each change, and when you switch tabs or close the window). If the tab is closed or crashes before you save, the next visit offers to **Restore your last session**. Restoring also tries to re-attach the last image folder you used — the browser may ask you to confirm folder access — so in most cases the book comes back complete without any file pickers. A restored session keeps saving to the project file it came from.
+While you work, the editor automatically keeps a snapshot of the current document in the browser's local storage (a couple of seconds after each change, and when you switch tabs or close the window). If the tab is closed or crashes before you save, the next visit offers to **Restore your last session**. Restoring also tries to re-attach the project's image folder (or else the last folder you used) — the browser may ask you to confirm folder access — so in most cases the book comes back complete without any file pickers. A restored session keeps saving to the project file it came from.
 
 The autosave lives only in this browser on this computer; it is not a substitute for saving your project to a `.photobook` file.
 

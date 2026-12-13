@@ -6,6 +6,18 @@
 // ---------------------------------------------------------------------------
 
 /** Canvas-space rectangle. */
+/** A photo's original bytes for the export: a Blob or File, or (desktop app)
+ *  a URL the export reads when the photo's page comes up. */
+export type ImageSource = Blob | string;
+
+/** Read an ImageSource's bytes. */
+export async function readImageSource(source: ImageSource): Promise<ArrayBuffer> {
+  if (typeof source !== 'string') return source.arrayBuffer();
+  const res = await fetch(source);
+  if (!res.ok) throw new Error(`Cannot read ${source} (${res.status})`);
+  return res.arrayBuffer();
+}
+
 export interface Rect {
   x: number;
   y: number;

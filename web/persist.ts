@@ -2,7 +2,8 @@
 //
 // IndexedDB stores what must survive a reload: the autosaved document
 // (crash/close recovery) and FileSystemDirectoryHandle objects for recently
-// opened image folders (one-click re-link; handles can only live in
+// opened image folders and the image folder of each project file
+// (one-click and automatic re-link; handles can only live in
 // structured-clone storage, not localStorage). localStorage holds small view
 // preferences. Everything here swallows failures — persistence must never
 // break the editor (private windows, denied quota, browsers without the
@@ -10,6 +11,7 @@
 
 import type { PageLayout, SimilarityLevel } from './types.js';
 import type { ImageSortKey } from './sidebar-left.js';
+import { reviveHandles } from './desktop.js';
 
 const DB_NAME = 'photobook-persist';
 const KV_STORE = 'kv';
@@ -32,7 +34,8 @@ async function idbGet<T>(key: string): Promise<T | undefined> {
     const store = (await db()).transaction(KV_STORE, 'readonly').objectStore(KV_STORE);
     return await new Promise((resolve, reject) => {
       const req = store.get(key);
-      req.onsuccess = () => resolve(req.result as T | undefined);
+      // Desktop-app handles come back as plain data (no-op in the browser).
+      req.onsuccess = () => resolve(reviveHandles(req.result) as T | undefined);
       req.onerror = () => reject(req.error);
     });
   } catch {
@@ -120,6 +123,44 @@ export async function rememberFolder(handle: FileSystemDirectoryHandle): Promise
       if (!same) kept.push(h);
     }
     await idbSet('recent-folders', [handle, ...kept].slice(0, RECENT_FOLDER_MAX));
+  } catch {
+    /* best effort */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Image folder per project file — opening a project re-attaches its photos
+// ---------------------------------------------------------------------------
+
+const PROJECT_FOLDER_MAX = 20;
+
+interface ProjectFolder {
+  file: FileSystemFileHandle;
+  folder: FileSystemDirectoryHandle;
+}
+
+async function projectFolders(): Promise<ProjectFolder[]> {
+  return (await idbGet<ProjectFolder[]>('project-folders')) ?? [];
+}
+
+/** The image folder last used with the project `file`, if any. */
+export async function projectFolder(file: FileSystemFileHandle): Promise<FileSystemDirectoryHandle | null> {
+  for (const entry of await projectFolders()) {
+    if (await entry.file.isSameEntry(file).catch(() => false)) return entry.folder;
+  }
+  return null;
+}
+
+/** Remember `folder` as the image folder of the project `file` (most recent
+ *  first, one entry per file, capped). */
+export async function rememberProjectFolder(file: FileSystemFileHandle, folder: FileSystemDirectoryHandle): Promise<void> {
+  try {
+    const kept: ProjectFolder[] = [];
+    for (const entry of await projectFolders()) {
+      const same = await entry.file.isSameEntry(file).catch(() => false);
+      if (!same) kept.push(entry);
+    }
+    await idbSet('project-folders', [{ file, folder }, ...kept].slice(0, PROJECT_FOLDER_MAX));
   } catch {
     /* best effort */
   }

@@ -1,0 +1,20 @@
+{
+  "name": "photobook-desktop",
+  "productName": "Photobook",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop app for the Photobook Editor",
+  "author": "Photobook",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "check": "node ../node_modules/typescript/bin/tsc -p .",
+    "icon": "rsvg-convert -w 1024 -h 1024 build/icon.svg -o build/icon.png",
+    "dist:mac": "electron-builder --mac --arm64 --x64",
+    "dist:win": "electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  }
+}

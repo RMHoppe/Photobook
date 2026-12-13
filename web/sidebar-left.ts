@@ -43,11 +43,12 @@
 
 import { readExif, readExifThumbnail, jpegOrientation, type ExifInfo } from './exif.js';
 import { ensureSignature, cachedSignature, groupSimilar, similarityAvailable, SIMILARITY_LEVELS } from './similarity.js';
-import type { SimilarityLevel } from './types.js';
+import type { ImageSource, SimilarityLevel } from './types.js';
 import { IMAGE_DRAG_MIME } from './image-drop.js';
 import { decodeProxy, headerDims } from './proxy-decode.js';
 import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, IMAGE_EXTS, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
 import { LruCache, rasterBytes } from './lru.js';
+import { desktopImageId, exportUrl } from './desktop.js';
 
 /** Image browser order: file name (natural: IMG_2 before IMG_10), capture
  *  time (EXIF, else file time, as auto-layout reads it) or file size. */
@@ -75,6 +76,9 @@ export class ImageSidebar {
     return this._breadcrumb[0]?.handle ?? null;
   }
   private _handles      = new Map<string, FileSystemFileHandle>();
+  /** Desktop app: photos the book uses, by absolute-path id, wherever they
+   *  are (registered on project load and on drops; kept across folders). */
+  private _pathHandles  = new Map<string, FileSystemFileHandle>();
   /** Full file index for the <input webkitdirectory> fallback, keyed by stripped relative path. */
   private _fallbackFiles = new Map<string, { name: string; file: File }>();
   /** Called when a proxy bitmap is evicted from the LRU cache. Wire this up
@@ -440,7 +444,10 @@ export class ImageSidebar {
     for (let i = 0; i < pendingFiles.length; i++) {
       const { name, fileHandle } = pendingFiles[i];
       const parts = resolvedParts[i];
-      imageFiles.push({ name, id: parts ? parts.join('/') : name, fileHandle });
+      // The desktop app names photos by absolute path, the browser by the
+      // path below the opened folder.
+      const id = desktopImageId(fileHandle) ?? (parts ? parts.join('/') : name);
+      imageFiles.push({ name, id, fileHandle });
     }
 
     subDirs.sort((a, b) => a.name.localeCompare(b.name));
@@ -986,7 +993,7 @@ export class ImageSidebar {
   }
 
   private async _getFile(id: string): Promise<File | null> {
-    const handle = this._handles.get(id);
+    const handle = this._handles.get(id) ?? this._pathHandles.get(id);
     if (handle) return handle.getFile();
     return this._fallbackFiles.get(id)?.file ?? null;
   }
@@ -1199,9 +1206,19 @@ export class ImageSidebar {
     return info;
   }
 
-  /** Returns the IDs of all images available for use (folder + buffer-loaded). */
-  loadedImageIds(): string[] {
-    return [...new Set([...this._handles.keys(), ...this._fallbackFiles.keys(), ...this._loadedIds])];
+  /** Returns the IDs of all images available for use (folder + buffer-loaded,
+   *  and in the desktop app the photos registered by path unless `byPath` is false). */
+  loadedImageIds(byPath = true): string[] {
+    return [...new Set([
+      ...this._handles.keys(), ...this._fallbackFiles.keys(), ...this._loadedIds,
+      ...(byPath ? this._pathHandles.keys() : []),
+    ])];
+  }
+
+  /** Desktop app: make photos available by their absolute-path ids (the
+   *  project's photos on load, dropped files), read from disk when needed. */
+  registerFileHandles(handles: ReadonlyMap<string, FileSystemFileHandle>): void {
+    for (const [id, handle] of handles) this._pathHandles.set(id, handle);
   }
 
   /**
@@ -1270,6 +1287,7 @@ export class ImageSidebar {
       this.gridEl.querySelector(`[data-id="${CSS.escape(id)}"]`)?.remove();
     }
     this._loadedIds.clear();
+    this._pathHandles.clear();
     this._lastClickedIdx = null;
     this._sortSeq++; // a sort in flight still lists the removed tiles
   }
@@ -1279,14 +1297,17 @@ export class ImageSidebar {
    * used image that has one, for PDF export. Nothing is read here: the export
    * worker reads each photo when its page comes up.
    */
-  async filesForExport(usedIds: ReadonlySet<string>): Promise<{ id: string; blob: Blob }[]> {
-    const allIds = [...new Set([...this._handles.keys(), ...this._fallbackFiles.keys(), ...this._loadedIds])];
-    const ids = allIds.filter(id => usedIds.has(id));
-    const files = await Promise.all(ids.map(async id => {
+  async filesForExport(usedIds: ReadonlySet<string>): Promise<{ id: string; source: ImageSource }[]> {
+    const ids = this.loadedImageIds().filter(id => usedIds.has(id));
+    const files = await Promise.all(ids.map(async (id): Promise<{ id: string; source: ImageSource } | null> => {
+      // Desktop app: a URL the export reads the photo from when needed.
+      const handle = this._handles.get(id) ?? this._pathHandles.get(id);
+      const url = handle ? exportUrl(handle) : null;
+      if (url) return { id, source: url };
       const blob = await this._fileOrBlob(id).catch(() => null);
-      return blob ? { id, blob } : null;
+      return blob ? { id, source: blob } : null;
     }));
-    return files.filter((f): f is { id: string; blob: Blob } => f !== null);
+    return files.filter((f): f is { id: string; source: ImageSource } => f !== null);
   }
 }
 

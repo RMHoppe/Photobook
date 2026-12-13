@@ -5,12 +5,39 @@ import { IMAGE_EXTS } from './constants.js';
 //   1. Caller supplies the list of missing image IDs and opens the modal.
 //   2. User clicks "Select Folder"; the modal scans the chosen directory.
 //   3. Each file is matched to a needed ID: exact relative-path match first,
-//      filename match as fallback (case-insensitive).
+//      then the longest matching end of the ID's path (IDs that are absolute
+//      paths, saved by the desktop app, with "/" or "\" separators), then the
+//      file name (case-insensitive).
 //   4. Matched files are read and passed to onImageFound; the caller loads
 //      them into the sidebar and renderer.
 //   5. Resolved IDs are removed from the list. If none remain, the modal
 //      closes automatically. Otherwise the user can select another folder or
 //      click "Continue" to dismiss with some images still missing.
+
+/** Path segments of an image ID ("/" or "\" separated). */
+function idSegments(id: string): string[] {
+  return id.split(/[\\/]/).filter(Boolean);
+}
+
+/** File name of an image ID. */
+function idName(id: string): string {
+  return idSegments(id).at(-1) ?? id;
+}
+
+/** The file for a needed ID among a scanned folder's files: the same path
+ *  below the folder, else the longest end of the ID's path found there (an
+ *  absolute path from the desktop app, or a sub-folder of the original
+ *  folder), else the file name. */
+function lookupId<T>(id: string, byPath: Map<string, T>, byName: Map<string, T>): T | null {
+  const exact = byPath.get(id);
+  if (exact) return exact;
+  const segs = idSegments(id);
+  for (let k = segs.length - 1; k >= 2; k--) {
+    const hit = byPath.get(segs.slice(-k).join('/'));
+    if (hit) return hit;
+  }
+  return byName.get(idName(id).toLowerCase()) ?? null;
+}
 
 export type ImageFoundCallback = (id: string, buf: ArrayBuffer) => Promise<void>;
 export type FolderPickedCallback = (handle: FileSystemDirectoryHandle) => Promise<void>;
@@ -107,7 +134,7 @@ export class ImageLoaderModal {
     this.listEl.innerHTML = '';
     for (const id of this._pending) {
       const li   = document.createElement('li');
-      const name = id.split('/').at(-1) ?? id;
+      const name = idName(id);
       const nameSpan = document.createElement('span');
       nameSpan.className = 'ilm-filename';
       nameSpan.textContent = name;
@@ -162,7 +189,7 @@ export class ImageLoaderModal {
     const byName = new Map<string, FileSystemFileHandle>();
     await this._scan(dirHandle, dirHandle, byPath, byName);
     await this._matchAndLoad(
-      (id) => byPath.get(id) ?? byName.get(id.split('/').at(-1)!.toLowerCase()) ?? null,
+      (id) => lookupId(id, byPath, byName),
       async (fh) => { const f = await (fh as FileSystemFileHandle).getFile(); return f.arrayBuffer(); },
     );
   }
@@ -202,7 +229,7 @@ export class ImageLoaderModal {
     }
 
     await this._matchAndLoad(
-      (id) => byPath.get(id) ?? byName.get(id.split('/').at(-1)!.toLowerCase()) ?? null,
+      (id) => lookupId(id, byPath, byName),
       async (f) => (f as File).arrayBuffer(),
     );
   }
@@ -216,7 +243,7 @@ export class ImageLoaderModal {
       const entry = lookup(id);
       if (!entry) continue;
 
-      const basename = id.split('/').at(-1)!;
+      const basename = idName(id);
       this.statusEl.textContent = `Loading “${basename}”…`;
       const buf = await readBuf(entry);
       await this._onImageFound(id, buf);

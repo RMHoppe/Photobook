@@ -3,7 +3,7 @@
 // The main thread stays responsive: this worker owns its own WASM instance,
 // rebuilds the document via `load_state`, registers the main thread's fonts
 // and runs PDF generation here. Photos arrive as File/Blob handles (posting
-// them copies no pixels); each page reads only the photos it draws, and Rust
+// them copies no pixels), or in the desktop app as URLs; each page reads only the photos it draws, and Rust
 // frees them after their last page, so memory stays flat for any book size.
 // The photo work itself (decode, crop, resample, colour, JPEG encode) runs in
 // a pool of preparation workers (pdf-prep-worker.ts) several pages ahead;
@@ -15,6 +15,7 @@
 
 import init, { PhotobookEditor } from './pkg/photobook_core.js';
 import type { PrepRequest, PrepResult } from './pdf-prep-worker.js';
+import { readImageSource, type ImageSource } from './types.js';
 
 // Worker globals aren't in the DOM lib used by the rest of the app; cast a
 // minimal typed view of the dedicated-worker scope.
@@ -24,7 +25,7 @@ interface WorkerCtx {
 }
 const ctx = self as unknown as WorkerCtx;
 
-interface ExportImage { id: string; blob: Blob; }
+interface ExportImage { id: string; source: ImageSource; }
 interface ExportFont  { family: string; bold: boolean; italic: boolean; buffer: ArrayBuffer; }
 interface ExportRequest {
   type: 'export';
@@ -81,7 +82,7 @@ class PrepPool {
   private waiting = new Map<number, { resolve: (b: Uint8Array) => void; worker?: Worker }>();
   private seq = 0;
 
-  constructor(size: number, images: { id: string; blob: Blob }[]) {
+  constructor(size: number, images: ExportImage[]) {
     for (let n = 0; n < size; n++) {
       let w: Worker;
       try {
@@ -179,7 +180,7 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
     }
     const loadStateMs = performance.now() - t;
 
-    const blobs = new Map(msg.images.map(im => [im.id, im.blob]));
+    const sources = new Map(msg.images.map(im => [im.id, im.source]));
     const poolSize = Math.max(1, Math.min(MAX_PREP_WORKERS, (navigator.hardwareConcurrency || 2) - 1));
     const prepPool = new PrepPool(poolSize, msg.images);
     pool = prepPool;
@@ -191,8 +192,8 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
       const t0 = performance.now();
       const ids = JSON.parse(editor.pdf_export_pending_images()) as string[];
       const reads = await Promise.all(ids.map(async id => {
-        const blob = blobs.get(id);
-        try { return blob ? { id, bytes: new Uint8Array(await blob.arrayBuffer()) } : null; }
+        const source = sources.get(id);
+        try { return source ? { id, bytes: new Uint8Array(await readImageSource(source)) } : null; }
         catch { return null; }
       }));
       for (const r of reads) if (r) editor.pdf_stage_image(r.id, r.bytes);

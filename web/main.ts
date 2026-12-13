@@ -25,8 +25,9 @@ import { InlineEditor } from './inline-editor.js';
 import { exportPdf } from './export.js';
 import { DocsPanel } from './docs-panel.js';
 import { saveProject, openProject, writeProjectFile, serializeProject, filePermission, canWriteFiles } from './project-io.js';
-import { readAutosave, writeAutosave, clearAutosave, requestPersistentStorage, recentFolders, rememberFolder, folderPermission, readPrefs, writePrefs } from './persist.js';
+import { readAutosave, writeAutosave, clearAutosave, requestPersistentStorage, recentFolders, rememberFolder, projectFolder, rememberProjectFolder, folderPermission, readPrefs, writePrefs } from './persist.js';
 import { OrderDialog } from './pod/order-dialog.js';
+import { connectDesktop, droppedImageId, imageHandlesForIds, showDesktopDocument } from './desktop.js';
 import { getOrderTarget } from './pod/registry.js';
 import { PAGE_FORMAT_GROUPS } from './sidebar-project-settings.js';
 import { ImageLoaderModal } from './image-loader-modal.js';
@@ -285,6 +286,7 @@ function updateSaveStatus(json = editor.save_state()): void {
   }
   saveStatusEl.textContent = text;
   saveStatusEl.title = title;
+  showDesktopDocument(projectFile, dirty);
   saveStatusEl.dataset.state = !dirty || (auto && !fileAutosavePaused) ? 'ok' : 'dirty';
 }
 
@@ -465,9 +467,24 @@ sidebar.onGroupChange = (on, level) => writePrefs({ imageGroup: { on, level } })
 const photoPreview = new PhotoPreview(document.getElementById('canvas-center')!, sidebar);
 sidebar.onPreview = (id) => { if (id) photoPreview.show(id); else photoPreview.hide(); };
 
+/** The image folder open in the sidebar, as far as the project is concerned
+ *  (reset when a project is loaded). */
+let currentFolder: FileSystemDirectoryHandle | null = null;
+/** Set while a project load opens a folder by itself: that folder is linked to
+ *  the project only if it turns out to hold the project's photos. */
+let autoOpeningFolder = false;
+
 sidebar.onFolderOpened = (handle) => {
   void rememberFolder(handle).then(refreshReopenFolderButtons);
+  currentFolder = handle;
+  if (!autoOpeningFolder) linkProjectFolder();
 };
+
+/** Remember the open image folder as the project file's own, so opening the
+ *  file later re-attaches its photos. */
+function linkProjectFolder(): void {
+  if (projectFile && currentFolder) void rememberProjectFolder(projectFile, currentFolder);
+}
 
 function refreshReopenFolderButtons(): void {
   void recentFolders().then(([latest]) => {
@@ -1032,12 +1049,15 @@ footer.onImageMissing = (id) => imageLoader.request(id, false);
 // ---------------------------------------------------------------------------
 
 /** Resolve a drop to image ids. OS files are registered into the sidebar
- *  caches (no sidebar tile) and the canvas cache under `external/<name>`. */
+ *  caches (no sidebar tile) and the canvas cache under `external/<name>`, in
+ *  the desktop app under their absolute path (read from disk again later). */
 async function imageIdsFromDrop(payload: ImageDropPayload): Promise<string[]> {
   if (payload.kind === 'ids') return payload.ids;
   const ids: string[] = [];
   for (const file of payload.files) {
-    const id = `external/${file.name}`;
+    const path = droppedImageId(file);
+    const id = path ?? `external/${file.name}`;
+    if (path) sidebar.registerFileHandles(await imageHandlesForIds([path]));
     await sidebar.registerExternalFile(id, file);
     const proxy = sidebar.getProxy(id);
     if (proxy) renderer.cacheImage(id, proxy);
@@ -1966,6 +1986,7 @@ const saveAsDialog = (() => {
     const res = await saveProject(json, name);
     if (!res.ok) return;
     setProjectFile(res.handle, json, res.name);
+    linkProjectFolder();
   };
 
   btnOk.addEventListener('click', () => { void doSave(); });
@@ -2000,6 +2021,7 @@ async function saveInPlace(): Promise<void> {
   const res = await saveProject(json, lastSaveName);
   if (!res.ok) return;
   setProjectFile(res.handle, json, res.name);
+  linkProjectFolder();
   if (!res.handle) showToast(`Downloaded ${res.name}.photobook.`, 'info', 2500);
 }
 
@@ -2009,9 +2031,9 @@ document.getElementById('btn-save-as-project')!.addEventListener('click', () => 
 /** Run the open-project picker + load flow. Returns true when a project was
  *  loaded, false on cancel or error (errors surface an alert). Shared by the
  *  toolbar Load button and the start screen. */
-async function runOpenProject(): Promise<boolean> {
+async function runOpenProject(file?: FileSystemFileHandle): Promise<boolean> {
   flushAutosave(); // the current project's last edits reach its file first
-  const result = await openProject(editor);
+  const result = await openProject(editor, file);
   if (!result.ok) {
     if (result.reason === 'cancelled') return false;
     if (result.reason === 'version_too_new') {
@@ -2024,17 +2046,18 @@ async function runOpenProject(): Promise<boolean> {
     return false;
   }
   setProjectFile(result.handle, editor.save_state(), result.name);
-  await afterProjectLoaded();
+  await afterProjectLoaded(result.handle);
   return true;
 }
 
 document.getElementById('btn-open-project')!.addEventListener('click', () => { void runOpenProject(); });
 
 /** Shared post-load flow for opened projects and restored autosave sessions.
- *  `reopenRecentFolder` re-attaches the last image folder (permission prompt
- *  allowed — call from a user gesture) and feeds it to the missing-image
- *  modal, so a project whose images are still in place re-links itself. */
-async function afterProjectLoaded(reopenRecentFolder = false): Promise<void> {
+ *  Re-attaches an image folder (permission prompt allowed — call from a user
+ *  gesture) and feeds it to the missing-image modal, so a project whose images
+ *  are still in place re-links itself. The folder is the one last used with
+ *  the project `file`, or else the most recently opened one. */
+async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<void> {
   sidebar.clearLoadedImages(); // discard images from any previous project session
   layoutClipboard = null;      // copied image IDs belong to the previous project
   undoManager.reset();
@@ -2044,12 +2067,19 @@ async function afterProjectLoaded(reopenRecentFolder = false): Promise<void> {
   footer.update(editor, renderer);
   redraw();
 
-  let recentFolder: FileSystemDirectoryHandle | null = null;
-  if (reopenRecentFolder) {
-    const [latest] = await recentFolders();
-    if (latest && await folderPermission(latest, true)) {
-      recentFolder = latest;
-      await sidebar.openFolderHandle(latest);
+  // Desktop app: photos named by absolute path load from where they are.
+  sidebar.registerFileHandles(await imageHandlesForIds(JSON.parse(editor.get_used_image_ids()) as string[]));
+
+  currentFolder = null;
+  const ownFolder = file ? await projectFolder(file) : null;
+  let folder: FileSystemDirectoryHandle | null = ownFolder ?? (await recentFolders())[0] ?? null;
+  if (folder && !(await folderPermission(folder, true))) folder = null;
+  if (folder) {
+    autoOpeningFolder = true;
+    try {
+      await sidebar.openFolderHandle(folder);
+    } finally {
+      autoOpeningFolder = false;
     }
   }
 
@@ -2061,9 +2091,15 @@ async function afterProjectLoaded(reopenRecentFolder = false): Promise<void> {
     imageLoaderModal.open(missing);
     // A re-attached folder resolves what it can immediately; the modal closes
     // itself when nothing remains missing. onClose runs checkMissingImages().
-    if (recentFolder) await imageLoaderModal.scanHandle(recentFolder);
+    if (folder) await imageLoaderModal.scanHandle(folder);
   } else {
     checkMissingImages();
+  }
+
+  // A fallback folder becomes the project's own once it held its photos.
+  if (folder && folder !== ownFolder) {
+    const loaded = new Set(sidebar.loadedImageIds(false));
+    if (usedIds.some(id => loaded.has(id))) linkProjectFolder();
   }
 }
 
@@ -2566,7 +2602,7 @@ refreshOrderButton();
       // Keep saving to the file the session was using; whether the file
       // matches the restored state is unknown, so it starts as unsaved.
       setProjectFile(saved.file ?? null, null, saved.name || null);
-      void afterProjectLoaded(true);
+      void afterProjectLoaded(saved.file ?? null);
       enterEditor();
     });
     document.getElementById('start-restore-discard')!.addEventListener('click', () => {
@@ -2576,6 +2612,24 @@ refreshOrderButton();
   });
 
   startScreen.hidden = false;
+
+  // Desktop app: the native menu and project files opened from Finder or
+  // Explorer (does nothing in the browser).
+  const openAndEnter = async (file?: FileSystemFileHandle): Promise<void> => {
+    if (await runOpenProject(file)) enterEditor();
+  };
+  const inEditor = (): boolean => startScreen.hidden && !document.querySelector('dialog[open]');
+  connectDesktop({
+    open: () => { void openAndEnter(); },
+    openFile: (file) => { void openAndEnter(file); },
+    save: () => { if (inEditor()) void saveInPlace(); },
+    saveAs: () => { if (inEditor()) saveAsDialog.open(); },
+    openFolder: () => { if (startScreen.hidden) void sidebar.openFolder(); },
+    exportBook: () => { if (inEditor()) exportDialog.open(); },
+    undo: () => { if (inEditor()) { undoManager.undo(); commit(); } },
+    redo: () => { if (inEditor()) { undoManager.redo(); commit(); } },
+    docs: () => { void docsPanel.open(); },
+  });
 }
 
 textEditor.setLoadFontsHandler(async () => {

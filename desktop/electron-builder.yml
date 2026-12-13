@@ -1,0 +1,78 @@
+# electron-builder configuration for the Photobook desktop app.
+# Build the web app first (wasm-pack and `npx tsc` in the repository root),
+# then run `npm run dist:mac` or `npm run dist:win` in this folder.
+# Installers land in desktop/dist/.
+
+appId: app.photobook.editor
+productName: Photobook
+copyright: Photobook contributors
+
+directories:
+  output: dist
+  buildResources: build
+
+# The app archive holds the main process, the preload and the files the web
+# app loads at run time. TypeScript sources, test-pkg/ and server.py stay out.
+files:
+  - main.cjs
+  - preload.cjs
+  - package.json
+  - from: ../web
+    to: web
+    filter:
+      - index.html
+      - style.css
+      - "*.js"
+      - "*.svg"
+      - pod/*.js
+      - pod/*.html
+      - pkg/*.js
+      - pkg/*.wasm
+      - lib/**
+      - fonts/**
+      - models/**
+      - docs/**
+
+asar: true
+
+# Double-clicking a .photobook file opens it in the app.
+fileAssociations:
+  - ext: photobook
+    name: Photobook project
+    description: Photobook project
+    role: Editor
+
+mac:
+  category: public.app-category.photography
+  artifactName: ${productName}-${version}-mac-${arch}.${ext}
+  target:
+    - dmg
+    - zip
+  # Ad-hoc signature: the builds are not signed with a Developer ID, but an
+  # intact ad-hoc signature lets Apple silicon Macs run the app after
+  # "Open Anyway". To sign and notarise later, set `identity` to the
+  # certificate name (or provide CSC_LINK and CSC_KEY_PASSWORD), turn
+  # `hardenedRuntime` on and add `notarize: true` with the APPLE_* variables.
+  identity: "-"
+  hardenedRuntime: false
+  gatekeeperAssess: false
+
+dmg:
+  title: Photobook ${version}
+
+win:
+  artifactName: ${productName}-${version}-win-${arch}-setup.${ext}
+  target:
+    - target: nsis
+      arch:
+        - x64
+  # Unsigned. To sign later, provide CSC_LINK and CSC_KEY_PASSWORD (a .pfx
+  # certificate) or configure `azureSignOptions` here.
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Photobook

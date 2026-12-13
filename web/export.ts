@@ -11,13 +11,15 @@ import type { PhotobookEditor } from './pkg/photobook_core.js';
 import { collectExportFonts } from './fonts.js';
 import { showToast } from './toast.js';
 import type { ExportedPdf, ExportWorkerTimings, SpreadPhases } from './export-worker.js';
+import type { ImageSource } from './types.js';
 
 export type { ExportedPdf };
 
-/** The original file (or its bytes as a Blob) for each used id that has one.
- *  The worker reads them page by page, so nothing is loaded up front. */
+/** The original file (or its bytes as a Blob, or in the desktop app its URL)
+ *  for each used id that has one. The worker reads them page by page, so
+ *  nothing is loaded up front. */
 export type ImageFileSource = (usedIds: ReadonlySet<string>) =>
-  Promise<{ id: string; blob: Blob }[]>;
+  Promise<{ id: string; source: ImageSource }[]>;
 
 // --- Worker lifecycle (lazily created, recreated after a crash) ---------------
 

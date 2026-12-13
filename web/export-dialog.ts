@@ -12,7 +12,7 @@
 //                     layout CEWE opens and cewe2pdf reads.
 
 import type { PhotobookEditor } from './pkg/photobook_core.js';
-import type { CeweProduct } from './types.js';
+import { readImageSource, type CeweProduct } from './types.js';
 import { exportCeweMcf, getPageSizeMm } from './wasm-bridge.js';
 import {
   CEWE_FORMATS, CEWE_PRODUCTS, defaultCeweProduct, getCeweFormat, getCeweProduct, nearestCeweFormat,
@@ -243,7 +243,9 @@ export class ExportDialog {
         epochSecs: Math.floor(now.getTime() / 1000),
       });
 
-      const blobs = new Map((await getFiles(new Set(res.files.map(f => f.imageId)))).map(f => [f.id, f.blob]));
+      const sources = await getFiles(new Set(res.files.map(f => f.imageId)));
+      const blobs = new Map(await Promise.all(sources.map(async f =>
+        [f.id, typeof f.source === 'string' ? new Blob([await readImageSource(f.source)]) : f.source] as const)));
       const missing = res.files.filter(f => !blobs.has(f.imageId));
       const entries: ZipEntry[] = [
         { name: `${name}.mcf`, data: new Blob([res.mcf], { type: 'application/xml' }) },

@@ -33,7 +33,7 @@ type OpenResult =
 
 /** Project name from a file name ("Holiday.photobook" → "Holiday"). */
 function baseName(filename: string): string {
-  return filename.replace(/\.photobook$/i, '') || 'project';
+  return filename.replace(/\.(photobook|json)$/i, '') || 'project';
 }
 
 /** The `.photobook` envelope around a document (`editor.save_state()` JSON). */
@@ -104,19 +104,21 @@ export async function saveProject(documentJson: string, name = 'project'): Promi
   return { ok: true, handle: null, name: filename };
 }
 
-export async function openProject(editor: PhotobookEditor): Promise<OpenResult> {
+/** Open a project: the open picker, or `given` when set (a project the
+ *  desktop app was asked to open from Finder or Explorer). */
+export async function openProject(editor: PhotobookEditor, given?: FileSystemFileHandle): Promise<OpenResult> {
   let text: string;
-  let handle: FileSystemFileHandle | null = null;
+  let handle: FileSystemFileHandle | null = given ?? null;
   let name = 'project';
 
-  if ('showOpenFilePicker' in window) {
+  if (handle || 'showOpenFilePicker' in window) {
     try {
-      [handle] = await (window as typeof window & {
+      handle ??= (await (window as typeof window & {
         showOpenFilePicker(opts?: object): Promise<FileSystemFileHandle[]>;
       }).showOpenFilePicker({
         types: [{ description: 'Photobook project', accept: { 'application/json': ['.photobook'] } }],
         multiple: false,
-      });
+      }))[0];
       const file = await handle.getFile();
       name = baseName(file.name);
       text = await file.text();
