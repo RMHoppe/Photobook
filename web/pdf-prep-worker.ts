@@ -8,11 +8,8 @@
 
 import init, { pdf_prepare_task } from './pkg/photobook_core.js';
 import { readImageSource, type ImageSource } from './types.js';
+import type { WorkerCtx } from './worker-client.js';
 
-interface WorkerCtx {
-  postMessage(message: unknown, transfer?: Transferable[]): void;
-  addEventListener(type: 'message', listener: (e: MessageEvent) => void): void;
-}
 const ctx = self as unknown as WorkerCtx;
 
 /** Messages from the export worker. */

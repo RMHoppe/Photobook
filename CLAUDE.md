@@ -106,6 +106,7 @@ web/
   export-worker.ts              # PDF generation in a separate worker thread
   pdf-prep-worker.ts            # PDF photo preparation (decode, crop, resample, JPEG encode) nested in the export worker; own WASM instance
   decode-worker.ts              # Image decoding off the main thread
+  worker-client.ts              # Generic reqId request/reply client for a module worker (lazy start, crash → reject in flight, restart up to maxCrashes) + downscaleBitmap; WorkerCtx type for worker scopes
   proxy-decode.ts               # Proxy decode (longest side ≤ PROXY_MAX_PX, never upscaled) + header size reader; shared by worker and fallback
   face-worker.ts                # Photo analysis worker: saliency subject box + faces (own WASM instance; lazily fetches web/models/)
   face-detect.ts                # Main-thread photo analysis front end (faces + subject) + per-image session cache

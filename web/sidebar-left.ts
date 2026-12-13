@@ -48,6 +48,8 @@ import { IMAGE_DRAG_MIME } from './image-drop.js';
 import { decodeProxy, headerDims } from './proxy-decode.js';
 import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, IMAGE_EXTS, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
 import { LruCache, rasterBytes } from './lru.js';
+import { workerClient } from './worker-client.js';
+import type { DecodeReply, DecodeRequest } from './decode-worker.js';
 import { desktopImageId, exportUrl } from './desktop.js';
 
 /** Image browser order: file name (natural: IMG_2 before IMG_10), capture
@@ -132,13 +134,10 @@ export class ImageSidebar {
   /** IDs whose EXIF-preview paint has been attempted at the current nav level. */
   private _previewed = new Set<string>();
 
-  // Off-thread proxy decode. `undefined` = not yet created; `null` = permanently
-  // failed after too many crashes (falls back to main thread forever).
-  private _decodeWorker: Worker | null | undefined = undefined;
-  private _decodeWorkerCrashes = 0;
-  private static readonly MAX_WORKER_CRASHES = 3;
-  private _decodeReqSeq = 0;
-  private _decodePending = new Map<number, { resolve: (b: ImageBitmap) => void; reject: (e: Error) => void }>();
+  // Off-thread proxy decode. Restarted after a crash; after three it stays off
+  // and every decode runs on the main thread.
+  private _decodeClient = workerClient<DecodeRequest, DecodeReply>(
+    new URL('./decode-worker.js', import.meta.url), 'proxy decode', 3);
 
   // IntersectionObserver — fires when a grid item enters or leaves the pre-load range
   private _observer: IntersectionObserver;
@@ -1043,52 +1042,17 @@ export class ImageSidebar {
   // Off-thread proxy decode
   // -------------------------------------------------------------------------
 
-  private _getDecodeWorker(): Worker | null {
-    if (this._decodeWorker !== undefined) return this._decodeWorker;
-    try {
-      const w = new Worker(new URL('./decode-worker.js', import.meta.url), { type: 'module' });
-      w.addEventListener('message', (e: MessageEvent) => {
-        const m = e.data as { reqId: number; ok: boolean; bitmap?: ImageBitmap; message?: string };
-        const pending = this._decodePending.get(m.reqId);
-        if (!pending) return;
-        this._decodePending.delete(m.reqId);
-        if (m.ok && m.bitmap) pending.resolve(m.bitmap);
-        else pending.reject(new Error(m.message ?? 'decode failed'));
-      });
-      w.addEventListener('error', () => {
-        for (const p of this._decodePending.values()) p.reject(new Error('decode worker crashed'));
-        this._decodePending.clear();
-        this._decodeWorkerCrashes++;
-        // After too many crashes, give up permanently; otherwise allow lazy re-creation.
-        this._decodeWorker = this._decodeWorkerCrashes >= ImageSidebar.MAX_WORKER_CRASHES
-          ? null
-          : undefined;
-      });
-      this._decodeWorker = w;
-    } catch {
-      this._decodeWorkerCrashes++;
-      this._decodeWorker = this._decodeWorkerCrashes >= ImageSidebar.MAX_WORKER_CRASHES
-        ? null
-        : undefined;
-    }
-    // If the field is `undefined` it means we want to retry next call; return
-    // null to the caller so this request falls back to the main thread.
-    return this._decodeWorker ?? null;
-  }
-
   /**
    * Decode + downsize to a proxy ImageBitmap. A File/Blob is passed to the
    * worker as a handle (read there); an ArrayBuffer is transferred, so pass a
    * buffer the caller no longer needs (a fresh read or copy).
    */
   private async _decodeProxy(src: Blob | ArrayBuffer, maxSide: number): Promise<ImageBitmap> {
-    const worker = this._getDecodeWorker();
-    if (!worker) return this._decodeMainThread(src, maxSide);
-    const reqId = ++this._decodeReqSeq;
-    return new Promise<ImageBitmap>((resolve, reject) => {
-      this._decodePending.set(reqId, { resolve, reject });
-      worker.postMessage({ reqId, src, maxSide }, src instanceof ArrayBuffer ? [src] : []);
-    });
+    const reply = this._decodeClient.call({ src, maxSide }, src instanceof ArrayBuffer ? [src] : []);
+    if (!reply) return this._decodeMainThread(src, maxSide);
+    const m = await reply;
+    if (!m.ok) throw new Error(m.message);
+    return m.bitmap;
   }
 
   /** Same decode as the worker, on the main thread (no worker, or it failed).

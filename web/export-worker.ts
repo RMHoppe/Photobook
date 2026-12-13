@@ -17,13 +17,8 @@ import init, { PhotobookEditor } from './pkg/photobook_core.js';
 import type { PrepRequest, PrepResult } from './pdf-prep-worker.js';
 import { readImageSource, type ImageSource, type SpreadPhases } from './types.js';
 import { getExportSettings, pdfExportPendingImages, pdfExportSpread, pdfExportTasks } from './wasm-bridge.js';
+import type { WorkerCtx } from './worker-client.js';
 
-// Worker globals aren't in the DOM lib used by the rest of the app; cast a
-// minimal typed view of the dedicated-worker scope.
-interface WorkerCtx {
-  postMessage(message: unknown, transfer?: Transferable[]): void;
-  addEventListener(type: 'message', listener: (e: MessageEvent) => void): void;
-}
 const ctx = self as unknown as WorkerCtx;
 
 interface ExportImage { id: string; source: ImageSource; }

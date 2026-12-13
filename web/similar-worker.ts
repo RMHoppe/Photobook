@@ -10,11 +10,8 @@
 import init from './pkg/photobook_core.js';
 import { imageFingerprint, imageQuality } from './wasm-bridge.js';
 import type { PhotoFingerprint, PhotoQuality } from './types.js';
+import type { WorkerCtx } from './worker-client.js';
 
-interface WorkerCtx {
-  postMessage(message: unknown): void;
-  addEventListener(type: 'message', listener: (e: MessageEvent) => void): void;
-}
 const ctx = self as unknown as WorkerCtx;
 
 export interface SignRequest {

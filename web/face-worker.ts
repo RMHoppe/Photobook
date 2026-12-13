@@ -12,11 +12,8 @@
 import init, { FaceDetector } from './pkg/photobook_core.js';
 import { detectFaces, detectSubject } from './wasm-bridge.js';
 import type { AutoLayoutFaceBox } from './types.js';
+import type { WorkerCtx } from './worker-client.js';
 
-interface WorkerCtx {
-  postMessage(message: unknown): void;
-  addEventListener(type: 'message', listener: (e: MessageEvent) => void): void;
-}
 const ctx = self as unknown as WorkerCtx;
 
 export interface FaceDetectRequest {

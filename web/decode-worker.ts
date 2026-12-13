@@ -8,14 +8,14 @@
 // than on the main thread) or as a transferred ArrayBuffer.
 
 import { decodeProxy } from './proxy-decode.js';
+import type { WorkerCtx } from './worker-client.js';
 
-interface WorkerCtx {
-  postMessage(message: unknown, transfer?: Transferable[]): void;
-  addEventListener(type: 'message', listener: (e: MessageEvent) => void): void;
-}
 const ctx = self as unknown as WorkerCtx;
 
-interface DecodeRequest { reqId: number; src: Blob | ArrayBuffer; maxSide: number; }
+export interface DecodeRequest { reqId: number; src: Blob | ArrayBuffer; maxSide: number; }
+export type DecodeReply =
+  | { reqId: number; ok: true; bitmap: ImageBitmap }
+  | { reqId: number; ok: false; message: string };
 
 ctx.addEventListener('message', async (e: MessageEvent) => {
   const msg = e.data as DecodeRequest;

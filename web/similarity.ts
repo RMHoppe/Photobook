@@ -11,7 +11,8 @@
 // unsigned and nothing is grouped.
 
 import type { PhotoFingerprint, PhotoQuality, SimilarGroup, SimilarityLevel } from './types.js';
-import type { SignReply } from './similar-worker.js';
+import type { SignReply, SignRequest } from './similar-worker.js';
+import { downscaleBitmap, workerClient } from './worker-client.js';
 import { readExifThumbnail } from './exif.js';
 import { groupSimilarPhotos } from './wasm-bridge.js';
 
@@ -35,45 +36,12 @@ export interface SignatureSource {
 /** null = tried and failed (unreadable), so it isn't retried. */
 const cache = new Map<string, PhotoSignature | null>();
 const inFlight = new Map<string, Promise<PhotoSignature | null>>();
-const pending = new Map<number, (r: SignReply) => void>();
-let worker: Worker | null = null;
-let failed = false;
-let nextReqId = 1;
-
-function getWorker(): Worker | null {
-  if (failed) return null;
-  if (!worker) {
-    try {
-      worker = new Worker(new URL('./similar-worker.js', import.meta.url), { type: 'module' });
-    } catch (err) {
-      console.warn('similar-photo grouping unavailable:', err);
-      failed = true;
-      return null;
-    }
-    worker.addEventListener('message', (e: MessageEvent) => {
-      const reply = e.data as SignReply;
-      pending.get(reply.reqId)?.(reply);
-      pending.delete(reply.reqId);
-    });
-    worker.addEventListener('error', (e) => {
-      console.warn('similar worker crashed:', e.message);
-      disable();
-    });
-  }
-  return worker;
-}
-
-function disable(): void {
-  failed = true;
-  worker?.terminate();
-  worker = null;
-  for (const resolve of pending.values()) resolve({ reqId: 0, error: 'similar-photo grouping disabled' });
-  pending.clear();
-}
+const client = workerClient<SignRequest, SignReply>(
+  new URL('./similar-worker.js', import.meta.url), 'similar-photo grouping');
 
 /** Whether signatures can be computed this session. */
 export function similarityAvailable(): boolean {
-  return !failed;
+  return client.available();
 }
 
 /** Signature already known for `id` (undefined = not tried yet). */
@@ -84,22 +52,12 @@ export function cachedSignature(id: string): PhotoSignature | null | undefined {
 /** Sign `bitmap` (not consumed). `orientation`/`aspect` describe a raw EXIF
  *  preview; leave them at 1/0 for an upright bitmap. */
 async function signBitmap(bitmap: ImageBitmap, orientation = 1, aspect = 0): Promise<PhotoSignature | null> {
-  const w = getWorker();
-  if (!w) return null;
-  const scale = Math.min(1, SIGN_PX / Math.max(bitmap.width, bitmap.height));
-  const copy = await createImageBitmap(bitmap, {
-    resizeWidth: Math.max(1, Math.round(bitmap.width * scale)),
-    resizeHeight: Math.max(1, Math.round(bitmap.height * scale)),
-    resizeQuality: 'medium',
-  });
-  if (failed) { copy.close(); return null; }
-  const reqId = nextReqId++;
-  const reply = await new Promise<SignReply>((resolve) => {
-    pending.set(reqId, resolve);
-    w.postMessage({ reqId, bitmap: copy, orientation, aspect }, [copy]);
-  });
+  if (!client.available()) return null;
+  const copy = await downscaleBitmap(bitmap, SIGN_PX);
+  const reply = await client.call({ bitmap: copy, orientation, aspect }, [copy])?.catch(() => null);
+  if (!reply) { copy.close(); return null; }
   if ('error' in reply) {
-    if (!failed) { console.warn('photo signature failed:', reply.error); disable(); }
+    if (client.available()) { console.warn('photo signature failed:', reply.error); client.disable(); }
     return null;
   }
   return reply.fp ? { fp: reply.fp, q: reply.q } : null;
@@ -109,7 +67,7 @@ async function signBitmap(bitmap: ImageBitmap, orientation = 1, aspect = 0): Pro
 export async function signPhotoBitmap(id: string, bitmap: ImageBitmap): Promise<PhotoSignature | null> {
   if (cache.has(id)) return cache.get(id)!;
   const sig = await signBitmap(bitmap);
-  if (sig || !failed) cache.set(id, sig);
+  if (sig || client.available()) cache.set(id, sig);
   return sig;
 }
 
@@ -129,12 +87,12 @@ export function ensureSignature(id: string, src: SignatureSource): Promise<Photo
           bmp.close();
         } catch { /* a broken preview: fall back to the proxy */ }
       }
-      if (!sig && !failed) {
+      if (!sig && client.available()) {
         const proxy = await src.proxy().catch(() => null);
         if (proxy) sig = await signBitmap(proxy);
       }
       // A failed worker is not the photo's fault: don't remember it.
-      if (sig || !failed) cache.set(id, sig);
+      if (sig || client.available()) cache.set(id, sig);
       return sig;
     })().finally(() => inFlight.delete(id));
     inFlight.set(id, p);
