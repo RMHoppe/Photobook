@@ -248,10 +248,7 @@ impl PhotobookEditor {
         let mut chain = if full_chain {
             layout.chain_for_edge(edge_id)
         } else {
-            match layout.twin(edge_id) {
-                Some(twin_id) => vec![edge_id, twin_id],
-                None          => vec![edge_id],
-            }
+            layout.segment_edges(edge_id)
         };
         // With multiple frames selected, restrict the chain to the contiguous
         // sub-chain whose cross-sections touch the selection, terminated at the

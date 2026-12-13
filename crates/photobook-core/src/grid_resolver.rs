@@ -312,10 +312,9 @@ impl<'a> GridResolver<'a> {
     }
 
     // -----------------------------------------------------------------------
-    // Twin handles — one per twin pair of a chain with more than one segment,
-    // so the TS can show a handle to select / delete individual segments.
-    // A T-junction segment (one edge facing two) counts as a segment but has
-    // no twin pair, so it gets no handle of its own.
+    // Twin handles — one per segment (`GridLayout::chain_segments`) of a
+    // chain with more than one, so the TS can show a handle to select / drag /
+    // delete an individual segment. A one-segment chain is its own divider.
     // -----------------------------------------------------------------------
 
     pub fn resolve_twin_handles(&self, root_rect: Rect) -> Vec<ResolvedTwinHandle> {
@@ -325,34 +324,32 @@ impl<'a> GridResolver<'a> {
         let mut handles = Vec::new();
 
         self.for_each_chain(|is_h, chain| {
-            let (interior, untwinned): (Vec<EdgeId>, Vec<EdgeId>) = chain.iter().copied()
-                .filter(|&e| !layout.is_boundary_edge(e))
-                .partition(|&e| layout.twin(e).is_some());
-            // One segment only: a single twin pair spanning the whole chain.
-            if interior.is_empty() || (interior.len() == 2 && untwinned.is_empty()) { return; }
+            if chain.iter().any(|&e| layout.is_boundary_edge(e)) { return; }
+            let segments = layout.chain_segments(chain[0]);
+            if segments.len() < 2 { return; }
 
-            for e_id in interior {
-                if let Some(e) = layout.edges.get(&e_id) {
-                    let (lo, hi) = layout.edge_extent(e_id).unwrap_or((0.0, 0.0));
-                    let mid = (lo + hi) / 2.0;
-                    if is_h {
-                        handles.push(ResolvedTwinHandle {
-                            edge_id: e_id,
-                            x:      ox + mid      * sw,
-                            y:      oy + e.offset * sh,
-                            length: (hi - lo)     * sw,
-                            axis:   SplitAxis::Horizontal,
-                        });
-                    } else {
-                        handles.push(ResolvedTwinHandle {
-                            edge_id: e_id,
-                            x:      ox + e.offset * sw,
-                            y:      oy + mid      * sh,
-                            length: (hi - lo)     * sh,
-                            axis:   SplitAxis::Vertical,
-                        });
+            for seg in segments {
+                let Some(offset) = layout.edges.get(&seg[0]).map(|e| e.offset) else { continue };
+                let (lo, hi) = seg.iter().filter_map(|&e| layout.edge_extent(e))
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
+                let mid = (lo + hi) / 2.0;
+                handles.push(if is_h {
+                    ResolvedTwinHandle {
+                        edge_id: seg[0],
+                        x:      ox + mid    * sw,
+                        y:      oy + offset * sh,
+                        length: (hi - lo)   * sw,
+                        axis:   SplitAxis::Horizontal,
                     }
-                }
+                } else {
+                    ResolvedTwinHandle {
+                        edge_id: seg[0],
+                        x:      ox + offset * sw,
+                        y:      oy + mid    * sh,
+                        length: (hi - lo)   * sh,
+                        axis:   SplitAxis::Vertical,
+                    }
+                });
             }
         });
 
@@ -468,33 +465,74 @@ pub(crate) mod test_impls {
         assert!((top.rect.h - 230.0).abs() < 1.0, "top h = {} (expected 230)", top.rect.h);
     }
 
-    /// 2×2 grid, then the bottom-left quadrant split vertically: the middle
-    /// horizontal chain now has a T-junction segment on the left, and the
-    /// right-hand twin pair must still get its segment handle.
-    pub fn twin_handles_survive_t_junction_in_chain() {
+    /// Horizontal segment handles as (x, y), in order along the divider.
+    fn h_handles(layout: &GridLayout) -> Vec<(f32, f32)> {
+        let mut hs: Vec<(f32, f32)> = GridResolver::new(layout, &[], 1.0)
+            .resolve_twin_handles(root()).iter()
+            .filter(|h| h.axis == SplitAxis::Horizontal)
+            .map(|h| (h.x, h.y))
+            .collect();
+        hs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        hs
+    }
+
+    fn at(hs: &[(f32, f32)], xs: &[f32]) -> bool {
+        hs.len() == xs.len()
+            && hs.iter().zip(xs).all(|(&(hx, hy), &x)| (hx - x).abs() < 1.0 && (hy - 250.0).abs() < 1.0)
+    }
+
+    /// A 2×2 grid with its four quadrants, `top_left`, `top_right`, `bottom_left`, `bottom_right`.
+    fn two_by_two() -> (GridLayout, [FaceId; 4]) {
         use crate::layout::SplitAxis::{Horizontal, Vertical};
         let mut layout = GridLayout::new();
-        let left = layout.faces.keys().copied().next().unwrap();
-        let right = layout.split_face(left, 0.5, Vertical).unwrap();
-        let bottom_left = layout.split_face(left, 0.5, Horizontal).unwrap();
-        layout.split_face(right, 0.5, Horizontal).unwrap();
+        let tl = layout.faces.keys().copied().next().unwrap();
+        let tr = layout.split_face(tl, 0.5, Vertical).unwrap();
+        let bl = layout.split_face(tl, 0.5, Horizontal).unwrap();
+        let br = layout.split_face(tr, 0.5, Horizontal).unwrap();
+        (layout, [tl, tr, bl, br])
+    }
 
-        let r = GridResolver::new(&layout, &[], 1.0);
-        let h_handles = |r: &GridResolver| -> Vec<(f32, f32)> {
-            r.resolve_twin_handles(root()).iter()
-                .filter(|h| h.axis == SplitAxis::Horizontal)
-                .map(|h| (h.x, h.y))
-                .collect()
-        };
-        let near = |hs: &[(f32, f32)], x: f32| hs.iter().any(|&(hx, hy)| (hx - x).abs() < 1.0 && (hy - 250.0).abs() < 1.0);
-        let before = h_handles(&r);
-        assert!(near(&before, 250.0) && near(&before, 750.0), "2×2 handles: {before:?}");
+    /// 2×2 grid, then the bottom-left quadrant split vertically: the T-junction
+    /// comes from below only, so the left segment is the top-left edge and the
+    /// two halves facing it, and both segments keep one handle each.
+    pub fn twin_handles_survive_t_junction_in_chain() {
+        let (mut layout, [tl, _, bl, _]) = two_by_two();
+        let before = h_handles(&layout);
+        assert!(at(&before, &[250.0, 750.0]), "2×2 handles: {before:?}");
 
-        layout.split_face(bottom_left, 0.25, Vertical).unwrap();
-        let r = GridResolver::new(&layout, &[], 1.0);
-        let after = h_handles(&r);
-        assert!(near(&after, 750.0), "right twin pair lost its handle: {after:?}");
-        assert!(!near(&after, 250.0), "T-junction segment has no twin pair: {after:?}");
+        layout.split_face(bl, 0.25, crate::layout::SplitAxis::Vertical).unwrap();
+        let after = h_handles(&layout);
+        assert!(at(&after, &[250.0, 750.0]), "handles after the T-junction: {after:?}");
+
+        // Dragging the left segment moves its three edges together.
+        let seg = layout.segment_edges(layout.faces[&tl].bottom_edge_id);
+        assert_eq!(seg.len(), 3, "T-junction segment edges: {seg:?}");
+    }
+
+    /// Past a crossing, splits at 0.8 above and 0.7 below overhang each other:
+    /// no crossing between them, so the right side is one segment of four edges.
+    pub fn overhanging_edges_between_crossings_form_one_segment() {
+        use crate::layout::SplitAxis::Vertical;
+        let (mut layout, [_, tr, _, br]) = two_by_two();
+        layout.split_face(tr, 0.8, Vertical).unwrap();
+        layout.split_face(br, 0.7, Vertical).unwrap();
+        let hs = h_handles(&layout);
+        assert!(at(&hs, &[250.0, 750.0]), "handles: {hs:?}");
+        assert_eq!(layout.segment_edges(layout.faces[&tr].bottom_edge_id).len(), 4);
+    }
+
+    /// Two rows split at different points: the middle divider's T-junctions
+    /// overhang each other and nothing crosses it, so it is one segment and
+    /// gets no segment handles.
+    pub fn no_twin_handles_for_overhanging_t_junctions() {
+        use crate::layout::SplitAxis::{Horizontal, Vertical};
+        let mut layout = GridLayout::new();
+        let top = layout.faces.keys().copied().next().unwrap();
+        let bottom = layout.split_face(top, 0.5, Horizontal).unwrap();
+        layout.split_face(top, 0.5, Vertical).unwrap();
+        layout.split_face(bottom, 0.25, Vertical).unwrap();
+        let hs = h_handles(&layout);
+        assert!(hs.is_empty(), "unexpected handles: {hs:?}");
     }
 }
 
@@ -505,4 +543,6 @@ mod tests {
     #[test] fn h_split_produces_two_frames_and_one_divider() { t::h_split_produces_two_frames_and_one_divider(); }
     #[test] fn gap_shrinks_frame_rect() { t::gap_shrinks_frame_rect(); }
     #[test] fn twin_handles_survive_t_junction_in_chain() { t::twin_handles_survive_t_junction_in_chain(); }
+    #[test] fn overhanging_edges_between_crossings_form_one_segment() { t::overhanging_edges_between_crossings_form_one_segment(); }
+    #[test] fn no_twin_handles_for_overhanging_t_junctions() { t::no_twin_handles_for_overhanging_t_junctions(); }
 }

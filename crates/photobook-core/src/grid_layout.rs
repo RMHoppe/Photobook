@@ -955,11 +955,41 @@ impl GridLayout {
         self.connected_component(&same, edge_id)
     }
 
+    /// The chain of `edge_id` cut into segments, in order along the line. A
+    /// cut falls where frames end on both sides at the same point (a crossing),
+    /// i.e. where no edge of the chain spans the point; a T-junction from one
+    /// side only does not cut. So a twin pair is a segment, and so is an edge
+    /// with the edges facing it when they start and end with it, or several
+    /// overhanging edges between two crossings. Empty for an unknown edge.
+    pub fn chain_segments(&self, edge_id: EdgeId) -> Vec<Vec<EdgeId>> {
+        let mut segments: Vec<Vec<EdgeId>> = Vec::new();
+        let mut cur: Vec<EdgeId> = Vec::new();
+        let mut cur_end = f32::NEG_INFINITY;
+        for eid in self.chain_for_edge(edge_id) {
+            let (lo, hi) = self.edge_extent(eid).unwrap_or((0.0, 0.0));
+            if !cur.is_empty() && lo >= cur_end - EPS {
+                segments.push(std::mem::take(&mut cur));
+                cur_end = f32::NEG_INFINITY;
+            }
+            cur.push(eid);
+            cur_end = cur_end.max(hi);
+        }
+        if !cur.is_empty() { segments.push(cur); }
+        segments
+    }
+
+    /// The edges that move together when the segment holding `edge_id` is
+    /// dragged on its own (`chain_segments`).
+    pub fn segment_edges(&self, edge_id: EdgeId) -> Vec<EdgeId> {
+        self.chain_segments(edge_id).into_iter()
+            .find(|seg| seg.contains(&edge_id))
+            .unwrap_or_else(|| vec![edge_id])
+    }
+
     /// Like `chain_for_edge` but restricted to the contiguous sub-chain where at
     /// least one face at each cross-section belongs to `selection`.
     ///
-    /// The chain is re-slotted at X-junctions — points where consecutive edge
-    /// extents merely *touch* (`lo ≥ cur_end − EPS`) rather than overlap. Each
+    /// The chain is re-slotted at X-junctions (`chain_segments`). Each
     /// slot (cross-section between two perpendicular dividers) is considered
     /// selected if any of its edges belongs to a selected face, which naturally
     /// keeps twin pairs intact: if the selected-side edge is in the slot, the
@@ -978,23 +1008,8 @@ impl GridLayout {
         selection: &std::collections::HashSet<FaceId>,
         click_perp: f32,
     ) -> Vec<EdgeId> {
-        let full_chain = self.chain_for_edge(edge_id);
-        if full_chain.is_empty() { return full_chain; }
-
-        // Split the chain into slots at X-junctions.
-        let mut slots: Vec<Vec<EdgeId>> = Vec::new();
-        let mut cur_slot: Vec<EdgeId> = Vec::new();
-        let mut cur_end = f32::NEG_INFINITY;
-        for &eid in &full_chain {
-            let (lo, hi) = self.edge_extent(eid).unwrap_or((0.0, 0.0));
-            if !cur_slot.is_empty() && lo >= cur_end - EPS {
-                slots.push(std::mem::take(&mut cur_slot));
-                cur_end = f32::NEG_INFINITY;
-            }
-            cur_slot.push(eid);
-            cur_end = cur_end.max(hi);
-        }
-        if !cur_slot.is_empty() { slots.push(cur_slot); }
+        let slots = self.chain_segments(edge_id);
+        if slots.is_empty() { return vec![]; }
 
         let slot_selected = |slot: &[EdgeId]| -> bool {
             slot.iter().any(|&eid| {

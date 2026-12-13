@@ -68,6 +68,8 @@ const TEST_NAMES: &[&str] = &[
     "h_split_produces_two_frames_and_one_divider",
     "gap_shrinks_frame_rect",
     "twin_handles_survive_t_junction_in_chain",
+    "overhanging_edges_between_crossings_form_one_segment",
+    "no_twin_handles_for_overhanging_t_junctions",
     // grid_layout tests
     "drag_bounds_lo_lt_hi_after_h_split",
     "drag_bounds_lo_lt_hi_after_v_split",
@@ -195,6 +197,8 @@ pub fn wasm_test_run(name: &str) {
         "h_split_produces_two_frames_and_one_divider"       => grt::h_split_produces_two_frames_and_one_divider(),
         "gap_shrinks_frame_rect"                            => grt::gap_shrinks_frame_rect(),
         "twin_handles_survive_t_junction_in_chain"          => grt::twin_handles_survive_t_junction_in_chain(),
+        "overhanging_edges_between_crossings_form_one_segment" => grt::overhanging_edges_between_crossings_form_one_segment(),
+        "no_twin_handles_for_overhanging_t_junctions"       => grt::no_twin_handles_for_overhanging_t_junctions(),
         "drag_bounds_lo_lt_hi_after_h_split"                => glt::drag_bounds_lo_lt_hi_after_h_split(),
         "drag_bounds_lo_lt_hi_after_v_split"                => glt::drag_bounds_lo_lt_hi_after_v_split(),
         "opposite_neighbours_at_t_junction"                 => glt::opposite_neighbours_at_t_junction(),
