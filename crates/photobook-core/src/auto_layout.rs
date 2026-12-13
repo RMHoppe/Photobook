@@ -26,20 +26,14 @@
 
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
-use crate::layout::SplitAxis;
+use crate::layout::{Rect, SplitAxis};
 
 // ---------------------------------------------------------------------------
 // Wire types
 // ---------------------------------------------------------------------------
 
 /// A face bounding box, normalised to the (EXIF-oriented) image: 0..1.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct FaceBox {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
+pub type FaceBox = Rect;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct PlanImage {
@@ -156,18 +150,9 @@ pub struct PlanRequest {
     pub options: PlanOptions,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
-pub struct PlanRect {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-
-impl PlanRect {
-    fn right(&self) -> f32 { self.x + self.w }
-    fn bottom(&self) -> f32 { self.y + self.h }
-}
+/// A rect in plan space: page-trim mm in plans, content-box fractions in
+/// page templates.
+pub type PlanRect = Rect;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase")]

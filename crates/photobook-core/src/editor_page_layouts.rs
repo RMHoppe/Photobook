@@ -259,12 +259,9 @@ impl PageLayoutRequest {
 }
 
 #[derive(Serialize)]
-struct PxRect { x: f32, y: f32, w: f32, h: f32 }
-
-#[derive(Serialize)]
 struct PreviewCell {
     #[serde(flatten)]
-    rect: PxRect,
+    rect: Rect,
     rotation_deg: f32,
 }
 
@@ -417,11 +414,11 @@ impl PhotobookEditor {
         let cells: Vec<PreviewCell> = ids.iter().filter_map(|id| {
             let f = frames.iter().find(|f| f.id == *id)?;
             let rotation_deg = layout.faces.get(id).map_or(0.0, |f| f.box_model.face_rotation_deg);
-            Some(PreviewCell { rect: PxRect { x: f.rect.x, y: f.rect.y, w: f.rect.w.max(0.0), h: f.rect.h.max(0.0) }, rotation_deg })
+            Some(PreviewCell { rect: Rect { x: f.rect.x, y: f.rect.y, w: f.rect.w.max(0.0), h: f.rect.h.max(0.0) }, rotation_deg })
         }).collect();
         let px = |n: f32| root.x + n * root.w;
         let (x0, x1) = (px(region.x0).max(0.0), px(region.x1).min(canvas_w));
-        let page = PxRect { x: x0, y: 0.0, w: x1 - x0, h: canvas_h };
+        let page = Rect { x: x0, y: 0.0, w: x1 - x0, h: canvas_h };
         serde_json::json!({ "ok": true, "side": side.name(), "page": page, "cells": cells }).to_string()
     }
 

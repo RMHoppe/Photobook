@@ -16,7 +16,6 @@
 //! The subject box spans the central `SUBJECT_MASS` of the squared saliency
 //! mass along each axis.
 
-use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 /// Resample size (a power of two, for the FFT).
@@ -31,13 +30,8 @@ const CENTRE_SIGMA: f32 = 0.35;
 /// Luma standard deviation below which a photo is "flat" (no subject).
 const MIN_LUMA_STD: f32 = 0.01;
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
-pub struct SubjectBox {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
+/// The subject box, normalised to the image: 0..1.
+pub type SubjectBox = crate::layout::Rect;
 
 /// Find the main subject in an RGBA buffer (as returned by `getImageData`).
 /// Returns JSON `{x,y,w,h}` normalised to the image, or `null` when the photo

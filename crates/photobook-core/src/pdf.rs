@@ -470,7 +470,7 @@ fn plan_job<'a>(doc: &'a PhotobookDocument, job: &PageJob, base_bleed: f32, ph: 
     // other half's images are never decoded or encoded.
     let printable = Rect::new(layout_offset_x, 0.0, layout_w, ph);
     let window = Rect::new(origin_x - bleed, -bleed, trim_w + 2.0 * bleed, ph + 2.0 * bleed);
-    let region = intersect_rect(&printable, &window)
+    let region = printable.intersect(&window)
         .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
 
     // A single-page job on a two-page spread prints one page: its gutter-side
@@ -504,9 +504,9 @@ fn plan_job<'a>(doc: &'a PhotobookDocument, job: &PageJob, base_bleed: f32, ph: 
             let shown = match job_page {
                 Some(side) if bg.span != BgSpan::Spread && bg.span != side => return None,
                 Some(_) => rect,
-                None => intersect_rect(&doc.bg_clip_mm(spread, bg.span, bleed), &printed_x)?,
+                None => doc.bg_clip_mm(spread, bg.span, bleed).intersect(&printed_x)?,
             };
-            let visible = intersect_rect(&shown, &window)?;
+            let visible = shown.intersect(&window)?;
             Some((bg, frame_page_rect(&rect, origin_x), frame_page_rect(&visible, origin_x)))
         })
         .collect();
@@ -582,7 +582,7 @@ fn plan_tasks(plan: &JobPlan, ph: f32, print_dpi: f32) -> Vec<(Slot, PrepTask)> 
         tasks.push((Slot::Background(i), PrepTask::new(id, rect, visible, plan.bleed, ph, &bg.image, print_dpi)));
     }
     for (face_id, spread_rect) in &plan.rooms_mm {
-        if intersect_rect(spread_rect, &plan.region).is_none() { continue }
+        if spread_rect.intersect(&plan.region).is_none() { continue }
         let Some(face) = plan.spread.layout.faces.get(face_id) else { continue };
         let Some(id) = face.image.image_id.as_deref() else { continue };
         let fp = frame_page_rect(spread_rect, plan.origin_x);
@@ -709,7 +709,7 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
     // frame's image, and its shadow falls on the frames below it.
     let mut shadow_cache: HashMap<ShadowKey, XObjectRef> = HashMap::new();
     for (face_id, spread_rect) in rooms_mm.iter() {
-        let Some(_clipped) = intersect_rect(spread_rect, &region) else { continue };
+        let Some(_clipped) = spread_rect.intersect(&region) else { continue };
         let Some(face) = spread.layout.faces.get(face_id) else { continue };
         let frame_page = frame_page_rect(spread_rect, origin_x);
         let bm = &face.box_model;
@@ -749,7 +749,7 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
     // page numbers, only this job's own: a single-page job must not print the
     // facing page's number into its gutter bleed.
     let mut printable_texts: Vec<_> = spread.text_elements.iter()
-        .filter(|t| intersect_rect(&text_bounds_mm(t, &state.fonts), &region).is_some())
+        .filter(|t| text_bounds_mm(t, &state.fonts).intersect(&region).is_some())
         .cloned().collect();
     printable_texts.extend(
         page_number_elements(doc, state.jobs[i].spread_idx, &state.fonts).into_iter()
@@ -1727,14 +1727,6 @@ fn add_rrect_path(layer: &PdfLayerReference, r: &RRect, bleed: f32, page_h_mm: f
 
 #[inline]
 fn mm_to_pt(mm: f32) -> f32 { mm * 72.0 / 25.4 }
-
-fn intersect_rect(a: &Rect, b: &Rect) -> Option<Rect> {
-    let x1 = a.x.max(b.x);
-    let y1 = a.y.max(b.y);
-    let x2 = (a.x + a.w).min(b.x + b.w);
-    let y2 = (a.y + a.h).min(b.y + b.h);
-    if x2 > x1 && y2 > y1 { Some(Rect::new(x1, y1, x2 - x1, y2 - y1)) } else { None }
-}
 
 /// Parse "#RRGGBB" to linear (0..1) RGB floats. Falls back to white on errors.
 fn parse_hex_color(hex: &str) -> (f32, f32, f32) {

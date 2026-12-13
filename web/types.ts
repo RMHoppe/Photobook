@@ -18,6 +18,8 @@ export async function readImageSource(source: ImageSource): Promise<ArrayBuffer>
   return res.arrayBuffer();
 }
 
+/** An axis-aligned rect (`Rect` in layout.rs); `PlanRect`, `LayoutCell` and
+ *  `AutoLayoutFaceBox` are aliases of it in other units. */
 export interface Rect {
   x: number;
   y: number;
@@ -511,7 +513,7 @@ export interface ImageDropPreview {
 
 /** A cell of a page layout, as fractions of the page's content box (inside
  *  the margins). Cells tile the unit square; gaps are applied on placement. */
-export interface LayoutCell { x: number; y: number; w: number; h: number; }
+export type LayoutCell = Rect;
 
 /** One step of drawing a tiling with the editor's tools (`TilingStep` in
  *  tiling.rs). Frames are numbered in creation order from one full frame (0):
@@ -777,7 +779,7 @@ export interface SimilarGroup { ids: string[]; }
 // ---------------------------------------------------------------------------
 
 /** A face bounding box normalised to the (EXIF-oriented) image, 0..1. */
-export interface AutoLayoutFaceBox { x: number; y: number; w: number; h: number; }
+export type AutoLayoutFaceBox = Rect;
 
 /** A detected face (`DetectedFace` in face_detect.rs), from FaceDetector.detect_rgba(). */
 export interface DetectedFace extends AutoLayoutFaceBox { score: number; }
@@ -820,7 +822,7 @@ export interface AutoLayoutRequest {
 }
 
 /** Rect in page trim coordinates (mm from the page's top-left trim corner). */
-export interface PlanRect { x: number; y: number; w: number; h: number; }
+export type PlanRect = Rect;
 
 export type PlanNode =
   | { type: 'leaf'; image_id: string; rect: PlanRect; pan_x: number; pan_y: number; face_cut: number }

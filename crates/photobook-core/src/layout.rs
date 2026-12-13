@@ -272,7 +272,10 @@ impl EdgeInsets {
 // Geometry
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Copy, Serialize)]
+/// An axis-aligned rectangle `{x, y, w, h}`, top-left origin. One type for
+/// every unit: canvas px, page mm, page-content fractions (`PlanRect`) and
+/// normalised photo boxes (`FaceBox`, `SubjectBox`) are aliases of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -295,8 +298,21 @@ impl Rect {
         }
     }
 
+    pub fn right(&self) -> f32 { self.x + self.w }
+    pub fn bottom(&self) -> f32 { self.y + self.h }
+
     pub fn contains(&self, px: f32, py: f32) -> bool {
-        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+        px >= self.x && px <= self.right() && py >= self.y && py <= self.bottom()
+    }
+
+    /// The overlap of two rects, `None` when they do not overlap (touching
+    /// edges included).
+    pub fn intersect(&self, o: &Rect) -> Option<Rect> {
+        let x1 = self.x.max(o.x);
+        let y1 = self.y.max(o.y);
+        let x2 = self.right().min(o.right());
+        let y2 = self.bottom().min(o.bottom());
+        if x2 > x1 && y2 > y1 { Some(Rect::new(x1, y1, x2 - x1, y2 - y1)) } else { None }
     }
 }
 

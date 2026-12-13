@@ -7,6 +7,7 @@
 
 use rustface::{Detector, ImageData};
 use serde::Serialize;
+use crate::auto_layout::FaceBox;
 use std::io::Cursor;
 use wasm_bindgen::prelude::*;
 
@@ -19,10 +20,9 @@ const WINDOW_STEP: u32 = 4;
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq)]
 pub struct DetectedFace {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
+    /// Normalised to the image (0..1); serialised flat as `{x, y, w, h, score}`.
+    #[serde(flatten)]
+    pub rect: FaceBox,
     pub score: f32,
 }
 
@@ -87,14 +87,11 @@ impl FaceDetector {
                 let x1 = (b.x() as f32 + b.width() as f32).min(fw);
                 let y1 = (b.y() as f32 + b.height() as f32).min(fh);
                 DetectedFace {
-                    x: x0 / fw,
-                    y: y0 / fh,
-                    w: (x1 - x0).max(0.0) / fw,
-                    h: (y1 - y0).max(0.0) / fh,
+                    rect: FaceBox::new(x0 / fw, y0 / fh, (x1 - x0).max(0.0) / fw, (y1 - y0).max(0.0) / fh),
                     score: f.score() as f32,
                 }
             })
-            .filter(|f| f.w > 0.0 && f.h > 0.0)
+            .filter(|f| f.rect.w > 0.0 && f.rect.h > 0.0)
             .collect();
         faces.sort_by(|a, b| b.score.total_cmp(&a.score));
         faces
@@ -118,6 +115,12 @@ mod tests {
     }
 
     #[test]
+    fn detected_face_serialises_flat() {
+        let f = DetectedFace { rect: FaceBox::new(0.25, 0.5, 0.125, 0.0625), score: 3.0 };
+        assert_eq!(serde_json::to_string(&f).unwrap(), r#"{"x":0.25,"y":0.5,"w":0.125,"h":0.0625,"score":3.0}"#);
+    }
+
+    #[test]
     fn detects_faces_in_group_photo() {
         let mut det = FaceDetector::from_model(MODEL).unwrap();
         let (rgba, w, h) = rgba_of(SOLVAY);
@@ -126,9 +129,9 @@ mod tests {
         eprintln!("{} faces in {:?}", faces.len(), t.elapsed());
         assert!(faces.len() >= 5, "found only {} faces", faces.len());
         for f in &faces {
-            assert!(f.x >= 0.0 && f.y >= 0.0 && f.x + f.w <= 1.0 + 1e-6 && f.y + f.h <= 1.0 + 1e-6);
+            assert!(f.rect.x >= 0.0 && f.rect.y >= 0.0 && f.rect.right() <= 1.0 + 1e-6 && f.rect.bottom() <= 1.0 + 1e-6);
             // Faces in this crop are small: well under a fifth of the width.
-            assert!(f.w < 0.2, "{f:?}");
+            assert!(f.rect.w < 0.2, "{f:?}");
         }
     }
 
