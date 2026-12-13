@@ -6,14 +6,13 @@
 // registry binds the simulated provider, a visible notice says so.
 
 import type { PhotobookEditor } from '../pkg/photobook_core.js';
-import type { PrintShopSpec, ProjectSettingsData } from '../types.js';
-import { getSpreadsInfo, getPageSizeMm } from '../wasm-bridge.js';
+import type { PrintShopSpec } from '../types.js';
+import { getPdfPageCount, getPageSizeMm } from '../wasm-bridge.js';
 import { generatePdfs, type ImageFileSource } from '../export.js';
 import { showToast } from '../toast.js';
 import { readPodOrders, upsertPodOrder, type PodOrderRecord } from '../persist.js';
 import type { OrderProvider, ProviderProduct, Quote, OrderPhase } from './provider.js';
 import { getOrderTarget, getProvider, isSimulated } from './registry.js';
-import { estimatePdfPageCount } from './page-count.js';
 
 type View = 'configure' | 'working' | 'checkout' | 'exported' | 'error';
 
@@ -22,7 +21,6 @@ const TERMINAL_PHASES: ReadonlySet<string> = new Set(['paid', 'failed', 'cancell
 export interface OrderDialogDeps {
   editor: PhotobookEditor;
   getFiles: ImageFileSource;
-  getSettings: () => ProjectSettingsData;
   getProjectName: () => string;
   /** Called while an order is generating so the export button can be disabled. */
   onBusyChange?: (busy: boolean) => void;
@@ -77,7 +75,7 @@ export class OrderDialog {
     this.provider = target.provider;
     this.product = target.product;
     this.options = Object.fromEntries(target.product.options.map(o => [o.id, o.defaultChoice]));
-    this.pdfPageCount = estimatePdfPageCount(this.deps.getSettings(), getSpreadsInfo(this.deps.editor));
+    this.pdfPageCount = getPdfPageCount(this.deps.editor);
     this.quote = null;
     this.view = 'configure';
     this._switchTab('new');

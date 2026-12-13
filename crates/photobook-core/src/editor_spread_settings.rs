@@ -405,6 +405,13 @@ impl PhotobookEditor {
         serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())
     }
 
+    /// Page count of the full PDF export with the current settings (cover
+    /// and body files together when split), from the same page jobs the
+    /// export runs. Print-on-demand quotes use it.
+    pub fn pdf_page_count(&self) -> u32 {
+        crate::pdf::pdf_page_count(&self.doc)
+    }
+
     /// Phase 1 of the staged export using pre-staged raw bytes (no base64/JSON overhead).
     /// Consumes the staging buffers. Returns the total output page count, 0 on failure.
     pub fn pdf_export_begin_v2(&mut self) -> u32 {

@@ -145,6 +145,13 @@ fn build_jobs(doc: &PhotobookDocument, target: ExportTarget) -> Vec<PageJob> {
     jobs
 }
 
+/// Number of pages in the full export (`ExportTarget::All`), which is also the
+/// cover and body files of a split export added together. Print shops quote
+/// by this count, so it comes from `build_jobs` and cannot drift from the PDF.
+pub(crate) fn pdf_page_count(doc: &PhotobookDocument) -> u32 {
+    build_jobs(doc, ExportTarget::All).len() as u32
+}
+
 /// Ids of the photos a page job may draw: its spread's frames and background
 /// photos. A single-page job also lists the facing page's photos, which only
 /// means they are read a page early.
@@ -2816,6 +2823,50 @@ mod tests {
         assert_eq!(back.spread_idx, 0);
         assert_eq!(back.origin_x_mm, 0.0);
         assert!((back.trim_w_mm - 210.0).abs() < 1e-4);
+    }
+
+    /// The quoted page count is the full export's job count for every
+    /// combination of the structural export settings, and equals the cover and
+    /// body files together. Covers the case the old TypeScript estimate got
+    /// wrong (body pages on, cover pages off: the wraparound cover is an extra
+    /// page) and the legacy wraparound cover with cover-as-pages set.
+    #[test]
+    fn pdf_page_count_matches_build_jobs() {
+        for body_pages in [false, true] {
+            for cover_pages in [false, true] {
+                for endpapers in [false, true] {
+                    for normalized in [false, true] {
+                        let mut doc = doc_single_frame(None);
+                        doc.add_spread();
+                        doc.add_spread();
+                        doc.export_body_pages = body_pages;
+                        doc.endpapers = endpapers;
+                        if normalized {
+                            doc.set_cover_pages_mode(cover_pages);
+                        } else {
+                            doc.export_cover_pages = cover_pages; // legacy wraparound cover
+                        }
+                        let all = build_jobs(&doc, ExportTarget::All).len();
+                        let split = build_jobs(&doc, ExportTarget::Cover).len()
+                            + build_jobs(&doc, ExportTarget::Body).len();
+                        let what = format!("body={body_pages} cover={cover_pages} endpapers={endpapers} normalized={normalized}");
+                        assert_eq!(pdf_page_count(&doc) as usize, all, "{what}");
+                        assert_eq!(all, split, "{what}");
+                    }
+                }
+            }
+        }
+
+        // The diverged case: cover + 3 content spreads, body as single pages,
+        // wraparound cover → 1 cover page + 6 interior pages.
+        let mut doc = doc_single_frame(None);
+        doc.add_spread();
+        doc.add_spread();
+        doc.export_body_pages = true;
+        assert_eq!(pdf_page_count(&doc), 7);
+        // Legacy wraparound cover with cover-as-pages: front + 6 + back.
+        doc.export_cover_pages = true;
+        assert_eq!(pdf_page_count(&doc), 8);
     }
 
     #[test]

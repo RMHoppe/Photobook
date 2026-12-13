@@ -2351,7 +2351,6 @@ document.getElementById('btn-export')!.addEventListener('click', () => exportDia
 const orderDialog = new OrderDialog({
   editor,
   getFiles: (usedIds) => sidebar.filesForExport(usedIds),
-  getSettings: currentProjectSettings,
   getProjectName: () => lastSaveName,
   // The export worker is shared — while an order is generating, block PDF export.
   onBusyChange: (busy) => exportDialog.setPdfAvailable(!busy),

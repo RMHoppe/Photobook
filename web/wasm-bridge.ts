@@ -39,6 +39,12 @@ export function getPageSizeMm(editor: PhotobookEditor): PageSize {
   return JSON.parse(editor.get_page_size_mm()) as PageSize;
 }
 
+/** Page count of the full PDF export with the current settings (cover and
+ *  body files together when split), from Rust's export page jobs. */
+export function getPdfPageCount(editor: PhotobookEditor): number {
+  return editor.pdf_page_count();
+}
+
 export function getExportSettings(editor: PhotobookEditor): ExportSettings {
   return JSON.parse(editor.get_export_settings()) as ExportSettings;
 }
