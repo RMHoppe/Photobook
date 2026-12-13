@@ -20,7 +20,7 @@ The zoom range is 10%–400%.
 
 ## Panning
 
-Move the canvas by holding **Space** and dragging with the left mouse button — the cursor becomes a hand. You can also pan with the **middle mouse button** at any time without pressing Space.
+Move the canvas by holding **Space** and dragging with the left mouse button — the cursor becomes a hand. You can also pan with the **middle mouse button** at any time without pressing Space. Holding Space over a photo also [previews it](images.md#previewing-a-photo) until you press the mouse button or release the key.
 
 ## Fullscreen preview
 

@@ -1,6 +1,7 @@
 // photo-preview.ts — Quick-look preview of an image-browser photo, shown over
-// the main canvas area while the pointer rests on a tile's magnifier (or Space
-// is held over a tile; sidebar-left.ts decides when).
+// the main canvas area while the pointer rests on a tile's magnifier, or while
+// Space is held over a tile (sidebar-left.ts decides when) or over a photo on
+// the canvas (main.ts).
 //
 // The cached 800 px proxy is drawn at once; a decode fitted to the canvas area
 // (device pixels, never upscaled) replaces it when it arrives. The caption

@@ -2420,8 +2420,35 @@ let panStartY = 0;
 let panStartOffsetX = 0;
 let panStartOffsetY = 0;
 
+/** The pointer over the canvas (client px), or null when it is elsewhere. */
+let canvasPointer: { x: number; y: number } | null = null;
+/** A photo preview opened by Space over the canvas (closes on key-up). */
+let canvasSpacePreview = false;
+canvasEl.addEventListener('mousemove', (e) => { canvasPointer = { x: e.clientX, y: e.clientY }; });
+canvasEl.addEventListener('mouseleave', () => { canvasPointer = null; });
+
+/** The photo under the pointer on the canvas: a frame's, else the background's. */
+function canvasPhotoAtPointer(): string | null {
+  if (!canvasPointer) return null;
+  const rect = canvasEl.getBoundingClientRect();
+  const x = canvasPointer.x - rect.left, y = canvasPointer.y - rect.top;
+  const lr = renderer.lastLayoutRect;
+  const hitId = editor.hit_test(x - lr.x, y - lr.y, lr.w, lr.h);
+  const frameImage = hitId !== NULL_ID ? renderer.getFrameById(hitId)?.image_id : undefined;
+  return frameImage || renderer.backgroundAt(x, y)?.image_id || null;
+}
+
+function closeCanvasSpacePreview(): void {
+  if (!canvasSpacePreview) return;
+  canvasSpacePreview = false;
+  photoPreview.hide();
+}
+// Leaving the window ends the preview (a key-up may never arrive).
+window.addEventListener('blur', () => { canvasPointer = null; closeCanvasSpacePreview(); });
+
 canvasEl.addEventListener('mousedown', (e) => {
   if (e.button === 1 || (e.button === 0 && spaceDown)) {
+    closeCanvasSpacePreview(); // Space + drag pans: the canvas must be visible
     isPanning = true;
     panStartX = e.clientX;
     panStartY = e.clientY;
@@ -2449,11 +2476,20 @@ document.addEventListener('mouseup', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.code === 'Space' && !e.repeat
-      && !(e.target as HTMLElement).closest('input, textarea, [contenteditable]')) {
-    spaceDown = true;
-    if (!isPanning) canvasEl.style.cursor = 'grab';
+  if (e.code === 'Space'
+      && !(e.target as HTMLElement).closest('input, textarea, select, [contenteditable]')) {
+    // Every keydown, auto-repeats included: an unhandled repeat scrolls the
+    // focused scroll container (the image browser).
     e.preventDefault();
+    if (!e.repeat) {
+      spaceDown = true;
+      if (!isPanning) canvasEl.style.cursor = 'grab';
+      // Space over a photo on the canvas previews it until key-up.
+      const blocked = isPanning || previewActive || !startScreenEl.hidden
+        || document.querySelector('dialog[open]') !== null;
+      const id = blocked ? null : canvasPhotoAtPointer();
+      if (id) { canvasSpacePreview = true; photoPreview.show(id); }
+    }
   }
   if (e.code === 'AltLeft' || e.code === 'AltRight') {
     // Alt only means "swap" in idle mode; elsewhere (divider drag, cut tool,
@@ -2468,6 +2504,7 @@ document.addEventListener('keyup', (e) => {
   if (e.code === 'Space') {
     spaceDown = false;
     if (!isPanning) canvasEl.style.cursor = '';
+    closeCanvasSpacePreview();
   }
   if (e.code === 'AltLeft' || e.code === 'AltRight') {
     document.getElementById('btn-swap-tool')!.classList.toggle('active', _swapToolActive);

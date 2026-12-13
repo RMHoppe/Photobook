@@ -32,6 +32,8 @@ The **Sort by** menu above the thumbnails orders the images by **Name**, **Date 
 
 To see a photo larger without placing it, move the pointer over its thumbnail and rest it on the magnifier that appears in the bottom-left corner. The photo fills the canvas area, with its file name, pixel size and capture date below it. It appears at once and becomes sharp a moment later. Move the pointer off the magnifier to close the preview. You can also hold **Space** while the pointer is over any thumbnail. The preview then follows the pointer from photo to photo and closes when you release the key. On a collapsed stack, the preview shows the stack's leading photo.
 
+The same works on the canvas. Hold **Space** while the pointer is over a frame's photo, or over a background photo, to see the whole photo uncropped. Release the key to close it. Pressing the mouse button while Space is held closes the preview and pans the canvas as usual.
+
 ## Grouping similar photos
 
 Tick **Group similar** below the sort menu to stack photos that are near-identical, such as the shots of a burst, copies of the same picture, or several attempts at the same framing. Each stack shows its best photo, the sharpest and best exposed one, with a number in the bottom-right corner that counts the photos in the stack. Click the number to show the other photos of the stack right after it on a tinted band, and click it again to hide them.
