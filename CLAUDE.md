@@ -13,7 +13,7 @@ Browser-based editor for designing print-ready photo books. Runs entirely client
 
 ```bash
 ./build.sh          # compile WASM + TypeScript, then starts dev server at http://localhost:8080
-npm run check       # type-check only (tsc --noEmit), no emit
+npm run check       # type-check (tsc --noEmit) + single-source check (tools/check-single-sources.mjs), no emit
 ```
 
 Desktop app (after building the web app): `cd desktop && npm install`, then `npm run start` (loads the current `web/` build), `npm run dist:mac` (dmg + zip, arm64 and x64) or `npm run dist:win` (NSIS, x64; cross-builds from macOS without wine). Output goes to `desktop/dist/`.
@@ -52,6 +52,7 @@ crates/
     editor_layout_transform.rs  # WASM exports: flip, rotate selection
     editor_pinwheel.rs          # WASM exports: pinwheel split at X-junction
     editor_selection.rs         # WASM exports: frame/text/divider selection queries
+    editor_clipboard.rs         # WASM exports: copy/paste a selection's layout (frames + styling) between spreads
     editor_spread_settings.rs   # WASM exports: spread margin, background colour, background photos
     editor_preflight.rs         # WASM exports: pre-export checks (DPI, page count, safe zone)
     editor_text_ops.rs          # WASM exports: add/move/resize/rotate text
@@ -121,12 +122,16 @@ web/
   lru.ts                        # Generic LRU cache used for image proxies and buffers
   margin-mode-controller.ts     # SidesEditor: the one All/Paired/Each (or All/H/V) editor for border widths, radii, outer margins, inner gaps, divider gaps
   randomize-dialog.ts           # Per-field min/max randomize dialog
+  randomize-layout-dialog.ts    # Randomize Layout dialog: gap and rotation ranges, Re-roll
+  inner-gap-dialog.ts           # Inner-gap dialog for the frame selection (SidesEditor)
+  outer-margin-dialog.ts        # Outer-margin dialog for the frame selection (SidesEditor)
   auto-layout-dialog.ts         # Footer photo drop → settings, live plan preview, insert spreads / re-flow a spread
   image-drop.ts                 # Reads image drags (sidebar tiles / OS files) from a DataTransfer
   fonts/                        # Bundled Noto Sans (4 styles, subset, OFL; see fonts/README.md), default text font
   models/                       # SeetaFace face model (~1.2 MB, BSD-2; see models/README.md)
   toast.ts                      # Toast notification display
   ui-fields.ts                  # Reusable numeric field + toggle components
+  num-input.ts                  # <num-input> custom element: numeric field with its own spin buttons
   utils.ts                      # Shared UI helpers: debounce, pickFolder, downloadBlob, confirmDialog, CancelledError + isCancelled
   mobile.ts                     # In-browser WASM test runner (loaded by index.html below 1024 px instead of main.ts)
   exif.ts                       # Minimal EXIF reader (capture time + GPS) from JPEG APP1 / PNG eXIf
@@ -145,7 +150,19 @@ desktop/                        # Electron wrapper (own package.json; npm run st
 
 tools/
   layout-sheet.mjs              # Contact sheet of the built-in layout presets (node; needs web/pkg + npx tsc)
+  check-single-sources.mjs      # Fails `npm run check` when a concept from "Single sources" is re-implemented outside its owner
 ```
+
+## Single sources
+
+Each concept below has one owner. Use it instead of re-deriving the concept elsewhere, and search for an existing helper before writing a new one. `tools/check-single-sources.mjs` (part of `npm run check`) fails on the known patterns; when a new site is a genuine exception, add it to that rule's `allow` list with a reason.
+
+- **Geometry and page rules live in Rust.** Frame shapes (`BoxModel::shapes`), photo cover/pan/zoom (`utils::image_cover_factors`), text layout (`layout_text`), the endpaper layout window (`PhotobookDocument::layout_window_mm`, sent as `layout_x_mm`/`layout_w_mm`; TS uses `CanvasRenderer.layoutWindow`), page colour fills (`bg_fills_mm`), background photo rects (`bg_rect_mm`/`bg_clip_mm`), the PDF page count (`pdf_page_count`, from `build_jobs`) and page numbers. TypeScript draws or reads the result and never recomputes it.
+- **Rectangles are `layout::Rect`** (use a type alias where the unit differs; put helpers such as `intersect` on it). Hex colours are parsed by `utils::parse_hex_color`, and each caller chooses its fallback.
+- **WASM JSON is parsed only in `wasm-bridge.ts`**, with shapes in `types.ts`. Workers import the same wrappers.
+- **Shop data comes from the catalogues.** Page sizes and limits live in `cewe-catalog.ts` and `pod/peecho-catalog.ts`; `print-shop-specs.ts` derives its presets from them and adds only structural settings.
+- **Shared TS helpers.** `workerClient`/`downscaleBitmap`/`WorkerCtx` (`worker-client.ts`); `pickFolder`, `downloadBlob`, `confirmDialog`, `CancelledError`/`isCancelled`, `debounce` (`utils.ts`); `isImageName`, `EDIT_DEBOUNCE_MS` and other shared numbers (`constants.ts`); `SidesEditor` for any per-side value editor.
+- **Unavoidable copies are pinned by a test or a cross-reference comment** (for example `IMAGE_EXTS` in `desktop/main.cjs`, which cannot import TS).
 
 ## Key Architecture Decisions
 

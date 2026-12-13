@@ -6,7 +6,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit && node tools/check-single-sources.mjs"
   },
   "dependencies": {
     "marked": "^18.0.3"
