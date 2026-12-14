@@ -370,88 +370,138 @@ export class Footer {
   }
 
   private _renderThumbnail(spreadId: number): void {
-    const editor = this._editor;
-    const imageCache = this._renderer.imageCache;
     const thumb = this._thumbs.get(spreadId);
     const spreadIdx = this._indexById.get(spreadId);
     if (!thumb || spreadIdx === undefined) return;
-    const canvas = thumb.canvas;
-    const ctx = canvas.getContext('2d')!;
-    const W = canvas.width, H = canvas.height;
-
-    // For endpaper spreads, resolve the layout against half the thumbnail width.
-    const kind = this._spreads[spreadIdx]?.kind ?? 'content';
-    const endpaperSide = this._spreads[spreadIdx]?.endpaper_side ?? null;
-    const layoutW    = endpaperSide ? Math.floor(W / 2) : W;
-    const layoutOffX = endpaperSide === 'left' ? W - layoutW : 0;
-
-    // Pure read — does not mutate current_spread or selection.
-    const renderList = getThumbnailData(editor, spreadIdx, layoutW, H);
-
-    // Page colours (single pages keep left == right), then background photos,
-    // resolved against the whole thumbnail (trim only).
-    const bgs = getThumbnailBackgrounds(editor, spreadIdx, W);
-    ctx.fillStyle = bgs?.left_bg || '#fff';
-    ctx.fillRect(0, 0, W / 2, H);
-    ctx.fillStyle = bgs?.right_bg || '#fff';
-    ctx.fillRect(W / 2, 0, W - W / 2, H);
-
-    for (const bg of bgs?.images ?? []) {
-      if (bg.opacity <= 0) continue;
-      const img = imageCache.get(bg.image_id);
-      if (!img) { this._awaitImage(bg.image_id, spreadId); continue; }
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(bg.clip.x, bg.clip.y, bg.clip.w, bg.clip.h);
-      ctx.clip();
-      ctx.globalAlpha = Math.min(1, bg.opacity);
-      this._renderer._drawImageCover(ctx, img, bg.rect.x, bg.rect.y, bg.rect.w, bg.rect.h,
-        bg.pan_x, bg.pan_y, 'cover', bg.scale, bg.rotation_deg, bg.flip_h, bg.flip_v);
-      ctx.restore();
-    }
-
-    for (const frame of renderList) {
-      const x = frame.rect.x + layoutOffX;
-      const { y, w, h } = frame.rect;
-      ctx.save();
-      ctx.globalAlpha = 0.9;
-      ctx.beginPath();
-      ctx.rect(x, y, w, h);
-      ctx.clip();
-      if (frame.image_id && imageCache.has(frame.image_id)) {
-        const img = imageCache.get(frame.image_id)!;
-        this._renderer._drawImageCover(ctx, img, x, y, w, h,
-          frame.pan_x, frame.pan_y, frame.object_fit, frame.scale, frame.rotation_deg);
-      } else {
-        if (frame.image_id) this._awaitImage(frame.image_id, spreadId);
-        ctx.fillStyle = 'rgba(70, 70, 70, 0.45)';
-        ctx.fillRect(x, y, w, h);
-      }
-      ctx.restore();
-      ctx.strokeStyle = '#aaa';
-      ctx.lineWidth = 0.5;
-      ctx.strokeRect(x, y, w, h);
-    }
-
-    // Non-printable overlay on the thumbnail.
-    if (endpaperSide) {
-      const npX = endpaperSide === 'left' ? 0 : W - layoutW;
-      ctx.fillStyle = 'rgba(80, 80, 80, 0.35)';
-      ctx.fillRect(npX, 0, layoutW, H);
-    }
-
-    // Centre fold line — only meaningful on two-page spreads.
-    if (!isSinglePageKind(kind)) {
-      ctx.strokeStyle = 'rgba(100,100,100,0.4)';
-      ctx.lineWidth = 0.5;
-      ctx.setLineDash([2, 2]);
-      ctx.beginPath();
-      ctx.moveTo(W / 2, 0);
-      ctx.lineTo(W / 2, H);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
+    const cache = this._renderer.imageCache;
+    drawSpreadThumbnail(thumb.canvas, this._editor, this._renderer, spreadIdx, this._spreads[spreadIdx],
+      (imageId) => cache.get(imageId), (imageId) => this._awaitImage(imageId, spreadId));
   }
+}
+
+/** Paint spread `spreadIdx` of `editor` into `canvas` (its full size): page
+ *  colours, background photos, frames with the photos `photo` has (`onMissing`
+ *  is told of the others; frames without one draw as a grey tone), the
+ *  endpaper overlay and the fold. Shared by the footer strip and the
+ *  import-spreads dialog, which draws another project's spreads. */
+export function drawSpreadThumbnail(
+  canvas: HTMLCanvasElement,
+  editor: PhotobookEditor,
+  renderer: CanvasRenderer,
+  spreadIdx: number,
+  spread: SpreadSummary | undefined,
+  photo: (imageId: string) => HTMLImageElement | ImageBitmap | undefined,
+  onMissing: (imageId: string) => void,
+  /** True for a photo that can't be loaded: its frame gets a placeholder
+   *  instead of the plain loading tone. */
+  unavailable?: (imageId: string) => boolean,
+): void {
+  const ctx = canvas.getContext('2d')!;
+  const W = canvas.width, H = canvas.height;
+
+  // For endpaper spreads, resolve the layout against half the thumbnail width.
+  const kind = spread?.kind ?? 'content';
+  const endpaperSide = spread?.endpaper_side ?? null;
+  const layoutW    = endpaperSide ? Math.floor(W / 2) : W;
+  const layoutOffX = endpaperSide === 'left' ? W - layoutW : 0;
+
+  // Pure read — does not mutate current_spread or selection.
+  const renderList = getThumbnailData(editor, spreadIdx, layoutW, H);
+
+  // Page colours (single pages keep left == right), then background photos,
+  // resolved against the whole thumbnail (trim only).
+  const bgs = getThumbnailBackgrounds(editor, spreadIdx, W);
+  ctx.fillStyle = bgs?.left_bg || '#fff';
+  ctx.fillRect(0, 0, W / 2, H);
+  ctx.fillStyle = bgs?.right_bg || '#fff';
+  ctx.fillRect(W / 2, 0, W - W / 2, H);
+
+  for (const bg of bgs?.images ?? []) {
+    if (bg.opacity <= 0) continue;
+    const img = photo(bg.image_id);
+    if (!img) { onMissing(bg.image_id); continue; }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bg.clip.x, bg.clip.y, bg.clip.w, bg.clip.h);
+    ctx.clip();
+    ctx.globalAlpha = Math.min(1, bg.opacity);
+    renderer._drawImageCover(ctx, img, bg.rect.x, bg.rect.y, bg.rect.w, bg.rect.h,
+      bg.pan_x, bg.pan_y, 'cover', bg.scale, bg.rotation_deg, bg.flip_h, bg.flip_v);
+    ctx.restore();
+  }
+
+  for (const frame of renderList) {
+    const x = frame.rect.x + layoutOffX;
+    const { y, w, h } = frame.rect;
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    const img = frame.image_id ? photo(frame.image_id) : undefined;
+    if (img) {
+      renderer._drawImageCover(ctx, img, x, y, w, h,
+        frame.pan_x, frame.pan_y, frame.object_fit, frame.scale, frame.rotation_deg);
+    } else if (frame.image_id && unavailable?.(frame.image_id)) {
+      drawPhotoPlaceholder(ctx, x, y, w, h);
+    } else {
+      if (frame.image_id) onMissing(frame.image_id);
+      ctx.fillStyle = 'rgba(70, 70, 70, 0.45)';
+      ctx.fillRect(x, y, w, h);
+    }
+    ctx.restore();
+    ctx.strokeStyle = '#aaa';
+    ctx.lineWidth = 0.5;
+    ctx.strokeRect(x, y, w, h);
+  }
+
+  // Non-printable overlay on the thumbnail.
+  if (endpaperSide) {
+    const npX = endpaperSide === 'left' ? 0 : W - layoutW;
+    ctx.fillStyle = 'rgba(80, 80, 80, 0.35)';
+    ctx.fillRect(npX, 0, layoutW, H);
+  }
+
+  // Centre fold line — only meaningful on two-page spreads.
+  if (!isSinglePageKind(kind)) {
+    ctx.strokeStyle = 'rgba(100,100,100,0.4)';
+    ctx.lineWidth = 0.5;
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath();
+    ctx.moveTo(W / 2, 0);
+    ctx.lineTo(W / 2, H);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}
+
+/** A frame whose photo can't be loaded: a light fill with a small picture
+ *  glyph (frame, mountain, sun), so it reads as "a photo, not available"
+ *  rather than as an empty frame or one still loading. */
+function drawPhotoPlaceholder(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  ctx.fillStyle = '#d4d4d4';
+  ctx.fillRect(x, y, w, h);
+  const size = Math.min(w, h) * 0.4;
+  if (size < 6) return;
+  const gw = size, gh = size * 0.78;
+  const gx = x + (w - gw) / 2, gy = y + (h - gh) / 2;
+  ctx.strokeStyle = '#8c8c8c';
+  ctx.fillStyle = '#8c8c8c';
+  ctx.lineWidth = Math.max(1, size / 14);
+  ctx.lineJoin = 'round';
+  ctx.strokeRect(gx, gy, gw, gh);
+  ctx.beginPath();
+  ctx.moveTo(gx, gy + gh);
+  ctx.lineTo(gx + gw * 0.38, gy + gh * 0.45);
+  ctx.lineTo(gx + gw * 0.62, gy + gh * 0.75);
+  ctx.lineTo(gx + gw * 0.78, gy + gh * 0.58);
+  ctx.lineTo(gx + gw, gy + gh * 0.85);
+  ctx.lineTo(gx + gw, gy + gh);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(gx + gw * 0.74, gy + gh * 0.28, gw * 0.09, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 /** A spread's thumbnail in the strip. */

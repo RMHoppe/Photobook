@@ -31,6 +31,11 @@ type SaveResult =
 type OpenResult =
   | { ok: true; file: SaveFile; handle: FileSystemFileHandle | null; name: string }
   | { ok: false; reason: 'cancelled' | 'read_error' | 'invalid_json' | 'wrong_format' | 'version_too_new' | 'load_failed' };
+/** A project file read but not loaded: `documentJson` is its document, for
+ *  `load_state` or `import_spreads`. */
+export type ReadResult =
+  | { ok: true; file: SaveFile; documentJson: string; handle: FileSystemFileHandle | null; name: string }
+  | { ok: false; reason: 'cancelled' | 'read_error' | 'invalid_json' | 'wrong_format' | 'version_too_new' };
 
 /** Project name from a file name ("Holiday.photobook" → "Holiday"). */
 function baseName(filename: string): string {
@@ -104,6 +109,17 @@ export async function saveProject(documentJson: string, name = 'project'): Promi
 /** Open a project: the open picker, or `given` when set (a project the
  *  desktop app was asked to open from Finder or Explorer). */
 export async function openProject(editor: PhotobookEditor, given?: FileSystemFileHandle): Promise<OpenResult> {
+  const read = await readProject(given);
+  if (!read.ok) return read;
+  if (!editor.load_state(read.documentJson)) {
+    return { ok: false, reason: 'load_failed' };
+  }
+  return { ok: true, file: read.file, handle: read.handle, name: read.name };
+}
+
+/** Pick a project file (or read `given`) and check its envelope, without
+ *  loading it. */
+export async function readProject(given?: FileSystemFileHandle): Promise<ReadResult> {
   let text: string;
   let handle: FileSystemFileHandle | null = given ?? null;
   let name = 'project';
@@ -167,10 +183,6 @@ export async function openProject(editor: PhotobookEditor, given?: FileSystemFil
     return { ok: false, reason: 'version_too_new' };
   }
 
-  const docJson = JSON.stringify(env['document'] ?? {});
-  if (!editor.load_state(docJson)) {
-    return { ok: false, reason: 'load_failed' };
-  }
-
-  return { ok: true, file: envelope as SaveFile, handle, name };
+  const documentJson = JSON.stringify(env['document'] ?? {});
+  return { ok: true, file: envelope as SaveFile, documentJson, handle, name };
 }

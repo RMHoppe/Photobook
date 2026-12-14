@@ -1107,7 +1107,13 @@ export class ImageSidebar {
    */
   async decodeAtSize(id: string, maxSide: number): Promise<ImageBitmap | null> {
     const blob = await this._fileOrBlob(id);
-    if (!blob) return null;
+    return blob ? this.decodeBlob(blob, maxSide) : null;
+  }
+
+  /** Decode a photo that isn't in the browser (another project's, for the
+   *  import dialog) with its longest side ≤ `maxSide`, in the decode worker.
+   *  Not cached: the caller owns and closes it. */
+  async decodeBlob(blob: Blob, maxSide: number): Promise<ImageBitmap> {
     try {
       return await this._decodeProxy(blob, maxSide);
     } catch {

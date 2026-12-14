@@ -23,6 +23,7 @@ import type {
   BoundaryGap,
   LayoutCopyResult,
   AutoLayoutRequest, AutoLayoutPlan, AutoLayoutInsertResult, SpreadSpacing, SpreadImage, PlanNode,
+  ImportSpreadsRequest, ImportSpreadsResult,
   LayoutCell, LayoutDropPreview, LayoutPageSide, ApplyPageLayoutResult, PageLayoutReadResult, LayoutOp, LayoutPreviewResult, TilingStep, TilingFromStepsResult, TilingToStepsResult,
   GroupSimilarRequest, SimilarGroup,
   CeweExportRequest, CeweExportResult,
@@ -368,6 +369,16 @@ export function planAutoLayout(editor: PhotobookEditor, req: AutoLayoutRequest):
 
 export function insertAutoLayoutSpreads(editor: PhotobookEditor, plan: AutoLayoutPlan, insertAt: number): AutoLayoutInsertResult {
   return JSON.parse(editor.insert_auto_layout_spreads(JSON.stringify(plan), insertAt)) as AutoLayoutInsertResult;
+}
+
+/** Insert content spreads of another project (`sourceJson`: its document JSON). */
+export function importSpreads(editor: PhotobookEditor, sourceJson: string, request: ImportSpreadsRequest): ImportSpreadsResult {
+  return JSON.parse(editor.import_spreads(sourceJson, JSON.stringify(request))) as ImportSpreadsResult;
+}
+
+/** Photo ids (frames and backgrounds) on the spreads with ids `spreadIds`. */
+export function getSpreadsImageIds(editor: PhotobookEditor, spreadIds: number[]): string[] {
+  return JSON.parse(editor.get_spreads_image_ids(JSON.stringify(spreadIds))) as string[];
 }
 
 /** Re-lay out spread `spreadIdx` from `plan`, overflowing into new spreads after it. */

@@ -180,33 +180,69 @@ export async function forgetProject(file: FileSystemFileHandle): Promise<void> {
 
 const PROJECT_FOLDER_MAX = 20;
 
+/** A photo folder a project uses besides its own: photos whose ids start
+ *  with `prefix` + "/" lie below `folder` (spreads imported from a project
+ *  with another image folder). */
+export interface ExtraPhotoFolder {
+  prefix: string;
+  folder: FileSystemDirectoryHandle;
+}
+
 interface ProjectFolder {
   file: FileSystemFileHandle;
-  folder: FileSystemDirectoryHandle;
+  /** The project's own image folder; null when only extra folders are known. */
+  folder: FileSystemDirectoryHandle | null;
+  extra?: ExtraPhotoFolder[];
 }
 
 async function projectFolders(): Promise<ProjectFolder[]> {
   return (await idbGet<ProjectFolder[]>('project-folders')) ?? [];
 }
 
-/** The image folder last used with the project `file`, if any. */
-export async function projectFolder(file: FileSystemFileHandle): Promise<FileSystemDirectoryHandle | null> {
+async function projectFolderEntry(file: FileSystemFileHandle): Promise<ProjectFolder | null> {
   for (const entry of await projectFolders()) {
-    if (await entry.file.isSameEntry(file).catch(() => false)) return entry.folder;
+    if (await entry.file.isSameEntry(file).catch(() => false)) return entry;
   }
   return null;
 }
 
-/** Remember `folder` as the image folder of the project `file` (most recent
- *  first, one entry per file, capped). */
-export async function rememberProjectFolder(file: FileSystemFileHandle, folder: FileSystemDirectoryHandle): Promise<void> {
+/** The image folder last used with the project `file`, if any. */
+export async function projectFolder(file: FileSystemFileHandle): Promise<FileSystemDirectoryHandle | null> {
+  return (await projectFolderEntry(file))?.folder ?? null;
+}
+
+/** The extra photo folders of the project `file`. */
+export async function projectExtraFolders(file: FileSystemFileHandle): Promise<ExtraPhotoFolder[]> {
+  return (await projectFolderEntry(file))?.extra ?? [];
+}
+
+/** Remember `folder` as the image folder of the project `file`, keeping its
+ *  extra folders. */
+export function rememberProjectFolder(file: FileSystemFileHandle, folder: FileSystemDirectoryHandle): Promise<void> {
+  return updateProjectFolders(file, { folder });
+}
+
+/** Remember the extra photo folders of the project `file` (replacing the
+ *  list), keeping its own folder. */
+export function rememberProjectExtraFolders(file: FileSystemFileHandle, extra: ExtraPhotoFolder[]): Promise<void> {
+  return updateProjectFolders(file, { extra });
+}
+
+/** Update the entry of `file` (most recent first, one entry per file, capped). */
+async function updateProjectFolders(
+  file: FileSystemFileHandle,
+  patch: { folder?: FileSystemDirectoryHandle; extra?: ExtraPhotoFolder[] },
+): Promise<void> {
   try {
     const kept: ProjectFolder[] = [];
-    for (const entry of await projectFolders()) {
-      const same = await entry.file.isSameEntry(file).catch(() => false);
-      if (!same) kept.push(entry);
+    let entry: ProjectFolder = { file, folder: null };
+    for (const e of await projectFolders()) {
+      if (await e.file.isSameEntry(file).catch(() => false)) entry = { ...e, file };
+      else kept.push(e);
     }
-    await idbSet('project-folders', [{ file, folder }, ...kept].slice(0, PROJECT_FOLDER_MAX));
+    if (patch.folder) entry.folder = patch.folder;
+    if (patch.extra) entry.extra = patch.extra;
+    await idbSet('project-folders', [entry, ...kept].slice(0, PROJECT_FOLDER_MAX));
   } catch {
     /* best effort */
   }

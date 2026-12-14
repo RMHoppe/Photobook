@@ -12,7 +12,7 @@ import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
 import { confirmDialog, type ConfirmButton } from './utils.js';
 import { idleMode, splitPreviewMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
-import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, getBoxModel, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, type PageLayoutRequest} from './wasm-bridge.js';
+import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, getBoxModel, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, importSpreads, type PageLayoutRequest} from './wasm-bridge.js';
 import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets, ImageTarget } from './types.js';
 import { isSinglePageKind } from './types.js';
 import { getPrintShopSpec, printShopOptionsHtml, DEFAULT_PREFLIGHT_RULES } from './print-shop-specs.js';
@@ -25,9 +25,9 @@ import { UndoManager } from './undo.js';
 import { InlineEditor } from './inline-editor.js';
 import { exportPdf } from './export.js';
 import { DocsPanel } from './docs-panel.js';
-import { saveProject, openProject, writeProjectFile, serializeProject, filePermission, canWriteFiles } from './project-io.js';
-import { readAutosave, writeAutosave, clearAutosave, requestPersistentStorage, recentFolders, rememberFolder, projectFolder, rememberProjectFolder, folderPermission, readPrefs, writePrefs, recentProjects, rememberProject, forgetProject } from './persist.js';
-import type { RecentProject } from './persist.js';
+import { saveProject, openProject, readProject, writeProjectFile, serializeProject, filePermission, canWriteFiles } from './project-io.js';
+import { readAutosave, writeAutosave, clearAutosave, requestPersistentStorage, recentFolders, rememberFolder, projectFolder, rememberProjectFolder, projectExtraFolders, rememberProjectExtraFolders, folderPermission, readPrefs, writePrefs, recentProjects, rememberProject, forgetProject } from './persist.js';
+import type { ExtraPhotoFolder, RecentProject } from './persist.js';
 import { OrderDialog } from './pod/order-dialog.js';
 import { connectDesktop, desktop, droppedImageId, imageHandlesForIds, showDesktopDocument } from './desktop.js';
 import { getOrderTarget } from './pod/registry.js';
@@ -42,6 +42,8 @@ import type { AutoLayoutPlan, FrameField, LayoutPageSide } from './types.js';
 import { LayoutBrowser, type LayoutDrag } from './sidebar-layouts.js';
 import { LAYOUT_DRAG_MIME } from './layout-library.js';
 import { ExportDialog } from './export-dialog.js';
+import { ImportSpreadsDialog } from './import-spreads-dialog.js';
+import { extraFolderOf, findInExtraFolders, type SourcePhotos } from './photo-folders.js';
 
 // ---------------------------------------------------------------------------
 // Init
@@ -547,17 +549,54 @@ let currentFolder: FileSystemDirectoryHandle | null = null;
 /** Set while a project load opens a folder by itself: that folder is linked to
  *  the project only if it turns out to hold the project's photos. */
 let autoOpeningFolder = false;
+/** The project's extra photo folders: where the photos of spreads imported
+ *  from projects with other image folders lie (photo-folders.ts). */
+let extraFolders: ExtraPhotoFolder[] = [];
+/** A folder picked in the missing-photo dialog: it becomes the project's own
+ *  folder only if it supplies the project's own photos (`adoptPickedFolder`). */
+let modalFolder: FileSystemDirectoryHandle | null = null;
 
 sidebar.onFolderOpened = (handle) => {
   void rememberFolder(handle).then(refreshReopenFolderButtons);
+  if (handle === modalFolder) return;
   currentFolder = handle;
   if (!autoOpeningFolder) linkProjectFolder();
 };
 
-/** Remember the open image folder as the project file's own, so opening the
- *  file later re-attaches its photos. */
+/** Remember the open image folder and the extra folders as the project
+ *  file's, so opening the file later re-attaches its photos. */
 function linkProjectFolder(): void {
-  if (projectFile && currentFolder) void rememberProjectFolder(projectFile, currentFolder);
+  const file = projectFile;
+  if (!file) return;
+  const folder = currentFolder;
+  const extra = extraFolders;
+  void (async () => {
+    if (folder) await rememberProjectFolder(file, folder);
+    if (extra.length > 0) await rememberProjectExtraFolders(file, extra);
+  })();
+}
+
+/** Photos found in a folder picked in the missing-photo dialog: it becomes
+ *  the extra folder of the imported photos it holds, and the project's own
+ *  folder if it holds any of the others. */
+function adoptPickedFolder(folder: FileSystemDirectoryHandle, ids: string[]): void {
+  let changed = false;
+  for (const id of ids) {
+    const extra = extraFolderOf(id, extraFolders);
+    if (extra && extra.folder !== folder) { extra.folder = folder; changed = true; }
+  }
+  if (ids.some(id => !extraFolderOf(id, extraFolders))) {
+    currentFolder = folder;
+    linkProjectFolder();
+  } else if (changed && projectFile) {
+    void rememberProjectExtraFolders(projectFile, extraFolders);
+  }
+}
+
+/** Open the missing-photo dialog for `ids`. */
+function openImageLoader(ids: string[]): void {
+  modalFolder = null;
+  imageLoaderModal.open(ids);
 }
 
 function refreshReopenFolderButtons(): void {
@@ -592,12 +631,16 @@ refreshReopenFolderButtons();
 // ---------------------------------------------------------------------------
 
 const imageLoaderModal = new ImageLoaderModal(
-  (found) => sidebar.linkImages(found),
+  (found) => {
+    sidebar.linkImages(found);
+    if (modalFolder) adoptPickedFolder(modalFolder, [...found.keys()]);
+  },
   () => {
     checkMissingImages();
     redraw();
   },
   async (handle) => {
+    modalFolder = handle;
     await sidebar.openFolderHandle(handle);
   },
   async (files) => {
@@ -2200,6 +2243,7 @@ async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<vo
   sidebar.registerFileHandles(await imageHandlesForIds([...getUsedImageIds(editor)]));
 
   currentFolder = null;
+  extraFolders = file ? await projectExtraFolders(file) : [];
   const ownFolder = file ? await projectFolder(file) : null;
   let folder: FileSystemDirectoryHandle | null = ownFolder ?? (await recentFolders())[0] ?? null;
   if (folder && !(await folderPermission(folder, true))) folder = null;
@@ -2213,12 +2257,20 @@ async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<vo
     console.info(`[images] project folder “${folder.name}” listed after ${since()}`);
   }
 
-  // Show the image-loader modal for any images not already in the sidebar.
+  // Photos of imported spreads, from their own folders.
   const usedIds = [...getUsedImageIds(editor)];
+  const extra: ExtraPhotoFolder[] = [];
+  for (const e of extraFolders) if (await folderPermission(e.folder, true)) extra.push(e);
+  if (extra.length > 0) {
+    const loaded = new Set(sidebar.loadedImageIds());
+    sidebar.linkImages(await findInExtraFolders(usedIds.filter(id => !loaded.has(id)), extra));
+  }
+
+  // Show the image-loader modal for any images not already in the sidebar.
   const loadedIds = new Set(sidebar.loadedImageIds());
   const missing = usedIds.filter(id => !loadedIds.has(id));
   if (missing.length > 0) {
-    imageLoaderModal.open(missing);
+    openImageLoader(missing);
     // A re-attached folder resolves what it can immediately; the modal closes
     // itself when nothing remains missing. onClose runs checkMissingImages().
     if (folder) {
@@ -2232,9 +2284,84 @@ async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<vo
   // A fallback folder becomes the project's own once it held its photos.
   if (folder && folder !== ownFolder) {
     const loaded = new Set(sidebar.loadedImageIds(false));
-    if (usedIds.some(id => loaded.has(id))) linkProjectFolder();
+    if (usedIds.some(id => loaded.has(id) && !extraFolderOf(id, extraFolders))) linkProjectFolder();
   }
 }
+
+// ---------------------------------------------------------------------------
+// Import spreads from another project file
+// ---------------------------------------------------------------------------
+
+const importSpreadsDialog = new ImportSpreadsDialog({
+  editor,
+  renderer,
+  photoFolders: () => ({ folder: currentFolder, extra: extraFolders }),
+  decodePhoto: (blob, maxSide) => sidebar.decodeBlob(blob, maxSide),
+  onImport: (source, request, photos) => {
+    inlineEditor.stop();
+    undoManager.snapshot();
+    const res = importSpreads(editor, source.documentJson, request);
+    if (!res.ok) {
+      showToast(res.error === 'page_limit'
+        ? 'Page limit reached for the selected print shop preset.'
+        : `Could not import spreads from “${source.name}”.`, 'error');
+      return false;
+    }
+    // Extra folders the imported photos refer to stay with the project.
+    const added = photos.extra.filter(e =>
+      !extraFolders.some(k => k.prefix === e.prefix) && res.image_ids.some(id => id.startsWith(`${e.prefix}/`)));
+    if (added.length > 0) {
+      extraFolders = [...extraFolders, ...added];
+      linkProjectFolder();
+    }
+    commit();
+    showToast(`Imported ${res.count} spread${res.count === 1 ? '' : 's'} from “${source.name}”.`);
+    for (const w of res.warnings) showToast(w, 'info', 8000);
+    void linkImportedPhotos(res.image_ids, photos);
+    return true;
+  },
+});
+
+/** Make imported photos available: desktop paths from disk, browser photos
+ *  found in the source project's folder linked to the sidebar; the rest go to
+ *  the missing-photo dialog. */
+async function linkImportedPhotos(ids: string[], photos: SourcePhotos): Promise<void> {
+  sidebar.registerFileHandles(await imageHandlesForIds(ids));
+  const loaded = new Set(sidebar.loadedImageIds());
+  sidebar.linkImages(new Map([...photos.files].filter(([id]) => ids.includes(id) && !loaded.has(id))));
+  const available = new Set(sidebar.loadedImageIds());
+  const missing = ids.filter(id => !available.has(id));
+  if (missing.length > 0) openImageLoader(missing);
+  else checkMissingImages();
+  redraw();
+  void registerImageSizes(ids.filter(id => available.has(id)));
+}
+
+async function runImportSpreads(): Promise<void> {
+  const read = await readProject();
+  if (!read.ok) {
+    if (read.reason === 'cancelled') return;
+    showToast(read.reason === 'version_too_new'
+      ? 'This file was saved by a newer version of Photobook and cannot be imported.'
+      : read.reason === 'wrong_format' || read.reason === 'invalid_json'
+        ? 'Not a valid Photobook file.'
+        : 'Could not read the project file.', 'error');
+    return;
+  }
+  // The source project's photo folders, if this browser remembers them.
+  let folder = read.handle ? await projectFolder(read.handle) : null;
+  if (folder && !(await folderPermission(folder, true))) folder = null;
+  const extra: ExtraPhotoFolder[] = [];
+  for (const e of read.handle ? await projectExtraFolders(read.handle) : []) {
+    if (await folderPermission(e.folder, true)) extra.push(e);
+  }
+  const folders = { folder, extra };
+  if (!importSpreadsDialog.open({ documentJson: read.documentJson, name: read.name, folders })) {
+    showToast(`Could not read the spreads of “${read.name}”.`, 'error');
+  }
+}
+
+document.getElementById('btn-import-spreads')!.addEventListener('click', () => { void runImportSpreads(); });
 
 document.getElementById('btn-add-spread')!.addEventListener('click', () => {
   undoManager.snapshot();
@@ -2742,6 +2869,7 @@ refreshOrderButton();
     }
     _lastAutosaveJson = editor.save_state(); // re-baseline so the blank book isn't autosaved as a "change"
     setProjectFile(null, _lastAutosaveJson, null);
+    extraFolders = [];
     refreshBoxModel();
     refreshOrderButton();
     footer.update(editor, renderer);

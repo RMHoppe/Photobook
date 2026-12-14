@@ -26,6 +26,7 @@ mod editor_pinwheel;
 mod editor_preflight;
 mod editor_clipboard;
 mod editor_auto_layout;
+mod editor_import;
 mod editor_page_layouts;
 mod layout_ops;
 mod tiling;

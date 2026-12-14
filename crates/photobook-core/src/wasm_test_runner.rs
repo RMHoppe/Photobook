@@ -106,6 +106,15 @@ const TEST_NAMES: &[&str] = &[
     "reflow_keeps_spread_style_and_overflows",
     "reflow_page_limit_credits_replaced_spread",
     "template_pages_match_plan_geometry",
+    // editor_import tests
+    "import_spreads_reissues_ids",
+    "import_spreads_options_and_renames",
+    "import_spreads_scales_text_to_page_size",
+    "import_spreads_respects_page_limit",
+    "import_spreads_is_one_undo_step",
+    "import_spreads_widens_endpaper_spreads",
+    "import_spreads_keeps_pinwheel_centres",
+    "spreads_image_ids_lists_frames_and_backgrounds",
     // editor_page_layouts tests
     "page_layout_tiles_page_and_keeps_photos",
     "page_layout_round_trips_through_save",
@@ -135,6 +144,7 @@ pub fn wasm_test_run(name: &str) {
     use crate::grid_layout::test_impls as glt;
     use crate::auto_layout::test_impls as alt;
     use crate::editor_auto_layout::test_impls as ealt;
+    use crate::editor_import::test_impls as eit;
     use crate::editor_page_layouts::test_impls as eplt;
 
     match name {
@@ -233,6 +243,14 @@ pub fn wasm_test_run(name: &str) {
         "reflow_keeps_spread_style_and_overflows"            => ealt::reflow_keeps_spread_style_and_overflows(),
         "reflow_page_limit_credits_replaced_spread"          => ealt::reflow_page_limit_credits_replaced_spread(),
         "template_pages_match_plan_geometry"                 => ealt::template_pages_match_plan_geometry(),
+        "import_spreads_reissues_ids"                        => eit::import_spreads_reissues_ids(),
+        "import_spreads_options_and_renames"                 => eit::import_spreads_options_and_renames(),
+        "import_spreads_scales_text_to_page_size"            => eit::import_spreads_scales_text_to_page_size(),
+        "import_spreads_respects_page_limit"                 => eit::import_spreads_respects_page_limit(),
+        "import_spreads_is_one_undo_step"                    => eit::import_spreads_is_one_undo_step(),
+        "import_spreads_widens_endpaper_spreads"             => eit::import_spreads_widens_endpaper_spreads(),
+        "import_spreads_keeps_pinwheel_centres"              => eit::import_spreads_keeps_pinwheel_centres(),
+        "spreads_image_ids_lists_frames_and_backgrounds"     => eit::spreads_image_ids_lists_frames_and_backgrounds(),
         "page_layout_tiles_page_and_keeps_photos"            => eplt::page_layout_tiles_page_and_keeps_photos(),
         "page_layout_round_trips_through_save"               => eplt::page_layout_round_trips_through_save(),
         "page_layout_extra_photos_dropped_and_fold_split"    => eplt::page_layout_extra_photos_dropped_and_fold_split(),

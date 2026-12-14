@@ -5,6 +5,7 @@
 - [What is a spread?](#what-is-a-spread)
 - [Adding spreads](#adding-spreads)
 - [Adding spreads from photos](#adding-spreads-from-photos)
+- [Importing spreads from another project](#importing-spreads-from-another-project)
 - [Navigating spreads](#navigating-spreads)
 - [Reordering spreads](#reordering-spreads)
 - [Deleting spreads](#deleting-spreads)
@@ -23,6 +24,15 @@ Click **+ Spread** in the footer, or press **N**. A new blank spread is inserted
 ## Adding spreads from photos
 
 Drag photos from the sidebar (or your file manager) into the footer, between two thumbnails, to create new spreads with the photos laid out automatically. Drop onto the middle of a thumbnail to re-lay out that spread with the extra photos. See [Auto-Layout](auto-layout.md).
+
+## Importing spreads from another project
+
+Click **Import…** in the toolbar and choose another project file. Its spreads are shown; click the ones you want (or **Select all**), choose where they go — after the current spread, at the start or at the end of the book — and whether their page colours, background photos and text come along. Click **Import**. The spreads are added as one step, so **Undo** removes them all again.
+
+- **Covers** can't be imported, only content spreads. A spread that was an endpaper spread in the other book arrives as a normal two-page spread with an empty frame on its former blank page.
+- **Different page size** — the dialog warns when the other book's pages are a different size. Frames are stretched to the new pages; margins, gaps and borders keep their size in millimetres; text keeps its place on the page and is scaled with it.
+- **Photos** — if this browser knows the other project's image folder (it was opened or saved with a folder here), its photos are linked from there. Otherwise, or when photos are missing, the missing-photo dialog asks you to locate them. In the desktop app, photos stay linked by their location on disk.
+- **Photos from another folder** — when the other project's photos lie outside this project's image folder, the project remembers their folder too (in this browser), and opening the project links them from there again. If that folder has moved, choose it in the missing-photo dialog: it is remembered for those photos and doesn't replace the project's own image folder.
 
 ## Navigating spreads
 

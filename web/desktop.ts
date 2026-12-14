@@ -184,6 +184,13 @@ class DesktopDirectoryHandle {
   }
 }
 
+/** Desktop app: the absolute path of `rel` ("/"-separated) inside the folder
+ *  `dir`. Null in the browser, where folder handles have no path. */
+export function desktopChildPath(dir: FileSystemDirectoryHandle, rel: string): string | null {
+  const d = dir as unknown;
+  return d instanceof DesktopDirectoryHandle ? joinPath(d.desktopPath, rel) : null;
+}
+
 function abortError(): DOMException {
   return new DOMException('The user aborted a request.', 'AbortError');
 }
