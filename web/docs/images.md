@@ -34,6 +34,8 @@ To see a photo larger without placing it, move the pointer over its thumbnail an
 
 The same works on the canvas. Hold **Space** while the pointer is over a frame's photo, or over a background photo, to see the whole photo uncropped. Release the key to close it. Pressing the mouse button while Space is held closes the preview and pans the canvas as usual.
 
+While a preview is open with **Space**, turn the scroll wheel to zoom in toward the pointer (up to 8×) and back out. The photo sharpens a moment after each zoom. Zooming starts again at the fitted size for each new photo.
+
 ## Grouping similar photos
 
 Tick **Group similar** below the sort menu to stack photos that are near-identical, such as the shots of a burst, copies of the same picture, or several attempts at the same framing. Each stack shows its best photo, the sharpest and best exposed one, with a number in the bottom-right corner that counts the photos in the stack. Click the number to open the stack: its photos appear together on a tinted panel, starting on a new row with the best one first (marked **Best**). Click the number again to close it. While the photos are being compared, a percentage next to the menu and a thin bar under it show the progress.

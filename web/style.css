@@ -543,6 +543,7 @@ select option { background: var(--surface); color: var(--text); }
   justify-content: center;
   background: rgba(0, 0, 0, 0.72);
   pointer-events: none;
+  overflow: hidden;
 }
 .photo-preview[hidden] { display: none; }
 .photo-preview-stage {
@@ -565,6 +566,10 @@ select option { background: var(--surface); color: var(--text); }
   color: #eee;
   font-size: 12px;
   white-space: nowrap;
+  /* Above the photo when it is zoomed over the caption */
+  position: relative;
+  z-index: 1;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
 }
 .photo-preview-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .photo-preview-meta { color: #aaa; }

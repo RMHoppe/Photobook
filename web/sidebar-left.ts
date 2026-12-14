@@ -102,8 +102,9 @@ export class ImageSidebar {
   onFolderOpened: ((handle: FileSystemDirectoryHandle) => void) | null = null;
 
   /** Show the quick-look preview of a photo (`null` = close it). Fired after
-   *  the pointer rests on a tile's magnifier, or while Space is held over a tile. */
-  onPreview: ((id: string | null) => void) | null = null;
+   *  the pointer rests on a tile's magnifier, or while Space is held over a tile
+   *  (`bySpace`: the preview stays while the key is held, so it may be zoomed). */
+  onPreview: ((id: string | null, bySpace?: boolean) => void) | null = null;
   private _previewTimer: ReturnType<typeof setTimeout> | null = null;
   /** The image tile under the pointer, for the Space shortcut. */
   private _hoverId: string | null = null;
@@ -239,7 +240,7 @@ export class ImageSidebar {
       if (!this._hoverId || !this.gridEl.isConnected) return;
       this._spacePreview = true;
       this._clearPreviewTimer();
-      this.onPreview?.(this._hoverId);
+      this.onPreview?.(this._hoverId, true);
       e.preventDefault();
     });
     document.addEventListener('keyup', (e) => {
@@ -818,7 +819,7 @@ export class ImageSidebar {
 
     div.addEventListener('mouseenter', () => {
       this._hoverId = id;
-      if (this._spacePreview) this.onPreview?.(id);
+      if (this._spacePreview) this.onPreview?.(id, true);
     });
     div.addEventListener('mouseleave', () => {
       if (this._hoverId === id) this._hoverId = null;

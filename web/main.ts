@@ -539,7 +539,7 @@ sidebar.onSortChange = (key, desc) => writePrefs({ imageSort: { key, desc } });
 sidebar.onGroupChange = (on, level) => writePrefs({ imageGroup: { on, level } });
 // Quick-look preview of a browser photo over the canvas area.
 const photoPreview = new PhotoPreview(document.getElementById('canvas-center')!, sidebar);
-sidebar.onPreview = (id) => { if (id) photoPreview.show(id); else photoPreview.hide(); };
+sidebar.onPreview = (id, bySpace) => { if (id) photoPreview.show(id, bySpace); else photoPreview.hide(); };
 
 /** The image folder open in the sidebar, as far as the project is concerned
  *  (reset when a project is loaded). */
@@ -2599,7 +2599,7 @@ document.addEventListener('keydown', (e) => {
       const blocked = isPanning || previewActive || !startScreenEl.hidden
         || document.querySelector('dialog[open]') !== null;
       const id = blocked ? null : canvasPhotoAtPointer();
-      if (id) { canvasSpacePreview = true; photoPreview.show(id); }
+      if (id) { canvasSpacePreview = true; photoPreview.show(id, true); }
     }
   }
   if (e.code === 'AltLeft' || e.code === 'AltRight') {

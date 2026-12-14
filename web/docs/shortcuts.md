@@ -30,6 +30,8 @@
 | `Ctrl/Cmd+0` | Reset zoom to 100% |
 | `Space` + left drag | Pan canvas |
 | Middle mouse button drag | Pan canvas |
+| `Space` over a photo | Preview the photo while held |
+| Scroll wheel (Space preview open) | Zoom the preview toward the cursor |
 
 ## Tools
 
