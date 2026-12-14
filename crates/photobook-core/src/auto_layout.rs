@@ -76,12 +76,15 @@ impl PageTemplate {
     /// Cells in reading order (top to bottom, then left to right).
     pub fn reading_order(&self) -> Vec<PlanRect> {
         let mut cells = self.cells.clone();
-        cells.sort_by(|a, b| {
-            let (ay, by) = ((a.y * 1e4).round(), (b.y * 1e4).round());
-            ay.total_cmp(&by).then(a.x.total_cmp(&b.x))
-        });
+        cells.sort_by(|a, b| reading_cmp((a.x, a.y), (b.x, b.y)));
         cells
     }
+}
+
+/// Reading order of two top-left corners: top to bottom (tops equal to
+/// 1e-4 count as one row), then left to right.
+pub fn reading_cmp((ax, ay): (f32, f32), (bx, by): (f32, f32)) -> std::cmp::Ordering {
+    (ay * 1e4).round().total_cmp(&(by * 1e4).round()).then(ax.total_cmp(&bx))
 }
 
 /// Place a template cell (content-box fractions) into `content` (mm) with

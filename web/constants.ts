@@ -15,9 +15,6 @@ export const ZOOM_MIN = 0.1;
 /** Maximum canvas zoom level. */
 export const ZOOM_MAX = 4.0;
 
-/** Maximum undo stack depth. */
-export const UNDO_MAX = 50;
-
 /** Maximum side length for proxy (downsampled) images used on canvas. */
 export const PROXY_MAX_PX = 800;
 
@@ -37,6 +34,11 @@ export const HEIC_DECODE_WORKERS = 2;
 /** Image file extensions recognised by the sidebar and image-loader modal.
  *  HEIC/HEIF are decoded by libheif (heic.ts), the rest by the browser. */
 export const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.heic', '.heif'] as const;
+
+/** File name of an image id (a relative or absolute path, `/` or `\\`). */
+export function imageName(id: string): string {
+  return id.split(/[\\/]/).at(-1) || id;
+}
 
 /** True when `name` has one of IMAGE_EXTS, the formats the app decodes. */
 export function isImageName(name: string): boolean {

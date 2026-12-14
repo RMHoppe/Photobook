@@ -129,10 +129,6 @@ export function getBoundaryChainGap(editor: PhotobookEditor, edgeId: number): Bo
   return JSON.parse(editor.get_boundary_chain_gap(edgeId)) as BoundaryGap;
 }
 
-export function setBoundaryChainGap(editor: PhotobookEditor, edgeId: number, v: number): void {
-  editor.set_boundary_chain_gap(edgeId, v);
-}
-
 export function isSelectedSegmentBoundary(editor: PhotobookEditor): boolean {
   return editor.is_selected_segment_boundary();
 }
@@ -217,10 +213,6 @@ export function setSelectionOuterMarginsAndAdjust(
   originalMargins: MarginInsets,
 ): void {
   editor.set_selection_outer_margins_and_adjust(JSON.stringify(margins), originalOffsets, JSON.stringify(originalMargins));
-}
-
-export function getSelectionInnerGaps(editor: PhotobookEditor): InnerGaps {
-  return JSON.parse(editor.get_selection_inner_gaps()) as InnerGaps;
 }
 
 export function setSelectionInnerGaps(editor: PhotobookEditor, gaps: InnerGaps): void {
@@ -308,13 +300,15 @@ export function getResolvedSpreadDelta(editor: PhotobookEditor, w: number, h: nu
   return JSON.parse(editor.get_resolved_spread_delta(w, h)) as SpreadDelta;
 }
 
+/** Frames of a spread in px of a `w × h` thumbnail of the whole spread. */
 export function getThumbnailData(editor: PhotobookEditor, spreadIdx: number, w: number, h: number): RenderFrame[] {
   return JSON.parse(editor.get_thumbnail_data(spreadIdx, w, h)) as RenderFrame[];
 }
 
-/** Background photos of a spread in px of a `w`-wide thumbnail of the whole spread. */
-export function getThumbnailBackgrounds(editor: PhotobookEditor, spreadIdx: number, w: number): ThumbnailBackground | null {
-  return JSON.parse(editor.get_thumbnail_backgrounds(spreadIdx, w)) as ThumbnailBackground | null;
+/** Page colours, background photos and layout window of a spread in px of a
+ *  `w × h` thumbnail of the whole spread. */
+export function getThumbnailBackgrounds(editor: PhotobookEditor, spreadIdx: number, w: number, h: number): ThumbnailBackground | null {
+  return JSON.parse(editor.get_thumbnail_backgrounds(spreadIdx, w, h)) as ThumbnailBackground | null;
 }
 
 export function getDirtySpreadIndices(editor: PhotobookEditor): number[] {

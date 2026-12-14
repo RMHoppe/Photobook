@@ -36,11 +36,6 @@ export function analysisAvailable(): boolean {
   return client.available();
 }
 
-/** Whether faces are detected (false once the face model failed to load). */
-export function faceDetectionAvailable(): boolean {
-  return client.available() && !facesFailed;
-}
-
 /** Analyse `source` (any resolution of photo `id`). Resolves to normalised
  *  faces + subject, or `null` when analysis is unavailable. */
 export async function analyzePhoto(id: string, source: ImageBitmap): Promise<PhotoAnalysis | null> {

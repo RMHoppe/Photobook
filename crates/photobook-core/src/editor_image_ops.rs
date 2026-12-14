@@ -2,7 +2,7 @@ use wasm_bindgen::prelude::*;
 use crate::layout::SplitAxis;
 use crate::grid_layout::FaceId;
 use crate::grid_resolver::GridResolver;
-use crate::utils::image_cover_factors;
+use crate::utils::effective_dpi;
 use crate::PhotobookEditor;
 
 #[wasm_bindgen]
@@ -61,12 +61,6 @@ impl PhotobookEditor {
         self.mark_structure_dirty();
     }
 
-    pub fn set_face_box_model_field(&mut self, face_id: u32, field: &str, value: f32) {
-        // Margins write the face's edge half-gaps; bw-*/radius-* its border.
-        crate::layout_ops::set_face_field(&mut self.doc.current_spread_mut().layout, face_id, field, value);
-        self.mark_structure_dirty();
-    }
-
     // -----------------------------------------------------------------------
     // DPI checks
     // -----------------------------------------------------------------------
@@ -90,7 +84,6 @@ impl PhotobookEditor {
         if count <= 1 {
             return serde_json::json!([face_id]).to_string();
         }
-        self.save_debug_snapshot();
         let ids = self.split_recursive_binary(face_id, count, prefer_vertical);
         self.mark_structure_dirty();
         serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())
@@ -103,9 +96,7 @@ impl PhotobookEditor {
     pub fn get_used_image_ids(&self) -> String {
         let mut ids: std::collections::HashSet<&str> = Default::default();
         for spread in &self.doc.spreads {
-            let faces = spread.layout.faces.values().map(|f| &f.image);
-            let backgrounds = spread.bg_images.iter().map(|b| &b.image);
-            for image in faces.chain(backgrounds) {
+            for image in spread.images() {
                 if let Some(id) = &image.image_id {
                     ids.insert(id.as_str());
                 }
@@ -132,28 +123,16 @@ impl PhotobookEditor {
         let frames = GridResolver::new(&spread.layout, &[], mm_to_px)
             .resolve_frames(root_rect);
         let print_dpi = self.doc.print_dpi;
-        let nat_dpi = 300.0_f32;
 
         #[derive(serde::Serialize)]
         struct LowDpiFrame { id: FaceId, effective_dpi: u32 }
 
         let low_dpi: Vec<LowDpiFrame> = frames.iter().filter_map(|frame| {
             let image_id = frame.image_id.as_ref()?;
-            let &(img_w, img_h) = self.image_sizes.get(image_id.as_str())?;
-            if img_w == 0 || img_h == 0 { return None; }
-
-            let frame_w_mm = frame.rect.w / mm_to_px;
-            let frame_h_mm = frame.rect.h / mm_to_px;
-            if frame_w_mm <= 0.0 || frame_h_mm <= 0.0 { return None; }
-
-            let nat_w_mm = img_w as f32 / nat_dpi * 25.4;
-            let nat_h_mm = img_h as f32 / nat_dpi * 25.4;
-            if nat_w_mm <= 0.0 || nat_h_mm <= 0.0 { return None; }
-
-            let (_, _, total_scale) = image_cover_factors(
-                frame_w_mm, frame_h_mm, nat_w_mm, nat_h_mm, frame.rotation_deg, frame.scale,
-            );
-            let effective_dpi = nat_dpi / total_scale;
+            let &size = self.image_sizes.get(image_id.as_str())?;
+            let effective_dpi = effective_dpi(
+                size, frame.rect.w / mm_to_px, frame.rect.h / mm_to_px, frame.rotation_deg, frame.scale,
+            )?;
             if effective_dpi < print_dpi {
                 Some(LowDpiFrame { id: frame.id, effective_dpi: effective_dpi.round() as u32 })
             } else {
@@ -203,16 +182,9 @@ impl PhotobookEditor {
         let frame_h_mm = frame.rect.h / mm_to_px;
         let size = self.image_sizes.get(image_id).copied().filter(|&(w, h)| w > 0 && h > 0);
 
-        let nat_dpi = 300.0_f32;
-        let effective_dpi = size.and_then(|(img_w, img_h)| {
-            if frame_w_mm <= 0.0 || frame_h_mm <= 0.0 { return None; }
-            let nat_w_mm = img_w as f32 / nat_dpi * 25.4;
-            let nat_h_mm = img_h as f32 / nat_dpi * 25.4;
-            let (_, _, total_scale) = image_cover_factors(
-                frame_w_mm, frame_h_mm, nat_w_mm, nat_h_mm, frame.rotation_deg, frame.scale,
-            );
-            Some((nat_dpi / total_scale).round() as u32)
-        });
+        let effective_dpi = size
+            .and_then(|s| effective_dpi(s, frame_w_mm, frame_h_mm, frame.rotation_deg, frame.scale))
+            .map(|dpi| dpi.round() as u32);
 
         let info = FrameImageInfo {
             image_id,

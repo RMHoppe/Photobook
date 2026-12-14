@@ -1060,25 +1060,6 @@ impl GridLayout {
         vec![]
     }
 
-    /// Rescale all non-boundary interior edges of `axis` so existing faces fit
-    /// in the space remaining after a new edge-panel face is added at `boundary`.
-    /// - `new_is_first = false`: new face at [boundary, 1]; existing → [0, boundary].
-    /// - `new_is_first = true`:  new face at [0, boundary]; existing → [boundary, 1].
-    pub fn rescale_interior_edges(&mut self, axis: SplitAxis, boundary: f32, new_is_first: bool) {
-        let orientation = match axis {
-            SplitAxis::Vertical   => Orientation::Vertical,
-            SplitAxis::Horizontal => Orientation::Horizontal,
-        };
-        for e in self.edges.values_mut() {
-            if e.orientation != orientation || e.is_boundary { continue; }
-            e.offset = if new_is_first {
-                boundary + e.offset * (1.0 - boundary)
-            } else {
-                e.offset * boundary
-            };
-        }
-    }
-
     /// Move a chain of edges to `new_offset`.
     ///
     /// Because extents are derived from the linked face rather than stored on

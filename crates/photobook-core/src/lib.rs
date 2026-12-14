@@ -39,7 +39,7 @@ use editor_pinwheel::DragPinwheelSpawn;
 use interaction::DragState;
 use layout::{Rect, ResolvedDivider, ResolvedFrame};
 use page::PhotobookDocument;
-use grid_layout::{EdgeId, FaceId, GridLayout};
+use grid_layout::{EdgeId, FaceId};
 use grid_resolver::GridResolver;
 use wasm_bindgen::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -89,7 +89,6 @@ pub struct PhotobookEditor {
     pub(crate) selected_segments: Vec<EdgeId>,
     pub(crate) drag: Option<DragState>,
     pub(crate) drag_pinwheel: Option<DragPinwheelSpawn>,
-    pub(crate) debug_snapshot: Option<Box<GridLayout>>,
     pub(crate) mouse_x: f32,
     pub(crate) mouse_y: f32,
     pub(crate) image_sizes: HashMap<String, (u32, u32)>,
@@ -138,7 +137,6 @@ impl PhotobookEditor {
             selected_segments: vec![],
             drag: None,
             drag_pinwheel: None,
-            debug_snapshot: None,
             mouse_x: 0.0,
             mouse_y: 0.0,
             image_sizes: HashMap::new(),
@@ -177,16 +175,6 @@ impl PhotobookEditor {
         self.revision as f64
     }
 
-    pub fn get_debug_layout_dump(&self) -> String {
-        let current_json = serde_json::to_string_pretty(&self.doc.current_spread().layout)
-            .unwrap_or_else(|e| format!("\"serialize error: {e}\""));
-        let prev_json = self.debug_snapshot.as_deref()
-            .map(|s| serde_json::to_string_pretty(s).unwrap_or_else(|e| format!("\"serialize error: {e}\"")))
-            .unwrap_or_else(|| "null".to_string());
-        format!(
-            "=== Layout Debug Dump ===\n\n--- PREVIOUS LAYOUT ---\n{prev_json}\n\n--- CURRENT LAYOUT ---\n{current_json}\n"
-        )
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -198,19 +186,11 @@ impl PhotobookEditor {
         if self.selection.len() == 1 { Some(self.selection[0]) } else { None }
     }
 
-    pub(crate) fn transform_target_node(&self) -> Option<FaceId> {
-        self.selected_one()
-    }
-
     pub(crate) fn mm_to_px(&self, canvas_w: f32) -> f32 {
         // TypeScript passes the width of the layout window (one page on an
         // endpaper spread), so divide by the same window width.
         let (_, window_w_mm) = self.doc.layout_window_mm(self.doc.current_spread);
         if window_w_mm > 0.0 { canvas_w / window_w_mm } else { 1.0 }
-    }
-
-    pub(crate) fn save_debug_snapshot(&mut self) {
-        self.debug_snapshot = Some(Box::new(self.doc.current_spread().layout.clone()));
     }
 
     /// Single "the document changed" entry point — bumps the revision that
@@ -313,19 +293,25 @@ impl PhotobookEditor {
     }
 
     pub(crate) fn root_rect_with_bleed(&self, canvas_w: f32, canvas_h: f32) -> Rect {
-        let bleed_px = self.doc.bleed_mm * self.mm_to_px(canvas_w);
-        // Endpaper pages have no bleed at the fold (gutter) side.
-        let idx = self.doc.current_spread;
+        let window = Rect::new(0.0, 0.0, canvas_w, canvas_h);
+        self.layout_root_rect(self.doc.current_spread, self.mm_to_px(canvas_w), window)
+    }
+
+    /// Rect the grid of spread `idx` resolves in: its layout window `window`
+    /// (px) grown by the bleed on every side except the fold side of an
+    /// endpaper's printable page. Shared by the canvas and the thumbnails.
+    pub(crate) fn layout_root_rect(&self, idx: usize, mm_to_px: f32, window: Rect) -> Rect {
+        let bleed_px = self.doc.bleed_mm * mm_to_px;
         let (left_bleed, right_bleed) = match self.doc.endpaper_side(idx) {
             Some("left")  => (0.0, bleed_px),  // fold is left edge of printable page
             Some("right") => (bleed_px, 0.0),  // fold is right edge of printable page
             _             => (bleed_px, bleed_px),
         };
         Rect::new(
-            -left_bleed,
-            -bleed_px,
-            canvas_w + left_bleed + right_bleed,
-            canvas_h + 2.0 * bleed_px,
+            window.x - left_bleed,
+            window.y - bleed_px,
+            window.w + left_bleed + right_bleed,
+            window.h + 2.0 * bleed_px,
         )
     }
 

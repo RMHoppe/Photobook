@@ -73,10 +73,6 @@ export function allLayouts(): PageLayout[] {
   return [...customLayouts().reverse(), ...builtinLayouts()];
 }
 
-export function layoutById(id: string): PageLayout | undefined {
-  return allLayouts().find(l => l.id === id);
-}
-
 /** An existing layout with the same cells (in any order) and recipe, if any. */
 export function findSameLayout(cells: LayoutCell[], ops: LayoutOp[] = []): PageLayout | undefined {
   const key = layoutKey(cells, ops);

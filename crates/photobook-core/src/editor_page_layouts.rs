@@ -203,10 +203,7 @@ fn page_faces(layout: &GridLayout, region: &PageRegion) -> Vec<(FaceId, (f32, f3
         .filter_map(|&id| layout.face_rect(id).map(|r| (id, r)))
         .filter(|(_, r)| region.holds(*r))
         .collect();
-    faces.sort_by(|a, b| {
-        let (ay, by) = ((a.1 .1 * 1e4).round(), (b.1 .1 * 1e4).round());
-        ay.total_cmp(&by).then(a.1 .0.total_cmp(&b.1 .0))
-    });
+    faces.sort_by(|a, b| crate::auto_layout::reading_cmp((a.1 .0, a.1 .1), (b.1 .0, b.1 .1)));
     faces
 }
 
@@ -272,10 +269,7 @@ fn fail(e: &str) -> String {
 /// Indices of `cells` in reading order (top, then left).
 fn reading_order(cells: &[PlanRect]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..cells.len()).collect();
-    order.sort_by(|&a, &b| {
-        let (ay, by) = ((cells[a].y * 1e4).round(), (cells[b].y * 1e4).round());
-        ay.total_cmp(&by).then(cells[a].x.total_cmp(&cells[b].x))
-    });
+    order.sort_by(|&a, &b| crate::auto_layout::reading_cmp((cells[a].x, cells[a].y), (cells[b].x, cells[b].y)));
     order
 }
 

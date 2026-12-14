@@ -39,12 +39,6 @@ impl PhotobookEditor {
         serde_json::to_string(&arr).unwrap_or_else(|_| "[]".into())
     }
 
-    /// Return the pinwheel centre face IDs as a JSON array.
-    pub fn get_pinwheel_centers(&self) -> String {
-        serde_json::to_string(&self.doc.current_spread().pinwheel_centers)
-            .unwrap_or_else(|_| "[]".into())
-    }
-
     /// Prepare for a pinwheel spawn from the given X-junction.
     pub fn begin_pinwheel_spawn(
         &mut self,
@@ -66,7 +60,6 @@ impl PhotobookEditor {
         let saved_layout           = layout.clone();
         let saved_pinwheel_centers = self.doc.current_spread().pinwheel_centers.clone();
 
-        self.save_debug_snapshot();
         self.drag_pinwheel = Some(DragPinwheelSpawn {
             junction_nx, junction_ny,
             cx_lo, cx_hi, cy_lo, cy_hi,

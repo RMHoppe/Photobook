@@ -5,7 +5,7 @@
 use wasm_bindgen::prelude::*;
 use serde::{Deserialize, Serialize};
 use crate::grid_resolver::resolve_frames_mm;
-use crate::utils::image_cover_factors;
+use crate::utils::effective_dpi;
 use crate::page::SpreadKind;
 use crate::grid_layout::ImageContent;
 use crate::page_numbers::page_number_elements;
@@ -40,20 +40,6 @@ struct PreflightIssue {
     message: String,
     spread_idx: Option<usize>,
     face_id: Option<u32>,
-}
-
-/// Natural image resolution assumed when computing effective dpi — matches
-/// the convention used by `get_low_dpi_frames` and the PDF placement math.
-const NAT_DPI: f32 = 300.0;
-
-/// Print resolution of `image` (natural size `size` px) cover-fitted into a
-/// `w × h` mm rect at its zoom and rotation; None for degenerate input.
-fn effective_dpi((img_w, img_h): (u32, u32), w: f32, h: f32, image: &ImageContent) -> Option<f32> {
-    if img_w == 0 || img_h == 0 || w <= 0.0 || h <= 0.0 { return None; }
-    let nat_w_mm = img_w as f32 / NAT_DPI * 25.4;
-    let nat_h_mm = img_h as f32 / NAT_DPI * 25.4;
-    let (_, _, total_scale) = image_cover_factors(w, h, nat_w_mm, nat_h_mm, image.rotation_deg, image.scale);
-    Some(NAT_DPI / total_scale)
 }
 
 #[wasm_bindgen]
@@ -108,7 +94,7 @@ impl PhotobookEditor {
                 if rules.min_effective_dpi <= 0.0 { return; }
                 let Some(image_id) = image.image_id.as_deref() else { return };
                 let Some(&size) = self.image_sizes.get(image_id) else { return };
-                let Some(dpi) = effective_dpi(size, rect_w, rect_h, image) else { return };
+                let Some(dpi) = effective_dpi(size, rect_w, rect_h, image.rotation_deg, image.scale) else { return };
                 if dpi < rules.min_effective_dpi {
                     let rounded = dpi.round() as u32;
                     if worst_dpi.is_none_or(|(d, _)| rounded < d) {

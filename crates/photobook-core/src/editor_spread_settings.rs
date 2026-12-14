@@ -44,6 +44,25 @@ impl PhotobookEditor {
             self.mark_thumb_dirty(id);
         }
     }
+
+    /// The one follow-up to any change of the spread list (insert, remove,
+    /// reorder, import, auto-layout): make `current` the current spread,
+    /// drop the frame and divider selection (their ids belonged to another
+    /// layout), re-normalise the endpaper layouts (which spreads are the
+    /// endpapers may have changed) and mark the strip and canvas dirty.
+    pub(crate) fn after_spread_list_change(&mut self, current: usize) {
+        self.doc.current_spread = current.min(self.doc.spreads.len().saturating_sub(1));
+        self.clear_selections();
+        self.adjust_endpaper_layouts();
+        self.mark_strip_changed();
+        self.mark_structure_dirty();
+    }
+
+    /// Drop the frame and divider selection.
+    pub(crate) fn clear_selections(&mut self) {
+        self.selection.clear();
+        self.selected_segments.clear();
+    }
 }
 
 impl PhotobookEditor {
@@ -113,11 +132,8 @@ impl PhotobookEditor {
         // Insert right after the current spread (kept inside the content
         // range) and navigate to the first new one.
         let at = self.doc.current_spread + 1;
-        self.doc.current_spread = self.doc.insert_blank_spreads(at, step);
-        // Normalise endpaper frame counts after the structural change.
-        self.adjust_endpaper_layouts();
-        self.mark_strip_changed();
-        self.mark_structure_dirty();
+        let first_new = self.doc.insert_blank_spreads(at, step);
+        self.after_spread_list_change(first_new);
         true
     }
 
@@ -145,10 +161,7 @@ impl PhotobookEditor {
             let last = self.doc.last_content_idx();
             self.doc.remove_spread(last);
         }
-        // Normalise endpaper frame counts after the structural change.
-        self.adjust_endpaper_layouts();
-        self.mark_strip_changed();
-        self.mark_structure_dirty();
+        self.after_spread_list_change(self.doc.current_spread);
         true
     }
 
@@ -160,9 +173,7 @@ impl PhotobookEditor {
         self.doc.page_rule_max      = max_pages;
         self.doc.page_rule_multiple = multiple_of;
         if self.doc.enforce_page_count_rules() > 0 {
-            self.adjust_endpaper_layouts();
-            self.mark_strip_changed();
-            self.mark_structure_dirty();
+            self.after_spread_list_change(self.doc.current_spread);
         }
     }
 
@@ -181,7 +192,7 @@ impl PhotobookEditor {
 
         // Keep current_spread pointing at the same spread after the move.
         let cur = self.doc.current_spread;
-        self.doc.current_spread = if cur == from {
+        let cur = if cur == from {
             to
         } else if from < to && cur > from && cur <= to {
             cur - 1
@@ -191,16 +202,17 @@ impl PhotobookEditor {
             cur
         };
 
-        // Thumbnails are keyed by spread id: reordering only reshapes the strip.
-        self.mark_strip_changed();
-        self.mark_structure_dirty();
+        // Thumbnails are keyed by spread id: reordering only reshapes the
+        // strip. Moving a spread to or from either end of the interior
+        // changes which spreads are the endpapers.
+        self.after_spread_list_change(cur);
     }
 
     pub fn set_current_spread(&mut self, spread_idx: u32) {
         let idx = spread_idx as usize;
         if idx < self.doc.spreads.len() {
             self.doc.current_spread = idx;
-            self.selection.clear();
+            self.clear_selections();
             self.mark_structure_dirty();
         }
     }
@@ -383,14 +395,9 @@ impl PhotobookEditor {
     // PDF export + state serialization
     // -----------------------------------------------------------------------
 
-    /// Single-call export (tests/tools); text uses the registered fonts.
-    pub fn export_pdf(&self, images_json: &str) -> Vec<u8> {
-        crate::pdf::export_pdf(&self.doc, images_json, &self.fonts)
-    }
-
     /// Stage raw image bytes: before `pdf_export_begin_target` for the whole
     /// export, or during it for the next page (see `pdf_export_pending_images`).
-    /// The bytes are the original encoded file (JPEG, PNG, …); no base64 needed.
+    /// The bytes are the original encoded file (JPEG, PNG, …).
     pub fn pdf_stage_image(&mut self, id: &str, bytes: Vec<u8>) {
         match self.pdf_state.as_mut() {
             Some(state) => { state.image_src.insert(id.to_string(), bytes); }
@@ -411,7 +418,7 @@ impl PhotobookEditor {
     /// (the page then prepares that photo itself).
     pub fn pdf_stage_prepared(&mut self, page: u32, task: u32, bytes: Vec<u8>) {
         if let Some(state) = self.pdf_state.as_mut() {
-            state.stage_prepared(page as usize, task as usize, &bytes);
+            state.stage_prepared(page as usize, task as usize, bytes);
         }
     }
 
@@ -432,12 +439,6 @@ impl PhotobookEditor {
         crate::pdf::pdf_page_count(&self.doc)
     }
 
-    /// Phase 1 of the staged export using pre-staged raw bytes (no base64/JSON overhead).
-    /// Consumes the staging buffers. Returns the total output page count, 0 on failure.
-    pub fn pdf_export_begin_v2(&mut self) -> u32 {
-        self.pdf_export_begin_target("all")
-    }
-
     /// Phase 1 of the staged export for one output file. `target` selects which
     /// spreads are included: "all" (single PDF), "cover", or "body". Consumes the
     /// staged images; `pdf_export_finish` hands them back so a second target
@@ -456,18 +457,8 @@ impl PhotobookEditor {
         total
     }
 
-    /// Phase 1 of the staged export. Decodes images and pre-allocates one PDF
-    /// page per spread. Returns the total spread count so the caller can loop
-    /// over `pdf_export_spread`. Returns 0 on failure.
-    pub fn pdf_export_begin(&mut self, images_json: &str) -> u32 {
-        let state = crate::pdf::pdf_export_begin(&self.doc, images_json, &self.fonts);
-        let total = state.as_ref().map_or(0, |s| s.jobs.len() as u32);
-        self.pdf_state = state.map(Box::new);
-        total
-    }
-
     /// Phase 2 of the staged export. Renders one spread into the PDF.
-    /// Call this `total` times (the value returned by `pdf_export_begin`).
+    /// Call this `total` times (the value returned by `pdf_export_begin_target`).
     /// Returns a JSON string with per-phase timing data for profiling.
     pub fn pdf_export_spread(&mut self) -> String {
         if let Some(state) = self.pdf_state.as_mut() {

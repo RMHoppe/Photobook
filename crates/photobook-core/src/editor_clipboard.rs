@@ -52,7 +52,6 @@ impl PhotobookEditor {
         };
         let old_selection = self.selection.clone();
         let old_set: HashSet<FaceId> = old_selection.iter().copied().collect();
-        self.save_debug_snapshot();
 
         let replacement = {
             let spread = self.doc.current_spread_mut();

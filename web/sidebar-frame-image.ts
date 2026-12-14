@@ -6,6 +6,7 @@
 import type { FrameImageInfo } from './types.js';
 import type { ImageSidebar } from './sidebar-left.js';
 import type { ExifInfo } from './exif.js';
+import { escapeHtml } from './utils.js';
 
 /** Capture time as shown in the photo panels (local, minutes). */
 export function formatTimestamp(d: Date): string {
@@ -16,10 +17,6 @@ export function formatTimestamp(d: Date): string {
 
 function formatCoord(v: number, pos: string, neg: string): string {
   return `${Math.abs(v).toFixed(5)}° ${v < 0 ? neg : pos}`;
-}
-
-function esc(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 }
 
 export class FrameImagePanel {
@@ -96,7 +93,7 @@ export class FrameImagePanel {
       rows.map(([k, v, cls]) =>
         `<div class="pi-meta-row">` +
           `<span class="pi-meta-key">${k}</span>` +
-          `<span class="pi-meta-val${cls ? ' ' + cls : ''}" title="${esc(v)}">${esc(v)}</span>` +
+          `<span class="pi-meta-val${cls ? ' ' + cls : ''}" title="${escapeHtml(v)}">${escapeHtml(v)}</span>` +
         `</div>`
       ).join('') +
       `</div>`;

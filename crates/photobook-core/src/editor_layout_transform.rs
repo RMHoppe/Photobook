@@ -17,7 +17,6 @@ impl PhotobookEditor {
     /// Mirror selected faces left ↔ right within their bounding box.
     pub fn flip_selection_h(&mut self) {
         let Some((bx, _by, bw, _bh)) = self.selection_bounding_box() else { return };
-        self.save_debug_snapshot();
         let sel: HashSet<FaceId> = self.selection.iter().copied().collect();
         let spread = self.doc.current_spread_mut();
 
@@ -38,7 +37,6 @@ impl PhotobookEditor {
     /// Mirror selected faces top ↔ bottom within their bounding box.
     pub fn flip_selection_v(&mut self) {
         let Some((_bx, by, _bw, bh)) = self.selection_bounding_box() else { return };
-        self.save_debug_snapshot();
         let sel: HashSet<FaceId> = self.selection.iter().copied().collect();
         let spread = self.doc.current_spread_mut();
 
@@ -64,7 +62,6 @@ impl PhotobookEditor {
     /// Face wiring: left←bottom, top←left, right←top, bottom←right
     pub fn rotate_selection_cw(&mut self) {
         let Some((bx, by, bw, bh)) = self.selection_bounding_box() else { return };
-        self.save_debug_snapshot();
         let sel: HashSet<FaceId> = self.selection.iter().copied().collect();
         let spread = self.doc.current_spread_mut();
 
@@ -100,7 +97,6 @@ impl PhotobookEditor {
     /// Redistribute interior horizontal dividers so all rows have equal height.
     pub fn distribute_selection_v(&mut self) {
         let Some((_, by, _, bh)) = self.selection_bounding_box() else { return };
-        self.save_debug_snapshot();
         let sel: HashSet<FaceId> = self.selection.iter().copied().collect();
         let spread = self.doc.current_spread_mut();
 
@@ -129,7 +125,6 @@ impl PhotobookEditor {
     /// Redistribute interior vertical dividers so all columns have equal width.
     pub fn distribute_selection_h(&mut self) {
         let Some((bx, _, bw, _)) = self.selection_bounding_box() else { return };
-        self.save_debug_snapshot();
         let sel: HashSet<FaceId> = self.selection.iter().copied().collect();
         let spread = self.doc.current_spread_mut();
 
@@ -163,7 +158,6 @@ impl PhotobookEditor {
     /// Face wiring: left←top, top←right, right←bottom, bottom←left
     pub fn rotate_selection_ccw(&mut self) {
         let Some((bx, by, bw, bh)) = self.selection_bounding_box() else { return };
-        self.save_debug_snapshot();
         let sel: HashSet<FaceId> = self.selection.iter().copied().collect();
         let spread = self.doc.current_spread_mut();
 
@@ -205,30 +199,7 @@ impl PhotobookEditor {
     /// Returns Some((bx, by, bw, bh)) when ≥2 selected faces tile a complete rectangle.
     pub(crate) fn selection_bounding_box(&self) -> Option<(f32, f32, f32, f32)> {
         if self.selection.len() < 2 { return None; }
-        let layout = &self.doc.current_spread().layout;
-
-        let mut bx1 = f32::MAX;
-        let mut by1 = f32::MAX;
-        let mut bx2 = f32::MIN;
-        let mut by2 = f32::MIN;
-        let mut total_area = 0.0_f32;
-
-        for &id in &self.selection {
-            let (x, y, w, h) = layout.face_rect(id)?;
-            bx1 = bx1.min(x);
-            by1 = by1.min(y);
-            bx2 = bx2.max(x + w);
-            by2 = by2.max(y + h);
-            total_area += w * h;
-        }
-
-        let bw = bx2 - bx1;
-        let bh = by2 - by1;
-        let box_area = bw * bh;
-        if box_area < EPS { return None; }
-        // Faces must tile the bounding box with no gaps (allow 0.1% tolerance).
-        if (total_area / box_area - 1.0).abs() > 1e-3 { return None; }
-
-        Some((bx1, by1, bw, bh))
+        let b = self.doc.current_spread().layout.rectangular_selection_bounds(&self.selection).ok()?;
+        Some((b.left, b.top, b.right - b.left, b.bottom - b.top))
     }
 }

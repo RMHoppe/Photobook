@@ -130,3 +130,8 @@ export function confirmDialog<T extends string>(
     dialog.showModal();
   });
 }
+
+/** `s` escaped for HTML text and double-quoted attribute values. */
+export function escapeHtml(s: string): string {
+  return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+}

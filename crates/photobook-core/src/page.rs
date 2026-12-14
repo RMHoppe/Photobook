@@ -187,6 +187,17 @@ pub struct Spread {
 }
 
 impl Spread {
+    /// Every photo slot on the spread: the frames' (in map order), then the
+    /// background photos'.
+    pub fn images(&self) -> impl Iterator<Item = &ImageContent> {
+        self.layout.faces.values().map(|f| &f.image).chain(self.bg_images.iter().map(|b| &b.image))
+    }
+
+    /// `images`, mutable.
+    pub fn images_mut(&mut self) -> impl Iterator<Item = &mut ImageContent> {
+        self.layout.faces.values_mut().map(|f| &mut f.image).chain(self.bg_images.iter_mut().map(|b| &mut b.image))
+    }
+
     pub fn new(id: u32, kind: SpreadKind) -> Self {
         let label = match kind {
             SpreadKind::Cover      => "Cover".into(),

@@ -414,13 +414,6 @@ pub struct ResolvedTwinHandle {
     pub axis: SplitAxis,
 }
 
-/// Outer/inner rects for the selected node's transform handles.
-#[derive(Serialize)]
-pub struct TransformHandles {
-    pub outer: Rect,
-    pub inner: Rect,
-}
-
 /// Image pan/scale/rotation state for a frame (face).
 #[derive(Serialize)]
 pub struct FrameTransform {

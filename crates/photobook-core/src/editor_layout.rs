@@ -1,7 +1,7 @@
 use wasm_bindgen::prelude::*;
 use serde::Serialize;
 use crate::interaction::{DragState, HitTester};
-use crate::layout::{Rect, ResolvedFrame, SplitAxis, TransformHandles};
+use crate::layout::{Rect, ResolvedFrame, SplitAxis};
 use crate::grid_layout::{EdgeId, Facing, FaceId, GridLayout, Orientation, OUTER_FACE};
 use crate::grid_resolver::GridResolver;
 use crate::PhotobookEditor;
@@ -89,37 +89,12 @@ impl PhotobookEditor {
         serde_json::to_string(&divs).unwrap_or_default()
     }
 
-    pub fn get_selected_transform_handles(&self, canvas_w: f32, canvas_h: f32) -> String {
-        let Some(id) = self.selected_one() else { return "null".into() };
-        let spread = self.doc.current_spread();
-        let Some((rx, ry, rw, rh)) = spread.layout.face_rect(id) else { return "null".into() };
-        let mm_to_px = self.mm_to_px(canvas_w);
-        let root_rect = self.root_rect_with_bleed(canvas_w, canvas_h);
-        let outer = Rect::new(
-            root_rect.x + rx * root_rect.w,
-            root_rect.y + ry * root_rect.h,
-            rw * root_rect.w,
-            rh * root_rect.h,
-        );
-        let frames = GridResolver::new(&spread.layout, &[], mm_to_px).resolve_frames(root_rect);
-        let inner = frames.iter().find(|f| f.id == id).map(|f| f.rect).unwrap_or(outer);
-        serde_json::to_string(&TransformHandles { outer, inner })
-            .unwrap_or_else(|_| "null".into())
-    }
-
     pub fn hovered_divider(&self, canvas_w: f32, canvas_h: f32) -> u32 {
         let (frames, divs) = self.current_resolved(canvas_w, canvas_h);
         let tester = HitTester::new(frames, divs);
         tester.hit_divider(self.mouse_x, self.mouse_y)
             .map(|(id, _)| id)
             .unwrap_or(OUTER_FACE)
-    }
-
-    pub fn split_axis_hint(&self, canvas_w: f32, canvas_h: f32) -> String {
-        let Some(id) = self.selected_one() else { return "v".into(); };
-        let (frames, divs) = self.current_resolved(canvas_w, canvas_h);
-        let tester = HitTester::new(frames, divs);
-        tester.split_axis_hint(id, self.mouse_x, self.mouse_y).to_string()
     }
 
     pub fn split_axis_hint_for(&self, id: u32, canvas_w: f32, canvas_h: f32) -> String {
@@ -190,28 +165,30 @@ impl PhotobookEditor {
         serde_json::to_string(&delta).unwrap_or_default()
     }
 
+    /// Frames of spread `spread_idx` in px of a `thumb_w × thumb_h`
+    /// thumbnail of the whole spread: resolved like the canvas (layout window,
+    /// bleed outside the trim), so an endpaper's frames sit on its printable
+    /// page at the same scale as the rest. Pure read.
     pub fn get_thumbnail_data(&self, spread_idx: usize, thumb_w: f32, thumb_h: f32) -> String {
         let Some(spread) = self.doc.spreads.get(spread_idx) else { return "[]".into() };
-        let spread_w_mm = self.doc.spread_width_mm(spread);
-        let mm_to_px = if spread_w_mm > 0.0 { thumb_w / spread_w_mm } else { 1.0 };
-        let root_rect = Rect::new(0.0, 0.0, thumb_w, thumb_h);
+        let (mm_to_px, window) = self.thumbnail_window(spread_idx, thumb_w, thumb_h);
+        let root_rect = self.layout_root_rect(spread_idx, mm_to_px, window);
         let frames = GridResolver::new(&spread.layout, &[], mm_to_px)
             .resolve_frames(root_rect);
         serde_json::to_string(&frames).unwrap_or_else(|_| "[]".into())
     }
 
-    /// Page colours and background photos of a spread for its footer
-    /// thumbnail (`ThumbnailBackground` in types.ts), photos in px of a
-    /// `thumb_w`-wide thumbnail of the whole spread (trim only, no bleed).
-    pub fn get_thumbnail_backgrounds(&self, spread_idx: usize, thumb_w: f32) -> String {
-        let Some(spread) = self.doc.spreads.get(spread_idx) else { return "null".into() };
-        let spread_w_mm = self.doc.spread_width_mm(spread);
-        let mm_to_px = if spread_w_mm > 0.0 { thumb_w / spread_w_mm } else { 1.0 };
-        let images = self.resolve_backgrounds(spread_idx, mm_to_px, 0.0, 0.0);
+    /// Page colours, background photos and the layout window of a spread for
+    /// its footer thumbnail (`ThumbnailBackground` in types.ts), in px of a
+    /// `thumb_w × thumb_h` thumbnail of the whole spread (trim only, no
+    /// bleed). The fills are `bg_fills_mm`, as on the canvas.
+    pub fn get_thumbnail_backgrounds(&self, spread_idx: usize, thumb_w: f32, thumb_h: f32) -> String {
+        if spread_idx >= self.doc.spreads.len() { return "null".into() }
+        let (mm_to_px, window) = self.thumbnail_window(spread_idx, thumb_w, thumb_h);
         serde_json::json!({
-            "left_bg": spread.left_bg,
-            "right_bg": spread.right_bg,
-            "images": images,
+            "fills": self.resolve_fills(spread_idx, mm_to_px, 0.0, 0.0),
+            "images": self.resolve_backgrounds(spread_idx, mm_to_px, 0.0, 0.0),
+            "window": window,
         }).to_string()
     }
 
@@ -250,7 +227,6 @@ impl PhotobookEditor {
     /// moved together. When false only the selected twin pair (two edges) is moved,
     /// which breaks the chain at its endpoints on the first mouse movement.
     pub fn begin_divider_drag(&mut self, edge_id: u32, full_chain: bool, canvas_w: f32, canvas_h: f32) {
-        self.save_debug_snapshot();
         let layout = &self.doc.current_spread().layout;
         let Some(axis) = layout.edge_axis(edge_id) else { return };
         let mut chain = if full_chain {
@@ -365,41 +341,6 @@ impl PhotobookEditor {
     // Half-gap on the selected chain (per-side)
     // -----------------------------------------------------------------------
 
-    /// Returns `{a, b, axis}` where `a` = Facing::End side (left/top of the
-    /// visual gap) and `b` = Facing::Start side (right/bottom of the gap).
-    /// Either value is JSON `null` when the segments in the chain disagree.
-    pub fn get_chain_half_gaps(&self, edge_id: u32) -> String {
-        let layout = &self.doc.current_spread().layout;
-        let chain = layout.chain_for_edge(edge_id);
-        if chain.is_empty() {
-            return serde_json::json!({"a": 0.0, "b": 0.0, "axis": "v"}).to_string();
-        }
-        let axis = layout.edges.get(&chain[0])
-            .map(|e| e.orientation.clone())
-            .unwrap_or(Orientation::Vertical);
-
-        let end_gaps: Vec<f32> = chain.iter()
-            .filter_map(|&eid| layout.edges.get(&eid))
-            .filter(|e| !e.is_boundary && e.facing == Facing::End)
-            .map(|e| e.half_gap)
-            .collect();
-        let start_gaps: Vec<f32> = chain.iter()
-            .filter_map(|&eid| layout.edges.get(&eid))
-            .filter(|e| !e.is_boundary && e.facing == Facing::Start)
-            .map(|e| e.half_gap)
-            .collect();
-
-        let uniform = |gaps: &[f32]| -> Option<f32> {
-            if gaps.is_empty() { return Some(0.0); }
-            if gaps.iter().all(|&v| (v - gaps[0]).abs() < 1e-4) { Some(gaps[0]) } else { None }
-        };
-
-        let a = uniform(&end_gaps);
-        let b = uniform(&start_gaps);
-        let axis_str = match axis { Orientation::Horizontal => "h", Orientation::Vertical => "v" };
-        serde_json::json!({ "a": a, "b": b, "axis": axis_str }).to_string()
-    }
-
     /// Returns `{a, b, axis}` for a specific edge and its twin only — no chain expansion.
     /// Used when a single twin pair is selected via its handle.
     pub fn get_edge_pair_half_gaps(&self, edge_id: u32) -> String {
@@ -420,32 +361,6 @@ impl PhotobookEditor {
             (end, e.half_gap)
         };
         serde_json::json!({ "a": end_gap, "b": start_gap, "axis": axis_str }).to_string()
-    }
-
-    /// Set half_gap on the Facing::End edges of the chain (left/top side of gap).
-    pub fn set_chain_half_gap_a(&mut self, edge_id: u32, v: f32) {
-        let layout = &self.doc.current_spread().layout;
-        let chain = layout.chain_for_edge(edge_id);
-        let ids: Vec<EdgeId> = chain.iter().copied()
-            .filter(|&eid| layout.edges.get(&eid)
-                .map(|e| !e.is_boundary && e.facing == Facing::End).unwrap_or(false))
-            .collect();
-        let layout = &mut self.doc.current_spread_mut().layout;
-        for eid in ids { layout.set_half_gap(eid, v); }
-        self.mark_structure_dirty();
-    }
-
-    /// Set half_gap on the Facing::Start edges of the chain (right/bottom side of gap).
-    pub fn set_chain_half_gap_b(&mut self, edge_id: u32, v: f32) {
-        let layout = &self.doc.current_spread().layout;
-        let chain = layout.chain_for_edge(edge_id);
-        let ids: Vec<EdgeId> = chain.iter().copied()
-            .filter(|&eid| layout.edges.get(&eid)
-                .map(|e| !e.is_boundary && e.facing == Facing::Start).unwrap_or(false))
-            .collect();
-        let layout = &mut self.doc.current_spread_mut().layout;
-        for eid in ids { layout.set_half_gap(eid, v); }
-        self.mark_structure_dirty();
     }
 
     /// Returns `{gap, side}` for an all-boundary chain.
@@ -470,17 +385,6 @@ impl PhotobookEditor {
         let chain = layout.chain_for_edge(edge_id);
         let layout = &mut self.doc.current_spread_mut().layout;
         for eid in chain { layout.set_half_gap(eid, v); }
-        self.mark_structure_dirty();
-    }
-
-    /// Assign a random symmetric half-gap to every inner chain in the current spread.
-    /// `min`/`max` are half-gap values; each chain gets one random value so both
-    /// sides of the visual gap are equal.
-    pub fn randomize_inner_gaps(&mut self, min: f32, max: f32) {
-        if self.selection.is_empty() { return; }
-        let sel: std::collections::HashSet<FaceId> = self.selection.iter().copied().collect();
-        let layout = &mut self.doc.current_spread_mut().layout;
-        crate::layout_ops::randomize_inner_gaps(layout, &sel, min, max, &mut crate::layout_ops::Rng::entropy());
         self.mark_structure_dirty();
     }
 
@@ -522,4 +426,15 @@ impl PhotobookEditor {
         ids
     }
 
+}
+
+impl PhotobookEditor {
+    /// Scale (px per mm) of a `thumb_w`-wide thumbnail of spread `idx` and
+    /// its layout window (`layout_window_mm`) in thumbnail px.
+    fn thumbnail_window(&self, idx: usize, thumb_w: f32, thumb_h: f32) -> (f32, Rect) {
+        let spread_w_mm = self.doc.spreads.get(idx).map_or(0.0, |s| self.doc.spread_width_mm(s));
+        let mm_to_px = if spread_w_mm > 0.0 { thumb_w / spread_w_mm } else { 1.0 };
+        let (x_mm, w_mm) = self.doc.layout_window_mm(idx);
+        (mm_to_px, Rect::new(x_mm * mm_to_px, 0.0, w_mm * mm_to_px, thumb_h))
+    }
 }

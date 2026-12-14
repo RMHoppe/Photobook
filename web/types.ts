@@ -170,12 +170,16 @@ export interface BackgroundImage {
   opacity: number;
 }
 
-/** Page colours and background photos of one footer thumbnail
- *  (get_thumbnail_backgrounds); photos in thumbnail px, trim only. */
+/** Page colours, background photos and layout window of one footer
+ *  thumbnail (`get_thumbnail_backgrounds`), in px of the whole-spread
+ *  thumbnail, trim only. */
 export interface ThumbnailBackground {
-  left_bg: string;
-  right_bg: string;
+  /** Page colours (`bg_fills_mm`, endpaper blanks included). */
+  fills: BgFill[];
   images: ResolvedBackground[];
+  /** The layout window (`layout_window_mm`): an endpaper's printable page,
+   *  else the whole spread. */
+  window: Rect;
 }
 
 /** A background photo resolved in canvas px: `rect` is its page(s) incl.
@@ -267,14 +271,6 @@ export interface LowDpiFrame {
 // ---------------------------------------------------------------------------
 // Box model
 // ---------------------------------------------------------------------------
-
-/** Margin / padding insets in mm. */
-export interface EdgeInsets {
-  top: number;
-  right: number;
-  bottom: number;
-  left: number;
-}
 
 /** Border DTO for the box-model editor. Uniform sentinel on every field:
  *  reading, `null` = the multi-selection disagrees ("mixed"); writing,

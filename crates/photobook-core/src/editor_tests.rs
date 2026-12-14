@@ -143,8 +143,8 @@ pub(crate) mod test_impls {
         ed.split_face_at(f, "h", 0.5);
         let eid = any_interior_edge(&ed).unwrap();
         ed.select_segment(eid);
-        ed.set_selected_segment_half_gap_a(3.0);
-        ed.set_selected_segment_half_gap_b(2.0);
+        ed.set_selected_half_gap(crate::grid_layout::Facing::End, None, 3.0);
+        ed.set_selected_half_gap(crate::grid_layout::Facing::Start, None, 2.0);
         let gaps: serde_json::Value = serde_json::from_str(&ed.get_selected_segment_half_gaps()).unwrap();
         assert!((gaps["h"]["a"].as_f64().unwrap() - 3.0).abs() < 1e-4);
         assert!((gaps["h"]["b"].as_f64().unwrap() - 2.0).abs() < 1e-4);
@@ -156,7 +156,7 @@ pub(crate) mod test_impls {
         ed.split_face_at(f, "h", 0.5);
         let eid = any_interior_edge(&ed).unwrap();
         ed.select_segment(eid);
-        ed.set_selected_segment_half_gap_a(-3.0);
+        ed.set_selected_half_gap(crate::grid_layout::Facing::End, None, -3.0);
         let gaps: serde_json::Value = serde_json::from_str(&ed.get_selected_segment_half_gaps()).unwrap();
         assert!((gaps["h"]["a"].as_f64().unwrap() - (-3.0)).abs() < 1e-4);
     }
@@ -175,8 +175,8 @@ pub(crate) mod test_impls {
         ed.split_face_at(f, "h", 0.5);
         let eid = any_interior_edge(&ed).unwrap();
         ed.select_segment(eid);
-        ed.set_selected_segment_half_gap_a(4.0);
-        ed.set_selected_segment_half_gap_b(4.0);
+        ed.set_selected_half_gap(crate::grid_layout::Facing::End, None, 4.0);
+        ed.set_selected_half_gap(crate::grid_layout::Facing::Start, None, 4.0);
 
         // The resolved divider should expose a positive half_gap.
         let dividers: Vec<serde_json::Value> =
@@ -200,7 +200,7 @@ pub(crate) mod test_impls {
         let json = r##"{"border":{"width_top":2.5,"width_right":2.5,"width_bottom":2.5,"width_left":2.5,"color":"#0000ff","position":"inner"},"face_rotation_deg":0.0}"##;
         ed.set_face_box_model(json);
 
-        let bm: serde_json::Value = serde_json::from_str(&ed.get_face_box_model()).unwrap();
+        let bm: serde_json::Value = serde_json::from_str(&ed.get_box_model()).unwrap();
         assert!((bm["border"]["width_top"].as_f64().unwrap() - 2.5).abs() < 1e-3);
         assert_eq!(bm["border"]["color"].as_str().unwrap(), "#0000ff");
         assert_eq!(bm["border"]["position"].as_str().unwrap(), "inner");
@@ -214,7 +214,7 @@ pub(crate) mod test_impls {
         let json = r##"{"border":{},"face_rotation_deg":45.0}"##;
         ed.set_face_box_model(json);
 
-        let bm: serde_json::Value = serde_json::from_str(&ed.get_face_box_model()).unwrap();
+        let bm: serde_json::Value = serde_json::from_str(&ed.get_box_model()).unwrap();
         let rot = bm["face_rotation_deg"].as_f64().unwrap_or(-1.0);
         assert!((rot - 45.0).abs() < 1e-3, "rotation should be 45°, got {rot}");
     }
@@ -225,7 +225,7 @@ pub(crate) mod test_impls {
         ed.select_face(f);
 
         // Defaults: no shadow (opacity 0), fully opaque frame.
-        let bm: serde_json::Value = serde_json::from_str(&ed.get_face_box_model()).unwrap();
+        let bm: serde_json::Value = serde_json::from_str(&ed.get_box_model()).unwrap();
         assert_eq!(bm["shadow"]["opacity"].as_f64(), Some(0.0));
         assert_eq!(bm["shadow"]["angle"].as_f64(), Some(135.0));
         assert_eq!(bm["opacity"].as_f64(), Some(1.0));
@@ -252,7 +252,7 @@ pub(crate) mod test_impls {
             face.box_model.shadow.blur = 4.0;
             face.box_model.opacity = 0.8;
         }
-        let bm: serde_json::Value = serde_json::from_str(&ed.get_face_box_model()).unwrap();
+        let bm: serde_json::Value = serde_json::from_str(&ed.get_box_model()).unwrap();
         assert!(bm["shadow"]["blur"].is_null(), "blur differs → mixed: {bm}");
         assert!(bm["opacity"].is_null(), "opacity differs → mixed: {bm}");
         assert_eq!(bm["shadow"]["distance"].as_f64(), Some(1.0));
@@ -355,7 +355,7 @@ pub(crate) mod test_impls {
         ed.split_face_at(f, "v", 0.5);
         assert_eq!(face_count(&ed), 2);
 
-        ed.select_faces_in_rect(0.0, 0.0, 200.0, 500.0, 1000.0, 500.0);
+        ed.select_all_in_rect(0.0, 0.0, 200.0, 500.0, 1000.0, 500.0);
         assert_eq!(ed.get_selection_count(), 1);
     }
 
@@ -413,8 +413,7 @@ pub(crate) mod test_impls {
         let mut ed = ed();
         let beid = boundary_edge(&ed);
         ed.select_segment(beid);
-        // can_delete_segment returns false for boundary
-        assert!(!ed.can_delete_segment(beid));
+        assert!(ed.doc.current_spread().layout.is_boundary_edge(beid));
     }
 
     pub fn delete_selected_face() {
@@ -823,6 +822,104 @@ pub(crate) mod test_impls {
         assert_eq!(ed.doc.spreads[ed.doc.last_content_idx()].id, back_id);
     }
 
+    /// A footer thumbnail resolves frames like the canvas: an endpaper's
+    /// frames sit on its printable page with mm values (gaps, bleed) at the
+    /// thumbnail's scale, and page colours are `bg_fills_mm` (no spine fill).
+    pub fn thumbnail_matches_canvas_on_endpapers_and_cover() {
+        let mut ed = PhotobookEditor::new(200.0, 300.0, 3.0);
+        ed.add_page();
+        ed.add_page();
+        ed.set_endpapers(true);
+        let first = ed.doc.spreads.iter().position(|s| s.kind == SpreadKind::Content).unwrap();
+        assert_eq!(ed.doc.endpaper_side(first), Some("left"));
+        for e in ed.doc.spreads[first].layout.edges.values_mut() { e.half_gap = 10.0; }
+
+        // Thumbnail of the whole spread at 1 px/mm; the canvas shows only the
+        // printable page, also at 1 px/mm.
+        let (w, h) = (400.0, 300.0);
+        let thumb: Vec<serde_json::Value> =
+            serde_json::from_str(&ed.get_thumbnail_data(first, w, h)).unwrap();
+        ed.set_current_spread(first as u32);
+        let (canvas, _) = ed.current_resolved(200.0, 300.0);
+        assert_eq!(thumb.len(), canvas.len());
+        for (t, c) in thumb.iter().zip(&canvas) {
+            let r = &t["rect"];
+            let got = [r["x"].as_f64().unwrap(), r["y"].as_f64().unwrap(),
+                       r["w"].as_f64().unwrap(), r["h"].as_f64().unwrap()];
+            let want = [c.rect.x as f64 + 200.0, c.rect.y as f64, c.rect.w as f64, c.rect.h as f64];
+            for (g, w) in got.iter().zip(want) { assert!((g - w).abs() < 1e-3, "{got:?} vs {want:?}"); }
+        }
+
+        let bgs: serde_json::Value =
+            serde_json::from_str(&ed.get_thumbnail_backgrounds(first, w, h)).unwrap();
+        assert_eq!(bgs["window"]["x"], 200.0);
+        assert_eq!(bgs["window"]["w"], 200.0);
+
+        // Cover: the spine stays unfilled.
+        ed.doc.spreads[0].left_bg = "#111111".into();
+        ed.doc.spreads[0].right_bg = "#222222".into();
+        let spine = ed.doc.spine_mm();
+        let cover_w = 400.0 + spine;
+        let bgs: serde_json::Value =
+            serde_json::from_str(&ed.get_thumbnail_backgrounds(0, cover_w, h)).unwrap();
+        let fills = bgs["fills"].as_array().unwrap();
+        assert_eq!(fills.len(), 2);
+        let x1 = fills[0]["rect"]["x"].as_f64().unwrap() + fills[0]["rect"]["w"].as_f64().unwrap();
+        let x2 = fills[1]["rect"]["x"].as_f64().unwrap();
+        assert!((x1 - 200.0).abs() < 1e-3 && (x2 - (200.0 + spine as f64)).abs() < 1e-3,
+            "back cover ends at the spine, front starts after it: {x1} {x2}");
+    }
+
+    /// Every change of the spread list drops the selection and keeps the
+    /// endpaper layouts normalised; navigation drops divider selections too.
+    pub fn spread_list_changes_reset_selection_and_endpapers() {
+        let mut ed = ed();
+        for _ in 0..4 { ed.add_page(); } // cover + content spreads at 1..=5
+        ed.doc.current_spread = 1;
+
+        // add_page: the frame selection of the old spread is gone.
+        let face = first_face(&ed);
+        ed.select_face(face);
+        assert!(ed.add_page());
+        assert!(ed.selection.is_empty(), "add_page clears the selection");
+
+        // set_current_spread: divider selections are dropped as well.
+        let split = ed.doc.spreads.iter()
+            .position(|s| s.kind == SpreadKind::Content && s.layout.faces.len() == 2).unwrap();
+        ed.set_current_spread(split as u32);
+        let fold = ed.doc.current_spread().layout.edges.values()
+            .find(|e| !e.is_boundary).map(|e| e.id).unwrap();
+        ed.select_segment(fold);
+        assert!(!ed.selected_segments.is_empty());
+        ed.set_current_spread(1);
+        assert!(ed.selected_segments.is_empty(), "navigation clears divider selection");
+
+        // remove_page clears it too.
+        ed.set_current_spread(split as u32);
+        ed.select_segment(fold);
+        assert!(!ed.selected_segments.is_empty());
+        assert!(ed.remove_page(split as u32));
+        assert!(ed.selected_segments.is_empty() && ed.selection.is_empty());
+
+        // move_spread re-normalises the endpapers: an empty two-page spread
+        // moved to the front becomes a one-frame endpaper, and the old
+        // endpaper (now interior) gets its fold split back.
+        ed.set_endpapers(true);
+        let first = 1;
+        let last = ed.doc.last_content_idx();
+        assert!(last >= 3, "need an interior spread");
+        let mid = 2;
+        assert_eq!(ed.doc.spreads[first].layout.faces.len(), 1);
+        assert_eq!(ed.doc.spreads[mid].layout.faces.len(), 2);
+        let mid_id = ed.doc.spreads[mid].id;
+        let old_first_id = ed.doc.spreads[first].id;
+        ed.move_spread(mid as u32, first as u32);
+        assert_eq!(ed.doc.spreads[first].id, mid_id);
+        assert_eq!(ed.doc.spreads[first].layout.faces.len(), 1, "new front endpaper has one frame");
+        let old = ed.doc.spreads.iter().find(|s| s.id == old_first_id).unwrap();
+        assert_eq!(old.layout.faces.len(), 2, "former endpaper is split at the fold again");
+    }
+
     /// Inserting, removing and reordering spreads keeps the other spreads'
     /// thumbnails: only the strip changes and only edited spreads are dirty.
     pub fn structural_edits_dirty_only_changed_thumbnails() {
@@ -911,7 +1008,7 @@ pub(crate) mod test_impls {
         let mut ed = ed();
         enable_cover_pages(&mut ed);
         ed.add_page(); // 2 content spreads
-        let state = crate::pdf::pdf_export_begin(&ed.doc, "[]", &ed.fonts).expect("export should start");
+        let state = crate::pdf::pdf_export_begin_with_bytes(&ed.doc, Default::default(), ed.fonts.clone(), crate::pdf::ExportTarget::All).expect("export should start");
         // front cover + 2 content spreads + back cover
         assert_eq!(state.jobs.len(), 4);
         assert_eq!(state.jobs[0].spread_idx, 0);
@@ -1102,12 +1199,12 @@ pub(crate) mod test_impls {
         let delta: serde_json::Value = serde_json::from_str(&ed.get_resolved_spread_delta(840.0, 594.0)).unwrap();
         assert_eq!(delta["full"]["backgrounds"][0]["opacity"].as_f64(), Some(0.5));
         // Footer thumbnails get the trim-only rects.
-        let thumbs: serde_json::Value = serde_json::from_str(&ed.get_thumbnail_backgrounds(1, 84.0)).unwrap();
+        let thumbs: serde_json::Value = serde_json::from_str(&ed.get_thumbnail_backgrounds(1, 84.0, 29.7)).unwrap();
         assert_eq!(thumbs["images"][0]["rect"]["x"].as_f64(), Some(42.0));
         // ... together with the page colours, which the strip has no other fresh source for.
         ed.set_spread_left_bg("#123456");
-        let thumbs: serde_json::Value = serde_json::from_str(&ed.get_thumbnail_backgrounds(1, 84.0)).unwrap();
-        assert_eq!(thumbs["left_bg"], "#123456");
+        let thumbs: serde_json::Value = serde_json::from_str(&ed.get_thumbnail_backgrounds(1, 84.0, 29.7)).unwrap();
+        assert_eq!(thumbs["fills"][0]["color"], "#123456");
     }
 
     pub fn bg_image_edits_are_undoable() {
@@ -1223,6 +1320,8 @@ mod tests {
     #[test] fn cover_pages_mode_moves_cover_text_to_pages() { t::cover_pages_mode_moves_cover_text_to_pages(); }
     #[test] fn add_page_inserts_after_current_spread() { t::add_page_inserts_after_current_spread(); }
     #[test] fn structural_edits_dirty_only_changed_thumbnails() { t::structural_edits_dirty_only_changed_thumbnails(); }
+    #[test] fn thumbnail_matches_canvas_on_endpapers_and_cover() { t::thumbnail_matches_canvas_on_endpapers_and_cover(); }
+    #[test] fn spread_list_changes_reset_selection_and_endpapers() { t::spread_list_changes_reset_selection_and_endpapers(); }
     #[test] fn cover_pages_back_cover_stays_last_when_adding_spreads() { t::cover_pages_back_cover_stays_last_when_adding_spreads(); }
     #[test] fn cover_pages_endpapers_use_content_spreads() { t::cover_pages_endpapers_use_content_spreads(); }
     #[test] fn layout_window_covers_printable_page_of_endpaper_spreads() { t::layout_window_covers_printable_page_of_endpaper_spreads(); }

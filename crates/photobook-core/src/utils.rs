@@ -1,3 +1,22 @@
+/// Resolution a photo's pixels are taken to have at zoom 1: its natural
+/// size in mm, from which placement (canvas, PDF, CEWE) and effective-dpi
+/// maths start.
+pub const NAT_DPI: f32 = 300.0;
+
+/// Natural size in mm of a `w × h` px photo at `NAT_DPI`.
+pub fn natural_size_mm(w_px: u32, h_px: u32) -> (f32, f32) {
+    (w_px as f32 / NAT_DPI * 25.4, h_px as f32 / NAT_DPI * 25.4)
+}
+
+/// Print resolution of a `size` px photo cover-fitted into a `w × h` mm
+/// frame at its rotation and zoom; None for degenerate input.
+pub fn effective_dpi((img_w, img_h): (u32, u32), w: f32, h: f32, rotation_deg: f32, scale: f32) -> Option<f32> {
+    if img_w == 0 || img_h == 0 || w <= 0.0 || h <= 0.0 { return None; }
+    let (nat_w_mm, nat_h_mm) = natural_size_mm(img_w, img_h);
+    let (_, _, total_scale) = image_cover_factors(w, h, nat_w_mm, nat_h_mm, rotation_deg, scale);
+    Some(NAT_DPI / total_scale)
+}
+
 /// Compute cover-fit scale factors for image placement.
 /// Works in any consistent unit (both frame and image dimensions must use the same unit).
 ///

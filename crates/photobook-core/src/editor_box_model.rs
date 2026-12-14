@@ -130,55 +130,17 @@ impl PhotobookEditor {
         Self::merge_box_models_json(&bms)
     }
 
-    pub fn get_face_box_model(&self) -> String {
-        self.get_box_model()
-    }
-
-    pub fn get_transform_box_model(&self) -> String {
-        let layout = &self.doc.current_spread().layout;
-        let bm = self.transform_target_node()
-            .and_then(|id| layout.faces.get(&id))
-            .map(|face| BoxModelJson::from_box_model(&face.box_model))
-            .unwrap_or_else(|| BoxModelJson::from_box_model(&Default::default()));
-        serde_json::to_string(&bm).unwrap_or_default()
-    }
-
     // -----------------------------------------------------------------------
     // Box model writes
     // -----------------------------------------------------------------------
 
-    pub fn set_box_model(&mut self, json: &str) {
+    pub fn set_face_box_model(&mut self, json: &str) {
         let bm: BoxModelJson = match serde_json::from_str(json) { Ok(v) => v, Err(_) => return };
         if self.selection.is_empty() { return; }
         for id in self.selection.clone() {
             self.apply_box_model_to_node(id, &bm);
         }
         self.mark_structure_dirty();
-    }
-
-    pub fn set_node_margin(&mut self, top: f32, right: f32, bottom: f32, left: f32) {
-        let Some(id) = self.transform_target_node() else { return };
-        let layout = &self.doc.current_spread().layout;
-        let Some(face) = layout.faces.get(&id) else { return };
-        let ids = face.edge_ids();
-        let layout = &mut self.doc.current_spread_mut().layout;
-        for (eid, v) in ids.into_iter().zip([top, right, bottom, left]) {
-            layout.set_half_gap(eid, v);
-        }
-        self.mark_structure_dirty();
-    }
-
-    pub fn set_face_rotation_deg(&mut self, deg: f32) {
-        let Some(id) = self.transform_target_node() else { return };
-        if let Some(face) = self.doc.current_spread_mut().layout.faces.get_mut(&id) {
-            face.box_model.face_rotation_deg = deg;
-        }
-        self.mark_structure_dirty();
-    }
-
-    pub fn set_face_box_model(&mut self, json: &str) {
-        self.save_debug_snapshot();
-        self.set_box_model(json);
     }
 
     // -----------------------------------------------------------------------
@@ -516,46 +478,6 @@ impl PhotobookEditor {
     // Inner gaps (gaps between selected frames)
     // -----------------------------------------------------------------------
 
-    /// Returns `{h, v}` — current half_gap on the inner edges of the selection.
-    /// `h` = half_gap on Vertical inner edges (gap between side-by-side frames).
-    /// `v` = half_gap on Horizontal inner edges (gap between stacked frames).
-    /// `null` means no inner edges of that orientation exist, or values are mixed.
-    pub fn get_selection_inner_gaps(&self) -> String {
-        if self.selection.is_empty() {
-            return serde_json::json!({"h": null, "v": null}).to_string();
-        }
-        let sel: std::collections::HashSet<crate::grid_layout::FaceId> =
-            self.selection.iter().copied().collect();
-        let layout = &self.doc.current_spread().layout;
-
-        let is_inner = |eid: EdgeId| layout.is_inner_edge(eid, &sel);
-
-        let mut h_gaps: Vec<f32> = Vec::new();
-        let mut v_gaps: Vec<f32> = Vec::new();
-        for &face_id in &self.selection {
-            let Some(face) = layout.faces.get(&face_id) else { continue };
-            for eid in face.edge_ids() {
-                if !is_inner(eid) { continue }
-                let Some(e) = layout.edges.get(&eid) else { continue };
-                // Dialog shows the total visual gap (both sides combined), so multiply by 2.
-                match e.orientation {
-                    crate::grid_layout::Orientation::Horizontal => v_gaps.push(e.half_gap * 2.0),
-                    crate::grid_layout::Orientation::Vertical   => h_gaps.push(e.half_gap * 2.0),
-                }
-            }
-        }
-
-        let agree = |vals: &[f32]| -> Option<f32> {
-            vals.first().copied().filter(|&first|
-                vals.iter().all(|&v| (v - first).abs() < crate::grid_layout::EPS))
-        };
-
-        serde_json::json!({
-            "h": agree(&h_gaps),
-            "v": agree(&v_gaps),
-        }).to_string()
-    }
-
     /// Set half_gap on all inner edges of the current selection.
     /// `json` = `{h?: number|null, v?: number|null}`.
     /// `h` applies to Vertical inner edges; `v` applies to Horizontal inner edges.
@@ -698,38 +620,14 @@ impl PhotobookEditor {
         serde_json::json!({ "h": h, "v": v }).to_string()
     }
 
-    /// Set half_gap on the Facing::End (left/top) side of all selected chains.
-    pub fn set_selected_segment_half_gap_a(&mut self, v: f32) {
-        for eid in self.selected_segments.clone() {
-            self.set_chain_half_gap_a(eid, v);
-        }
-    }
-
-    /// Set half_gap on the Facing::Start (right/bottom) side of all selected chains.
-    pub fn set_selected_segment_half_gap_b(&mut self, v: f32) {
-        for eid in self.selected_segments.clone() {
-            self.set_chain_half_gap_b(eid, v);
-        }
-    }
-
     /// Set half_gap on the Facing::End side of selected chains with the given orientation ("h"/"v").
     pub fn set_selected_segment_half_gap_a_axis(&mut self, axis: &str, v: f32) {
-        let target = if axis == "h" { Orientation::Horizontal } else { Orientation::Vertical };
-        let eids: Vec<u32> = self.selected_segments.iter().copied()
-            .filter(|&eid| self.doc.current_spread().layout.edges.get(&eid)
-                .map(|e| e.orientation == target && !e.is_boundary).unwrap_or(false))
-            .collect();
-        for eid in eids { self.set_chain_half_gap_a(eid, v); }
+        self.set_selected_half_gap(Facing::End, Some(axis_orientation(axis)), v);
     }
 
     /// Set half_gap on the Facing::Start side of selected chains with the given orientation ("h"/"v").
     pub fn set_selected_segment_half_gap_b_axis(&mut self, axis: &str, v: f32) {
-        let target = if axis == "h" { Orientation::Horizontal } else { Orientation::Vertical };
-        let eids: Vec<u32> = self.selected_segments.iter().copied()
-            .filter(|&eid| self.doc.current_spread().layout.edges.get(&eid)
-                .map(|e| e.orientation == target && !e.is_boundary).unwrap_or(false))
-            .collect();
-        for eid in eids { self.set_chain_half_gap_b(eid, v); }
+        self.set_selected_half_gap(Facing::Start, Some(axis_orientation(axis)), v);
     }
 }
 
@@ -738,6 +636,31 @@ impl PhotobookEditor {
 // ---------------------------------------------------------------------------
 
 impl PhotobookEditor {
+    /// Set half_gap on the `facing` side of every selected chain, optionally
+    /// only the chains of one orientation (boundary chains are skipped then).
+    pub(crate) fn set_selected_half_gap(&mut self, facing: Facing, only: Option<Orientation>, v: f32) {
+        let layout = &self.doc.current_spread().layout;
+        let eids: Vec<EdgeId> = self.selected_segments.iter().copied()
+            .filter(|eid| match &only {
+                None => true,
+                Some(o) => layout.edges.get(eid).map_or(false, |e| e.orientation == *o && !e.is_boundary),
+            })
+            .collect();
+        for eid in eids { self.set_chain_half_gap(eid, facing.clone(), v); }
+    }
+
+    /// Set half_gap on the non-boundary `facing` edges of the chain through
+    /// `edge_id` (End = left/top side of the gap, Start = right/bottom).
+    pub(crate) fn set_chain_half_gap(&mut self, edge_id: EdgeId, facing: Facing, v: f32) {
+        let layout = &self.doc.current_spread().layout;
+        let ids: Vec<EdgeId> = layout.chain_for_edge(edge_id).into_iter()
+            .filter(|eid| layout.edges.get(eid).map_or(false, |e| !e.is_boundary && e.facing == facing))
+            .collect();
+        let layout = &mut self.doc.current_spread_mut().layout;
+        for eid in ids { layout.set_half_gap(eid, v); }
+        self.mark_structure_dirty();
+    }
+
     fn apply_box_model_to_node(&mut self, id: FaceId, bm: &BoxModelJson) {
         let layout = &mut self.doc.current_spread_mut().layout;
         let Some(face) = layout.faces.get_mut(&id) else { return };
@@ -804,4 +727,8 @@ impl PhotobookEditor {
         };
         serde_json::to_string(&merged).unwrap_or_default()
     }
+}
+
+fn axis_orientation(axis: &str) -> Orientation {
+    if axis == "h" { Orientation::Horizontal } else { Orientation::Vertical }
 }

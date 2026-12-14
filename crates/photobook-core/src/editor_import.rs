@@ -190,11 +190,8 @@ impl PhotobookEditor {
             } else {
                 spread.text_elements.clear();
             }
-            for face in spread.layout.faces.values_mut() {
-                rename_image(&mut face.image, &req.image_ids);
-            }
-            for bg in &mut spread.bg_images {
-                rename_image(&mut bg.image, &req.image_ids);
+            for image in spread.images_mut() {
+                rename_image(image, &req.image_ids);
             }
             new_spreads.push(spread);
         }
@@ -206,12 +203,7 @@ impl PhotobookEditor {
 
         let count = new_spreads.len();
         self.doc.spreads.splice(at..at, new_spreads);
-        self.doc.current_spread = at;
-        self.selection.clear();
-        self.selected_segments.clear();
-        self.adjust_endpaper_layouts();
-        self.mark_strip_changed();
-        self.mark_structure_dirty();
+        self.after_spread_list_change(at);
         serde_json::json!({
             "ok": true, "first": at, "count": count, "image_ids": image_ids, "warnings": warnings,
         }).to_string()

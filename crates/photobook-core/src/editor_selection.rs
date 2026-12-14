@@ -77,27 +77,9 @@ impl PhotobookEditor {
         self.selected_segments.contains(&segment_id)
     }
 
-    /// Returns true if the edge can be deleted (interior, non-boundary).
-    pub fn can_delete_segment(&self, segment_id: u32) -> bool {
-        let layout = &self.doc.current_spread().layout;
-        layout.contains_edge(segment_id) && !layout.is_boundary_edge(segment_id)
-    }
-
-    /// Delete an edge (twin pair) by ID. Returns true on success.
-    pub fn delete_segment(&mut self, segment_id: u32) -> bool {
-        self.save_debug_snapshot();
-        let deleted = self.doc.current_spread_mut().layout.delete_twin_pair(segment_id).is_some();
-        if deleted {
-            self.selected_segments.retain(|&x| x != segment_id);
-            self.mark_structure_dirty();
-        }
-        deleted
-    }
-
     /// Delete all currently selected segments.
     pub fn delete_selected_segment(&mut self) -> bool {
         if self.selected_segments.is_empty() { return false; }
-        self.save_debug_snapshot();
         let ids: Vec<EdgeId> = self.selected_segments.drain(..).collect();
         let mut any = false;
         for id in ids {
@@ -139,23 +121,6 @@ impl PhotobookEditor {
         self.mark_structure_dirty();
     }
 
-    pub fn select_faces_in_rect(&mut self, rx: f32, ry: f32, rw: f32, rh: f32, canvas_w: f32, canvas_h: f32) {
-        self.selected_segments.clear();
-        self.selection.clear();
-        for id in self.collect_faces_in_rect(rx, ry, rw, rh, canvas_w, canvas_h) {
-            self.selection.push(id);
-        }
-        self.mark_structure_dirty();
-    }
-
-    pub fn toggle_faces_in_rect(&mut self, rx: f32, ry: f32, rw: f32, rh: f32, canvas_w: f32, canvas_h: f32) {
-        self.selected_segments.clear();
-        for id in self.collect_faces_in_rect(rx, ry, rw, rh, canvas_w, canvas_h) {
-            self.toggle_selection(id);
-        }
-        self.mark_structure_dirty();
-    }
-
     pub fn select_all_in_rect(&mut self, rx: f32, ry: f32, rw: f32, rh: f32, canvas_w: f32, canvas_h: f32) {
         self.selection.clear();
         self.selected_segments.clear();
@@ -172,29 +137,6 @@ impl PhotobookEditor {
         self.mark_structure_dirty();
     }
 
-    /// Move selection to the neighbour in `direction` (up/down/left/right).
-    pub fn navigate(&mut self, direction: &str) {
-        let Some(id) = self.selected_one() else { return };
-        let layout = &self.doc.current_spread().layout;
-        let Some((rx, ry, rw, rh)) = layout.face_rect(id) else { return };
-
-        const PROBE: f32 = 0.005;
-        let (cx, cy) = (rx + rw * 0.5, ry + rh * 0.5);
-        let target = match direction {
-            "up"    => layout.face_at(cx, ry - PROBE),
-            "down"  => layout.face_at(cx, ry + rh + PROBE),
-            "left"  => layout.face_at(rx - PROBE, cy),
-            "right" => layout.face_at(rx + rw + PROBE, cy),
-            _ => return,
-        };
-        if let Some(next_id) = target {
-            if next_id != id {
-                self.selection = vec![next_id];
-                self.mark_structure_dirty();
-            }
-        }
-    }
-
     pub fn get_selected(&self) -> u32 {
         self.selected_one().unwrap_or(OUTER_FACE)
     }
@@ -204,14 +146,12 @@ impl PhotobookEditor {
     // -----------------------------------------------------------------------
 
     pub fn split_face_at(&mut self, id: u32, axis: &str, ratio: f32) -> bool {
-        self.save_debug_snapshot();
         self.split_face_inner(id, axis, ratio.clamp(0.05, 0.95))
     }
 
     pub fn split_face_into_n(&mut self, id: u32, axis: &str, n: u32) -> bool {
         if n == 0 { return false; }
         if n == 1 { return true; }
-        self.save_debug_snapshot();
         let split_axis = if axis == "h" { SplitAxis::Horizontal } else { SplitAxis::Vertical };
         let faces = self.split_into_n_collect(id, split_axis, n);
         if let Some(&first) = faces.first() {
@@ -223,7 +163,6 @@ impl PhotobookEditor {
 
     pub fn split_face_into_quadrant_n(&mut self, id: u32, n: u32) -> bool {
         if n == 0 { return false; }
-        self.save_debug_snapshot();
         let v_faces = self.split_into_n_collect(id, SplitAxis::Vertical, n);
         let first = v_faces.first().copied();
         for face in v_faces {
@@ -240,7 +179,6 @@ impl PhotobookEditor {
     /// Pinwheel centre faces are dissolved (restoring the X-junction) rather than deleted.
     pub fn delete_selected(&mut self) -> bool {
         if self.selection.is_empty() { return false; }
-        self.save_debug_snapshot();
         let ids: Vec<FaceId> = self.selection.drain(..).collect();
         let mut any_deleted = false;
         for id in ids {
@@ -281,7 +219,6 @@ impl PhotobookEditor {
     }
 
     pub fn move_face_z_order(&mut self, id: u32, direction: &str) {
-        self.save_debug_snapshot();
         if !crate::layout_ops::move_face_z(&mut self.doc.current_spread_mut().layout, id, direction) { return; }
         self.mark_structure_dirty();
     }

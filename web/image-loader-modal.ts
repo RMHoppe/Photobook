@@ -1,5 +1,5 @@
 // image-loader-modal.ts — Modal for locating project images on project open.
-import { isImageName } from './constants.js';
+import { imageName, isImageName } from './constants.js';
 import { pickFolder } from './utils.js';
 //
 // Workflow:
@@ -21,11 +21,6 @@ function idSegments(id: string): string[] {
   return id.split(/[\\/]/).filter(Boolean);
 }
 
-/** File name of an image ID. */
-function idName(id: string): string {
-  return idSegments(id).at(-1) ?? id;
-}
-
 /** The file for a needed ID among a scanned folder's files: the same path
  *  below the folder, else the longest end of the ID's path found there (an
  *  absolute path from the desktop app, or a sub-folder of the original
@@ -38,7 +33,7 @@ function lookupId<T>(id: string, byPath: Map<string, T>, byName: Map<string, T>)
     const hit = byPath.get(segs.slice(-k).join('/'));
     if (hit) return hit;
   }
-  return byName.get(idName(id).toLowerCase()) ?? null;
+  return byName.get(imageName(id).toLowerCase()) ?? null;
 }
 
 export type ImagesFoundCallback = (found: Map<string, FileSystemFileHandle | File>) => void;
@@ -139,7 +134,7 @@ export class ImageLoaderModal {
     this.listEl.innerHTML = '';
     for (const id of this._pending) {
       const li   = document.createElement('li');
-      const name = idName(id);
+      const name = imageName(id);
       const nameSpan = document.createElement('span');
       nameSpan.className = 'ilm-filename';
       nameSpan.textContent = name;
@@ -198,7 +193,7 @@ export class ImageLoaderModal {
     const byName = new Map<string, FileSystemFileHandle>();
     for (const [path, fh] of files) {
       byPath.set(path, fh);
-      const key = idName(path).toLowerCase();
+      const key = imageName(path).toLowerCase();
       if (!byName.has(key)) byName.set(key, fh);
     }
     const linked = this._matchAndLink((id) => lookupId(id, byPath, byName));

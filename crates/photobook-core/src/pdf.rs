@@ -49,14 +49,6 @@ pub(crate) struct SpreadTimes {
     pub image_count: u32,
 }
 
-#[derive(Deserialize, Serialize)]
-pub struct ImageEntry {
-    pub id: String,
-    pub data_base64: String,
-    pub width_px: u32,
-    pub height_px: u32,
-}
-
 /// Decoded image ready for cropping.
 /// `orig_w`/`orig_h` are the full-resolution source dimensions — equal to
 /// `img.width()`/`img.height()` for a full decode, smaller when a JPEG
@@ -157,10 +149,7 @@ pub(crate) fn pdf_page_count(doc: &PhotobookDocument) -> u32 {
 /// means they are read a page early.
 fn job_image_ids<'a>(doc: &'a PhotobookDocument, job: &PageJob) -> Vec<&'a str> {
     let Some(spread) = doc.spreads.get(job.spread_idx) else { return Vec::new() };
-    let mut ids: Vec<&str> = spread.layout.faces.values()
-        .filter_map(|f| f.image.image_id.as_deref())
-        .chain(spread.bg_images.iter().filter_map(|bg| bg.image.image_id.as_deref()))
-        .collect();
+    let mut ids: Vec<&str> = spread.images().filter_map(|i| i.image_id.as_deref()).collect();
     ids.sort_unstable();
     ids.dedup();
     ids
@@ -171,7 +160,7 @@ fn job_image_ids<'a>(doc: &'a PhotobookDocument, job: &PageJob) -> Vec<&'a str> 
 // ---------------------------------------------------------------------------
 
 /// Mutable state shared across the three-phase stateful export:
-/// `pdf_export_begin` → N × `pdf_export_spread_one` → `pdf_export_finish`.
+/// `pdf_export_begin_with_bytes` → N × `pdf_export_spread_one` → `pdf_export_finish`.
 /// Stored in `PhotobookEditor` so TypeScript can drive the loop with `await`
 /// between spreads, allowing the browser to repaint the progress bar.
 pub(crate) struct PdfExportState {
@@ -271,7 +260,7 @@ impl PdfExportState {
     /// Accept a photo placement prepared by another worker (`prepare_task`
     /// output) for task `task` of job `job`. Ignores malformed input; the
     /// placement is then prepared locally.
-    pub(crate) fn stage_prepared(&mut self, job: usize, task: usize, bytes: &[u8]) {
+    pub(crate) fn stage_prepared(&mut self, job: usize, task: usize, bytes: Vec<u8>) {
         if job < self.next_job { return; }
         if let Some((prep, times)) = decode_prepared(bytes) {
             self.prepared.insert((job, task), prep);
@@ -324,7 +313,6 @@ impl PdfExportState {
 }
 
 /// Phase 1 — allocate one PDF page per page job using pre-decoded byte maps.
-/// The fast path: callers have already decoded base64 or provided raw bytes.
 /// Returns `None` only if the target selects no spreads (empty document).
 pub(crate) fn pdf_export_begin_with_bytes(
     doc: &PhotobookDocument,
@@ -406,28 +394,6 @@ pub(crate) fn pdf_export_begin_with_bytes(
         jobs,
         next_job: 0,
     })
-}
-
-/// Phase 1 — decode images from base64 JSON, allocate one PDF page per spread.
-/// Returns `None` only if the document has no spreads.
-pub(crate) fn pdf_export_begin(
-    doc: &PhotobookDocument,
-    images_json: &str,
-    fonts: &FontRegistry,
-) -> Option<PdfExportState> {
-    use base64::Engine;
-
-    let image_entries: Vec<ImageEntry> = serde_json::from_str(images_json).unwrap_or_default();
-    // Base64-decode (cheap) up front; full image decode is deferred to the
-    // spread that actually uses each image (see `ensure_decoded`).
-    let mut image_src: HashMap<String, Vec<u8>> = HashMap::new();
-    for e in image_entries {
-        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&e.data_base64) {
-            image_src.insert(e.id, bytes);
-        }
-    }
-
-    pdf_export_begin_with_bytes(doc, image_src, fonts.clone(), ExportTarget::All)
 }
 
 /// Geometry of one page job: what it prints and where, in page-media mm.
@@ -671,9 +637,13 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
     let mut prepared: HashMap<u32, Prepared> = HashMap::new();
     let mut bg_prepared: HashMap<usize, Prepared> = HashMap::new();
     for ((slot, task), prep) in tasks.iter().zip(ready) {
-        let Some(prep) = prep else { continue };
+        let Some(mut prep) = prep else { continue };
         let key: CropKey = (task.image_id.clone(), prep.crop.left, prep.crop.top, prep.crop.width, prep.crop.height);
-        let xobj_ref = xobj_cache.entry(key).or_insert_with(|| layer.add_image(prep.xobj.clone())).clone();
+        // The PDF takes the pixels; `prep` keeps only the size `paint_image` reads.
+        let xobj_ref = xobj_cache.entry(key).or_insert_with(|| {
+            let image_data = std::mem::take(&mut prep.xobj.image_data);
+            layer.add_image(ImageXObject { image_data, ..prep.xobj.clone() })
+        }).clone();
         let prep = Prepared { xobj_ref: Some(xobj_ref), ..prep };
         match *slot {
             Slot::Background(b) => { bg_prepared.insert(b, prep); }
@@ -777,11 +747,12 @@ pub(crate) fn pdf_export_finish(state: PdfExportState) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
-// Convenience wrapper (used by tests and the old single-call path)
+// Single-call export (tests)
 // ---------------------------------------------------------------------------
 
-pub fn export_pdf(doc: &PhotobookDocument, images_json: &str, fonts: &FontRegistry) -> Vec<u8> {
-    let Some(mut state) = pdf_export_begin(doc, images_json, fonts) else {
+#[cfg(test)]
+pub(crate) fn export_pdf(doc: &PhotobookDocument, images: HashMap<String, Vec<u8>>, fonts: &FontRegistry) -> Vec<u8> {
+    let Some(mut state) = pdf_export_begin_with_bytes(doc, images, fonts.clone(), ExportTarget::All) else {
         return Vec::new();
     };
     while state.next_job < state.jobs.len() {
@@ -976,10 +947,12 @@ fn encode_prepared(p: &Prepared, t: &SpreadTimes) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn decode_prepared(bytes: &[u8]) -> Option<(Prepared, SpreadTimes)> {
+fn decode_prepared(mut bytes: Vec<u8>) -> Option<(Prepared, SpreadTimes)> {
     let len = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?) as usize;
     let h: PreparedHeader = serde_json::from_slice(bytes.get(4..4 + len)?).ok()?;
-    let jpeg = bytes.get(4 + len..)?.to_vec();
+    // The JPEG follows the header: shift it to the front instead of copying it.
+    bytes.drain(..4 + len);
+    let jpeg = bytes;
     if jpeg.is_empty() { return None; }
     let prep = Prepared {
         xobj: ImageXObject {
@@ -1279,9 +1252,7 @@ fn prepare_image(
     let orig_w = decoded.orig_w;
     let orig_h = decoded.orig_h;
 
-    let dpi = 300.0_f32;
-    let nat_w_mm = orig_w as f32 / dpi * 25.4;
-    let nat_h_mm = orig_h as f32 / dpi * 25.4;
+    let (nat_w_mm, nat_h_mm) = crate::utils::natural_size_mm(orig_w, orig_h);
     if nat_w_mm <= 0.0 || nat_h_mm <= 0.0 { return None; }
 
     // 1–3. Cover scale, rotation compensation, and total scale via shared helper.
@@ -1379,7 +1350,7 @@ fn prepare_image(
         final_scale_x,
         final_scale_y,
         rotate,
-        dpi,
+        dpi: crate::utils::NAT_DPI,
     })
 }
 
@@ -2054,7 +2025,7 @@ mod tests {
     #[test]
     fn pdf_empty_frame_produces_valid_pdf() {
         let doc = doc_single_frame(None);
-        let pdf = export_pdf(&doc, "[]", &FontRegistry::new());
+        let pdf = export_pdf(&doc, HashMap::new(), &FontRegistry::new());
         assert_valid_pdf(&pdf);
     }
 
@@ -2150,7 +2121,7 @@ mod tests {
         let plan = plan_job(&doc, &state.jobs[job], state.bleed, state.ph);
         for (task, (_, local_task)) in tasks[job].iter().zip(plan_tasks(&plan, state.ph, state.print_dpi)) {
             let bytes = &src[&task.image_id];
-            let (remote, _) = decode_prepared(&prepare_task(&serde_json::to_string(task).unwrap(), bytes)).unwrap();
+            let (remote, _) = decode_prepared(prepare_task(&serde_json::to_string(task).unwrap(), bytes)).unwrap();
             let need = local_task.need(source_dims(bytes));
             let local = local_task.prepare(&decode_for(bytes, need.0, need.1).unwrap(), &mut SpreadTimes::default()).unwrap();
             assert_eq!(remote.xobj.image_data, local.xobj.image_data);
@@ -2168,7 +2139,7 @@ mod tests {
         while state.next_job < state.jobs.len() {
             let j = state.next_job;
             for (k, task) in tasks[j].iter().enumerate() {
-                state.stage_prepared(j, k, &prepare_task(&serde_json::to_string(task).unwrap(), &src[&task.image_id]));
+                state.stage_prepared(j, k, prepare_task(&serde_json::to_string(task).unwrap(), &src[&task.image_id]));
             }
             assert!(state.pending_images(&doc).is_empty());
             drawn += pdf_export_spread_one(&mut state, &doc).image_count;
@@ -2245,7 +2216,7 @@ mod tests {
     #[test]
     fn pdf_single_jpeg_is_larger_than_empty() {
         let (b64, _) = make_jpeg(300, 300);
-        let empty_pdf  = export_pdf(&doc_single_frame(None), "[]", &FontRegistry::new());
+        let empty_pdf  = export_pdf(&doc_single_frame(None), HashMap::new(), &FontRegistry::new());
         let filled_pdf = run_export(&doc_single_frame(Some("img")), "img", &b64, 300, 300);
         assert!(filled_pdf.len() > empty_pdf.len(),
             "PDF with an image should be larger than one without");
@@ -2325,14 +2296,10 @@ mod tests {
     }
 
     fn run_export(doc: &PhotobookDocument, img_id: &str, b64: &str, w: u32, h: u32) -> Vec<u8> {
-        let entry = ImageEntry {
-            id: img_id.to_string(),
-            data_base64: b64.to_string(),
-            width_px: w,
-            height_px: h,
-        };
-        let images_json = serde_json::to_string(&[entry]).unwrap();
-        export_pdf(doc, &images_json, &FontRegistry::new())
+        use base64::Engine;
+        let _ = (w, h);
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        export_pdf(doc, HashMap::from([(img_id.to_string(), bytes)]), &FontRegistry::new())
     }
 
     #[test]
@@ -2382,7 +2349,7 @@ mod tests {
         let bleed_pt = 3.0_f32 * PT_PER_MM; // doc uses 3mm bleed
 
         let doc = doc_single_frame(None);
-        let pdf = export_pdf(&doc, "[]", &FontRegistry::new());
+        let pdf = export_pdf(&doc, HashMap::new(), &FontRegistry::new());
 
         let parsed = printpdf::lopdf::Document::load_mem(&pdf)
             .expect("PDF should be parseable by lopdf");
@@ -2449,7 +2416,7 @@ mod tests {
     #[test]
     fn pdf_is_pdfx4_with_srgb_output_intent() {
         let doc = doc_single_frame(None);
-        let pdf = export_pdf(&doc, "[]", &FontRegistry::new());
+        let pdf = export_pdf(&doc, HashMap::new(), &FontRegistry::new());
         assert!(pdf.starts_with(b"%PDF-1.6"), "PDF/X-4 export should be PDF 1.6");
 
         let parsed = printpdf::lopdf::Document::load_mem(&pdf).expect("parseable PDF");
@@ -2868,9 +2835,9 @@ mod tests {
     #[test]
     fn crop_marks_are_off_by_default() {
         let mut doc = doc_single_frame(None);
-        let without = export_pdf(&doc, "[]", &FontRegistry::new());
+        let without = export_pdf(&doc, HashMap::new(), &FontRegistry::new());
         doc.export_crop_marks = true;
-        let with = export_pdf(&doc, "[]", &FontRegistry::new());
+        let with = export_pdf(&doc, HashMap::new(), &FontRegistry::new());
         assert!(with.len() > without.len(),
             "enabling crop marks should add content ({} vs {} bytes)", with.len(), without.len());
     }
@@ -2942,7 +2909,7 @@ mod tests {
         let mut courier = text_el(3, "Mono", "left");
         courier.style.font_family = "Courier".into();
         courier.style.bold = true;
-        let pdf = export_pdf(&text_doc(vec![text_el(1, "Hello", "left"), times, courier]), "[]", &fonts);
+        let pdf = export_pdf(&text_doc(vec![text_el(1, "Hello", "left"), times, courier]), HashMap::new(), &fonts);
         assert!(pdf.starts_with(b"%PDF-1.6"));
         let parsed = printpdf::lopdf::Document::load_mem(&pdf).expect("parseable PDF");
         let intents = parsed.catalog().unwrap().get(b"OutputIntents").unwrap().as_array().unwrap();
@@ -2972,7 +2939,7 @@ mod tests {
     fn pdf_centred_line_is_offset_by_half_the_width_difference() {
         let fonts = crate::font_registry::test_registry();
         let el = text_el(1, "Wide line\nab", "center");
-        let pdf = export_pdf(&text_doc(vec![el.clone()]), "[]", &fonts);
+        let pdf = export_pdf(&text_doc(vec![el.clone()]), HashMap::new(), &fonts);
         let (_, pages) = text_pages(&pdf);
         assert_eq!(pages.len(), 1);
         let tms: Vec<Vec<f32>> = pages[0].iter().filter(|o| o.operator == "Tm").map(reals).collect();
@@ -3001,7 +2968,7 @@ mod tests {
     fn pdf_non_latin1_text_round_trips() {
         let fonts = crate::font_registry::test_registry();
         let sample = "Zoë – Ωμέγα – Привет – €";
-        let pdf = export_pdf(&text_doc(vec![text_el(1, sample, "left")]), "[]", &fonts);
+        let pdf = export_pdf(&text_doc(vec![text_el(1, sample, "left")]), HashMap::new(), &fonts);
         let (parsed, pages) = text_pages(&pdf);
         let map = to_unicode_map(&parsed);
         let tj = pages[0].iter().find(|o| o.operator == "TJ").unwrap();
@@ -3014,7 +2981,7 @@ mod tests {
         let fonts = crate::font_registry::test_registry();
         let mut el = text_el(1, "Underlined", "left");
         el.style.underline = true;
-        let pdf = export_pdf(&text_doc(vec![el.clone()]), "[]", &fonts);
+        let pdf = export_pdf(&text_doc(vec![el.clone()]), HashMap::new(), &fonts);
         let (_, pages) = text_pages(&pdf);
         let m = reals(pages[0].iter().find(|o| o.operator == "m").unwrap());
         let l = reals(pages[0].iter().find(|o| o.operator == "l").unwrap());

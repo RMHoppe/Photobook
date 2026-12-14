@@ -158,16 +158,6 @@ impl PhotobookEditor {
         }).collect()
     }
 
-    fn after_auto_layout_edit(&mut self, current: usize) {
-        self.doc.current_spread = current;
-        self.selection.clear();
-        self.selected_segments.clear();
-        self.adjust_endpaper_layouts();
-        // New spreads get their thumbnails anyway; a re-flowed spread is the
-        // current one, which mark_structure_dirty marks.
-        self.mark_strip_changed();
-        self.mark_structure_dirty();
-    }
 }
 
 #[wasm_bindgen]
@@ -224,7 +214,7 @@ impl PhotobookEditor {
 
         let new = self.spreads_from_plan(&plan, neighbour);
         self.doc.spreads.splice(at..at, new);
-        self.after_auto_layout_edit(at);
+        self.after_spread_list_change(at);
         serde_json::json!({ "ok": true, "first": at, "count": count }).to_string()
     }
 
@@ -280,7 +270,7 @@ impl PhotobookEditor {
         target.layout = first.layout;
         target.pinwheel_centers.clear();
         self.doc.spreads.splice(idx + 1..idx + 1, new);
-        self.after_auto_layout_edit(idx);
+        self.after_spread_list_change(idx);
         serde_json::json!({ "ok": true, "first": idx, "count": count }).to_string()
     }
 

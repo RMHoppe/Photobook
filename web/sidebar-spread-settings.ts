@@ -2,6 +2,8 @@
 
 import type { SpreadSettingsData, BackgroundImage, BgSpan, SpreadKind } from './types.js';
 import { isSinglePageKind } from './types.js';
+import { imageName } from './constants.js';
+import { escapeHtml } from './utils.js';
 import { colorField, bindInputs, numField, setNumField, readNumField } from './ui-fields.js';
 import { isImageDrag, readImageDrop, type ImageDropPayload } from './image-drop.js';
 
@@ -29,10 +31,6 @@ function spanLabels(kind: SpreadKind): Record<BgSpan, string> {
   if (isSinglePageKind(kind)) return { left: 'Page', right: 'Page', spread: 'Page' };
   if (kind === 'cover') return { left: 'Back cover', right: 'Front cover', spread: 'Whole cover' };
   return { left: 'Left page', right: 'Right page', spread: 'Whole spread' };
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 }
 
 export class SpreadSettingsPanel {
@@ -130,7 +128,7 @@ export class SpreadSettingsPanel {
           <div class="bg-drop" data-drop="${span}"><span>${label}: drop a photo</span></div>
         </div>`;
       }
-      const name = escapeHtml((b.image.image_id ?? '').split('/').pop() ?? '');
+      const name = escapeHtml(imageName(b.image.image_id ?? ''));
       const select = spanOptions.length === 0 ? `<span class="bg-slot-label">${label}</span>` :
         `<select data-bg-span="${span}" title="Pages the photo covers">${spanOptions.map(s =>
           `<option value="${s}"${s === span ? ' selected' : ''}>${labels[s]}</option>`).join('')}</select>`;

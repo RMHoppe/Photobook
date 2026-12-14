@@ -7,7 +7,7 @@
 // Image data is NOT embedded — images must be re-linked via the image folder picker.
 
 import type { PhotobookEditor } from './pkg/photobook_core.js';
-import { downloadBlob } from './utils.js';
+import { downloadBlob, isCancelled } from './utils.js';
 
 export interface SaveFile {
   format: 'photobook';
@@ -96,7 +96,7 @@ export async function saveProject(documentJson: string, name = 'project'): Promi
       await writeProjectFile(handle, content);
       return { ok: true, handle, name: baseName(handle.name) };
     } catch (e) {
-      if ((e as DOMException).name === 'AbortError') return { ok: false, reason: 'cancelled' };
+      if (isCancelled(e)) return { ok: false, reason: 'cancelled' };
       // Fall through to download fallback on other errors.
     }
   }
@@ -136,7 +136,7 @@ export async function readProject(given?: FileSystemFileHandle): Promise<ReadRes
       name = baseName(file.name);
       text = await file.text();
     } catch (e) {
-      if ((e as DOMException).name === 'AbortError') return { ok: false, reason: 'cancelled' };
+      if (isCancelled(e)) return { ok: false, reason: 'cancelled' };
       return { ok: false, reason: 'read_error' };
     }
   } else {

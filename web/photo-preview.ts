@@ -13,6 +13,7 @@
 
 import type { ImageSidebar } from './sidebar-left.js';
 import { formatTimestamp } from './sidebar-frame-image.js';
+import { imageName } from './constants.js';
 
 /** Padding around the photo inside the canvas area, CSS px. */
 const PAD_PX = 24;
@@ -147,7 +148,7 @@ export class PhotoPreview {
   }
 
   private async _loadCaption(id: string, seq: number): Promise<void> {
-    const name = id.split('/').at(-1) ?? id;
+    const name = imageName(id);
     const nameEl = document.createElement('span');
     nameEl.className = 'photo-preview-name';
     nameEl.textContent = name;

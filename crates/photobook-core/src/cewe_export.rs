@@ -302,8 +302,7 @@ impl Ctx<'_> {
             self.warn.add("CEWE cannot mirror a photo inside its frame: mirrored photos were placed unmirrored");
         }
         // Same placement maths as the PDF export (pdf.rs prepare_image), in mm.
-        let nat_w = pw as f32 / 300.0 * 25.4;
-        let nat_h = ph as f32 / 300.0 * 25.4;
+        let (nat_w, nat_h) = crate::utils::natural_size_mm(pw, ph);
         let total = match im.object_fit {
             ObjectFit::Cover => image_cover_factors(w, h, nat_w, nat_h, 0.0, im.scale).2,
             ObjectFit::Contain => (w / nat_w).min(h / nat_h),

@@ -49,7 +49,7 @@ import type { ImageSource, SimilarityLevel } from './types.js';
 import { IMAGE_DRAG_MIME } from './image-drop.js';
 import { decodeProxy, headerDims } from './proxy-decode.js';
 import { heifInfo, isHeic } from './heic.js';
-import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, isImageName, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
+import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, imageName, isImageName, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
 import { LruCache, rasterBytes } from './lru.js';
 import { workerClient } from './worker-client.js';
 import type { DecodeReply, DecodeRequest } from './decode-worker.js';
@@ -541,7 +541,6 @@ export class ImageSidebar {
   private async _applySort(): Promise<void> {
     const seq = ++this._sortSeq;
     const ids = [...this._ids];
-    const name = (id: string) => id.split('/').at(-1) ?? id;
     let value: (id: string) => number | null = () => null;
     if (this._sortKey !== 'name') {
       const values = new Map<string, number | null>();
@@ -566,7 +565,7 @@ export class ImageSidebar {
         if (vb === null) return -1;
         return (va - vb) * dir;
       }
-      return naturalCompare(name(a), name(b)) * (this._sortKey === 'name' ? dir : 1);
+      return naturalCompare(imageName(a), imageName(b)) * (this._sortKey === 'name' ? dir : 1);
     });
 
     const lastClicked = this._lastClickedIdx !== null ? this._ids[this._lastClickedIdx] : null;
@@ -1225,7 +1224,7 @@ export class ImageSidebar {
       if (source instanceof File) this._sizes.set(id, source.size);
       if (this._loadedIds.has(id)) continue;
       this._loadedIds.add(id);
-      const item = this._makeItem(id, id.split(/[\\/]/).at(-1) ?? id);
+      const item = this._makeItem(id, imageName(id));
       this.gridEl.appendChild(item);
       this._ids.push(id);
       const proxy = this._proxies.get(id);

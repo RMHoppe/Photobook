@@ -41,6 +41,7 @@ impl PhotobookEditor {
         self.doc.next_text_id += 1;
         let el = TextElement::new(id, x_mm, y_mm);
         self.doc.current_spread_mut().text_elements.push(el);
+        self.touch();
         id
     }
 
@@ -140,13 +141,16 @@ impl PhotobookEditor {
         let spread = self.doc.current_spread_mut();
         if let Some(existing) = spread.text_elements.iter_mut().find(|e| e.id == el.id) {
             *existing = el;
+            self.touch();
         }
     }
 
     /// Delete the text element with `id` from the current spread.
     pub fn delete_text_element(&mut self, id: u32) {
         let spread = self.doc.current_spread_mut();
+        let before = spread.text_elements.len();
         spread.text_elements.retain(|e| e.id != id);
+        if spread.text_elements.len() != before { self.touch(); }
     }
 
     /// Quick position update for a text element (used during drag, avoids full JSON round-trip).
@@ -155,6 +159,7 @@ impl PhotobookEditor {
         if let Some(el) = spread.text_elements.iter_mut().find(|e| e.id == id) {
             el.x_mm = x_mm;
             el.y_mm = y_mm;
+            self.touch();
         }
     }
 }
@@ -175,6 +180,33 @@ mod tests {
 
     fn elements(ed: &PhotobookEditor) -> Vec<serde_json::Value> {
         serde_json::from_str(&ed.get_text_elements()).unwrap()
+    }
+
+    #[test]
+    fn every_text_edit_bumps_the_revision() {
+        // The save icon (noteDocumentChange) only re-checks when the revision moves.
+        let mut ed = editor_with_fonts();
+        let mut rev = ed.revision();
+        let mut bumped = |ed: &PhotobookEditor, what: &str| {
+            assert!(ed.revision() > rev, "{what} must bump the revision");
+            rev = ed.revision();
+        };
+        let id = ed.add_text_element(10.0, 10.0);
+        bumped(&ed, "add");
+        ed.move_text_element(id, 20.0, 25.0);
+        bumped(&ed, "move");
+        let mut el = ed.doc.current_spread().text_elements[0].clone();
+        el.content = "Hello".into();
+        ed.update_text_element(&serde_json::to_string(&el).unwrap());
+        bumped(&ed, "update");
+        ed.resize_text_width(id, 40.0, false);
+        bumped(&ed, "resize");
+        ed.delete_text_element(id);
+        bumped(&ed, "delete");
+        let before = ed.revision();
+        ed.delete_text_element(id);
+        ed.move_text_element(id, 1.0, 1.0);
+        assert_eq!(ed.revision(), before, "no-ops on a missing id change nothing");
     }
 
     #[test]

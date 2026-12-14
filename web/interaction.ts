@@ -661,14 +661,14 @@ export const splitPreviewMode: InteractionMode = {
   },
 
   onMouseMove(e, ctx) {
-    const { editor, overlays, toSpread, redraw, canvasEl, modeState } = ctx;
+    const { editor, renderer, overlays, toSpread, redraw, canvasEl, modeState } = ctx;
     const state = modeState as SplitPreviewState;
     const { sr, relX, relY } = toSpread(e);
 
     editor.set_mouse_pos(relX, relY);
 
-    const renderList = getRenderList(editor, sr.w, sr.h);
-    const frame = renderList.find(f => f.id === state.nodeId);
+    // Geometry of the last draw: hovering never changes the layout.
+    const frame = renderer.getFrameById(state.nodeId);
     if (!frame) return;
 
     const { x: fx, y: fy, w: fw, h: fh } = frame.rect;
@@ -1098,7 +1098,7 @@ export const cutToolMode: InteractionMode = {
   },
 
   onMouseMove(e, ctx) {
-    const { editor, overlays, toSpread, redraw, canvasEl } = ctx;
+    const { editor, renderer, overlays, toSpread, redraw, canvasEl } = ctx;
     const state = ctx.modeState as CutToolState;
     const { sr, relX, relY } = toSpread(e);
 
@@ -1115,8 +1115,8 @@ export const cutToolMode: InteractionMode = {
       return;
     }
 
-    const renderList = getRenderList(editor, sr.w, sr.h);
-    const frame = renderList.find(f => f.id === nodeId);
+    // Geometry of the last draw: hovering never changes the layout.
+    const frame = renderer.getFrameById(nodeId);
     if (!frame) return;
 
     const { x: fx, y: fy, w: fw, h: fh } = frame.rect;
@@ -1143,7 +1143,7 @@ export const cutToolMode: InteractionMode = {
 
       // Collect snap candidates: frame midpoint + all parallel dividers inside this frame.
       const snapCandidates: number[] = [0.5];
-      for (const d of getDividers(editor, sr.w, sr.h)) {
+      for (const d of renderer.cachedDividers()) {
         if (d.axis !== axis) continue;
         const dpos = axis === 'v' ? d.x : d.y;
         if (dpos > frameStart && dpos < frameStart + frameSize) {

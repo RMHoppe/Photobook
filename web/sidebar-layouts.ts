@@ -13,7 +13,7 @@ import {
 } from './layout-library.js';
 import { readPrefs, writePrefs } from './persist.js';
 import { showToast } from './toast.js';
-import { downloadBlob } from './utils.js';
+import { downloadBlob, escapeHtml } from './utils.js';
 
 export interface LayoutBrowserDeps {
   /** Page size and spacing the thumbnails are drawn for. */
@@ -243,6 +243,3 @@ export class LayoutBrowser {
   }
 }
 
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}

@@ -426,13 +426,14 @@ const sidebar = new ImageSidebar(
     }
     refreshBoxModel();
   },
-  // onProxyReady: cache newly decoded proxies and redraw; also refresh the
-  // photo panel if this image is currently selected.
+  // onProxyReady: cache newly decoded proxies and redraw (once per frame
+  // while a folder decodes); also refresh the photo panel if this image is
+  // currently selected.
   (id) => {
     const proxy = sidebar.getProxy(id);
     if (proxy) renderer.cacheImage(id, proxy);
     if (sidebar.getSelectedIds().has(id)) refreshBoxModel();
-    redraw();
+    scheduleRedraw();
   },
 );
 
@@ -463,7 +464,6 @@ const imageLoader = (() => {
   const queued = new Set<string>();
   const failedAt = new Map<string, number>();
   let active = 0;
-  let redrawFrame = 0;
   // The current batch: from the first request after idle until idle again.
   let batchStart = 0;
   let batchTotal = 0;
@@ -476,10 +476,6 @@ const imageLoader = (() => {
   const showProgress = () => {
     progressText.textContent = `Loading photos ${batchDone} / ${batchTotal}`;
     progressBar.style.width = `${Math.round((batchDone / Math.max(1, batchTotal)) * 100)}%`;
-  };
-  const scheduleRedraw = () => {
-    if (redrawFrame) return;
-    redrawFrame = requestAnimationFrame(() => { redrawFrame = 0; redraw(); });
   };
   const finishBatch = () => {
     clearTimeout(progressTimer);
@@ -1575,9 +1571,7 @@ canvasEl.addEventListener('drop', async (e) => {
     }
 
     commit();
-    sidebar.ensureDimensions(id).then(dims => {
-      if (dims) { editor.register_image_size(id, dims[0], dims[1]); redraw(); }
-    });
+    void registerImageSizes([id]);
   } else {
     // Multiple images — split the target frame, then assign one image per leaf.
     // First cut direction follows the frame's aspect ratio.
@@ -1593,13 +1587,11 @@ canvasEl.addEventListener('drop', async (e) => {
       const proxy  = sidebar.getProxy(imgId);
       if (proxy) renderer.cacheImage(imgId, proxy);
       editor.assign_image(faceId, imgId);
-      sidebar.ensureDimensions(imgId).then(dims => {
-        if (dims) { editor.register_image_size(imgId, dims[0], dims[1]); redraw(); }
-      });
     }
 
     if (leafIds.length > 0) editor.select_face(leafIds[0]);
     commit();
+    void registerImageSizes(imageIds.slice(0, leafIds.length));
   }
 });
 
@@ -2016,7 +2008,6 @@ document.addEventListener('keydown', (e) => {
       if (idx > 0) {
         inlineEditor.stop();
         editor.set_current_spread(idx - 1);
-        footer.update(editor, renderer);
         commit();
       }
       break;
@@ -2027,7 +2018,6 @@ document.addEventListener('keydown', (e) => {
       if (idx < editor.get_spread_count() - 1) {
         inlineEditor.stop();
         editor.set_current_spread(idx + 1);
-        footer.update(editor, renderer);
         commit();
       }
       break;
@@ -2254,7 +2244,6 @@ async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<vo
   refreshBoxModel();
   checkMissingFonts();
   refreshOrderButton();
-  footer.update(editor, renderer);
   redraw();
 
   const t0 = performance.now();
@@ -2386,9 +2375,6 @@ document.getElementById('btn-import-spreads')!.addEventListener('click', () => {
 document.getElementById('btn-add-spread')!.addEventListener('click', () => {
   undoManager.snapshot();
   if (!addPageChecked()) return;
-  // add_page inserts after the current spread and makes it current; mirror that
-  // in the UI instead of jumping to the last spread.
-  editor.set_current_spread(editor.get_current_spread_index());
   redraw();
 });
 

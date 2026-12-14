@@ -318,17 +318,11 @@ export class Footer {
     for (let i = 0; i < this._thumbDivs.length; i++) {
       const r = this._thumbDivs[i].getBoundingClientRect();
       const edge = r.width * Footer.REFLOW_EDGE;
-      if (clientX >= r.left + edge && clientX <= r.right - edge && this._canReflow(i)) {
+      if (clientX >= r.left + edge && clientX <= r.right - edge && this._editor.can_reflow_spread(i)) {
         return { kind: 'reflow', spread: i };
       }
     }
     return { kind: 'insert', at: this._clampGap(this._hitTestGap(clientX), this._insertRange()) };
-  }
-
-  /** Mirrors the Rust `can_reflow_spread`: two-page content, not an endpaper spread. */
-  private _canReflow(idx: number): boolean {
-    const s = this._spreads[idx];
-    return s !== undefined && s.kind === 'content' && s.endpaper_side === null;
   }
 
   private _showReflow(idx: number): void {
@@ -399,22 +393,19 @@ export function drawSpreadThumbnail(
   const ctx = canvas.getContext('2d')!;
   const W = canvas.width, H = canvas.height;
 
-  // For endpaper spreads, resolve the layout against half the thumbnail width.
   const kind = spread?.kind ?? 'content';
-  const endpaperSide = spread?.endpaper_side ?? null;
-  const layoutW    = endpaperSide ? Math.floor(W / 2) : W;
-  const layoutOffX = endpaperSide === 'left' ? W - layoutW : 0;
 
-  // Pure read — does not mutate current_spread or selection.
-  const renderList = getThumbnailData(editor, spreadIdx, layoutW, H);
-
-  // Page colours (single pages keep left == right), then background photos,
-  // resolved against the whole thumbnail (trim only).
-  const bgs = getThumbnailBackgrounds(editor, spreadIdx, W);
-  ctx.fillStyle = bgs?.left_bg || '#fff';
-  ctx.fillRect(0, 0, W / 2, H);
-  ctx.fillStyle = bgs?.right_bg || '#fff';
-  ctx.fillRect(W / 2, 0, W - W / 2, H);
+  // Frames, page colours and background photos, all in px of the whole
+  // thumbnail (Rust maps an endpaper's frames onto its printable page).
+  // Pure reads — they do not mutate current_spread or selection.
+  const renderList = getThumbnailData(editor, spreadIdx, W, H);
+  const bgs = getThumbnailBackgrounds(editor, spreadIdx, W, H);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, W, H);
+  for (const fill of bgs?.fills ?? []) {
+    ctx.fillStyle = fill.color;
+    ctx.fillRect(fill.rect.x, fill.rect.y, fill.rect.w, fill.rect.h);
+  }
 
   for (const bg of bgs?.images ?? []) {
     if (bg.opacity <= 0) continue;
@@ -431,8 +422,7 @@ export function drawSpreadThumbnail(
   }
 
   for (const frame of renderList) {
-    const x = frame.rect.x + layoutOffX;
-    const { y, w, h } = frame.rect;
+    const { x, y, w, h } = frame.rect;
     ctx.save();
     ctx.globalAlpha = 0.9;
     ctx.beginPath();
@@ -455,11 +445,14 @@ export function drawSpreadThumbnail(
     ctx.strokeRect(x, y, w, h);
   }
 
-  // Non-printable overlay on the thumbnail.
-  if (endpaperSide) {
-    const npX = endpaperSide === 'left' ? 0 : W - layoutW;
+  // Non-printable overlay: whatever lies outside the layout window (the
+  // blank page of an endpaper spread).
+  const win = bgs?.window;
+  if (win) {
     ctx.fillStyle = 'rgba(80, 80, 80, 0.35)';
-    ctx.fillRect(npX, 0, layoutW, H);
+    if (win.x > 0.5) ctx.fillRect(0, 0, win.x, H);
+    const right = win.x + win.w;
+    if (right < W - 0.5) ctx.fillRect(right, 0, W - right, H);
   }
 
   // Centre fold line — only meaningful on two-page spreads.
