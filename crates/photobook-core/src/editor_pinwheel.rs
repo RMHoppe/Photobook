@@ -148,9 +148,9 @@ impl PhotobookEditor {
     /// Split the two chains that cross at (vx, hy) into four half-chains and
     /// reposition them to create space for a center panel at [cx1,cx2]×[cy1,cy2].
     ///
-    /// Each half-chain is identified by scanning all edges whose offset matches
-    /// the chain (vx or hy) and whose owning face lies entirely on one side of
-    /// the junction. This handles T-junctions that terminate on the arm: any
+    /// Each half-chain is identified by scanning the edges of the connected
+    /// chain through the junction (`chain_for_edge`) whose owning face lies
+    /// entirely on one side of the junction. This handles T-junctions that terminate on the arm: any
     /// number of collinear edges get repositioned as a unit.
     fn apply_pinwheel(
         spread: &mut Spread,
@@ -167,12 +167,27 @@ impl PhotobookEditor {
             .map(|e| (e.id, e.face_id, matches!(e.orientation, Orientation::Vertical), e.offset))
             .collect();
 
+        // Only the chains that actually pass through the junction: a collinear
+        // divider elsewhere on the spread (e.g. on the other page, cut off by
+        // a frame spanning the line) has the same offset but is not connected.
+        let chain_through = |vertical: bool, off: f32, at: f32| -> std::collections::HashSet<EdgeId> {
+            edge_info.iter()
+                .filter(|&&(_, _, is_v, o)| is_v == vertical && (o - off).abs() < EPS * 10.0)
+                .find(|&&(eid, ..)| layout.edge_extent(eid)
+                    .is_some_and(|(lo, hi)| lo <= at + EPS && hi >= at - EPS))
+                .map(|&(eid, ..)| layout.chain_for_edge(eid).into_iter().collect())
+                .unwrap_or_default()
+        };
+        let v_chain = chain_through(true, vx, hy);
+        let h_chain = chain_through(false, hy, vx);
+
         let mut v_upper: Vec<EdgeId> = Vec::new(); // vertical chain, faces above hy
         let mut v_lower: Vec<EdgeId> = Vec::new(); // vertical chain, faces below hy
         let mut h_left:  Vec<EdgeId> = Vec::new(); // horizontal chain, faces left of vx
         let mut h_right: Vec<EdgeId> = Vec::new(); // horizontal chain, faces right of vx
 
         for &(eid, fid, is_v, off) in &edge_info {
+            if is_v && !v_chain.contains(&eid) || !is_v && !h_chain.contains(&eid) { continue; }
             if is_v && (off - vx).abs() < EPS * 10.0 {
                 if let Some((_, fy, _, fh)) = layout.face_rect(fid) {
                     if fy + fh <= hy + EPS      { v_upper.push(eid); }
@@ -327,6 +342,41 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn pinwheel_leaves_disconnected_collinear_dividers_alone() {
+        // Left page: two stacked frames at x 0–0.25 (divider at y 0.5) beside a
+        // full-height frame; right page: a 2×2 grid with its X-junction at
+        // (0.75, 0.5). The two y = 0.5 dividers share an offset but do not touch.
+        let mut ed = PhotobookEditor::new(200.0, 200.0, 0.0);
+        ed.doc.current_spread_mut().layout = GridLayout::new();
+        let face = |ed: &PhotobookEditor, x, y| ed.doc.current_spread().layout.face_at(x, y).unwrap();
+        assert!(ed.split_face_into_n(face(&ed, 0.5, 0.5), "v", 2));
+        assert!(ed.split_face_into_n(face(&ed, 0.25, 0.5), "v", 2));
+        assert!(ed.split_face_into_n(face(&ed, 0.1, 0.5), "h", 2));
+        assert!(ed.split_face_into_n(face(&ed, 0.75, 0.5), "h", 2));
+        assert!(ed.split_face_into_n(face(&ed, 0.75, 0.25), "v", 2));
+        assert!(ed.split_face_into_n(face(&ed, 0.75, 0.75), "v", 2));
+        let (top_left, bottom_left) = (face(&ed, 0.1, 0.25), face(&ed, 0.1, 0.75));
+        let before = rectangles(&ed);
+
+        let junctions = ed.doc.current_spread().layout.find_xjunctions();
+        let &(x, y, tl, tr, bl, br) = junctions.iter()
+            .find(|j| (j.0 - 0.75).abs() < 1e-4 && (j.1 - 0.5).abs() < 1e-4)
+            .expect("X-junction on the right page");
+        for cw in [true, false] {
+            ed.begin_pinwheel_spawn(tl, tr, bl, br, x, y);
+            ed.update_pinwheel_spawn(x + 0.05, y + if cw { -0.1 } else { 0.1 });
+            let after = rectangles(&ed);
+            assert_eq!(after.len(), 8);
+            for id in [top_left, bottom_left] {
+                let (a, b) = (before[&id], after[&id]);
+                assert_close(b.y, a.y);
+                assert_close(b.h, a.h);
+            }
+            ed.cancel_pinwheel_spawn();
         }
     }
 
