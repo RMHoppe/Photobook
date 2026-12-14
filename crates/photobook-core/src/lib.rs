@@ -169,6 +169,14 @@ impl PhotobookEditor {
         self.mark_structure_dirty();
     }
 
+    /// The editor revision (bumped by every mutation, and by some view changes
+    /// such as selection). The frontend compares it to tell that the document
+    /// may have changed without serialising it. f64 so JS gets a number, not
+    /// a BigInt; exact up to 2^53.
+    pub fn revision(&self) -> f64 {
+        self.revision as f64
+    }
+
     pub fn get_debug_layout_dump(&self) -> String {
         let current_json = serde_json::to_string_pretty(&self.doc.current_spread().layout)
             .unwrap_or_else(|e| format!("\"serialize error: {e}\""));

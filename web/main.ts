@@ -140,6 +140,7 @@ function redraw(): void {
   renderer.draw(editor, overlays);
   footer.update(editor, renderer);
   scheduleAutosave();
+  noteDocumentChange();
   // Fetch local fonts the text uses lazily; registering one re-lays out text.
   void ensureDocumentFonts(editor).then(changed => { if (changed) redraw(); });
 }
@@ -184,6 +185,24 @@ const savePopoverText = document.getElementById('save-popover-text')!;
 const startScreenEl = document.getElementById('start-screen')!;
 // The browser build points to the desktop app's downloads; the app itself doesn't.
 document.getElementById('start-desktop')!.hidden = desktop !== null;
+
+/** Editor revision the save icon last checked, and whether it shows changes. */
+let _statusRevision = -1;
+let _statusDirty = false;
+
+/** Show an edit in the save icon right away, not only when the autosave
+ *  debounce ends. Free while the revision is unchanged (hover, navigation
+ *  redraws); serialises the document once per clean → changed transition,
+ *  and not at all while changes are already shown (flushAutosave settles
+ *  the state after writing). */
+function noteDocumentChange(): void {
+  const rev = editor.revision();
+  if (rev === _statusRevision) return;
+  _statusRevision = rev;
+  if (_statusDirty) return;
+  const json = editor.save_state();
+  if (json !== savedJson) updateSaveStatus(json);
+}
 
 function autosaveToFileEnabled(): boolean {
   return readPrefs().autosaveToFile !== false;
@@ -278,6 +297,7 @@ function writeToFile(file: FileSystemFileHandle, quiet: boolean): Promise<boolea
  *  region. */
 function updateSaveStatus(json = editor.save_state()): void {
   const dirty = json !== savedJson;
+  _statusDirty = dirty;
   const fileName = projectFile?.name ?? '';
   const auto = projectFile !== null && autosaveToFileEnabled();
   let text = '';
