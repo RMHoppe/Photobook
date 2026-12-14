@@ -37,7 +37,11 @@ impl PhotobookEditor {
             } else if !is_endpaper && spread.layout.faces.len() == 1 {
                 let face_id = *spread.layout.faces.keys().next().unwrap();
                 spread.layout.split_face(face_id, 0.5, SplitAxis::Vertical);
+            } else {
+                continue;
             }
+            let id = spread.id;
+            self.mark_thumb_dirty(id);
         }
     }
 }
@@ -112,8 +116,7 @@ impl PhotobookEditor {
         self.doc.current_spread = self.doc.insert_blank_spreads(at, step);
         // Normalise endpaper frame counts after the structural change.
         self.adjust_endpaper_layouts();
-        // Indices shifted by the mid-insert; repaint all thumbnails.
-        self.mark_all_thumbs_dirty();
+        self.mark_strip_changed();
         self.mark_structure_dirty();
         true
     }
@@ -144,7 +147,7 @@ impl PhotobookEditor {
         }
         // Normalise endpaper frame counts after the structural change.
         self.adjust_endpaper_layouts();
-        self.mark_all_thumbs_dirty();
+        self.mark_strip_changed();
         self.mark_structure_dirty();
         true
     }
@@ -158,7 +161,7 @@ impl PhotobookEditor {
         self.doc.page_rule_multiple = multiple_of;
         if self.doc.enforce_page_count_rules() > 0 {
             self.adjust_endpaper_layouts();
-            self.mark_all_thumbs_dirty();
+            self.mark_strip_changed();
             self.mark_structure_dirty();
         }
     }
@@ -188,8 +191,8 @@ impl PhotobookEditor {
             cur
         };
 
-        // The strip is addressed by position — reordering shifts every index.
-        self.mark_all_thumbs_dirty();
+        // Thumbnails are keyed by spread id: reordering only reshapes the strip.
+        self.mark_strip_changed();
         self.mark_structure_dirty();
     }
 

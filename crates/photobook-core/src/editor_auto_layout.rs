@@ -163,7 +163,9 @@ impl PhotobookEditor {
         self.selection.clear();
         self.selected_segments.clear();
         self.adjust_endpaper_layouts();
-        self.mark_all_thumbs_dirty();
+        // New spreads get their thumbnails anyway; a re-flowed spread is the
+        // current one, which mark_structure_dirty marks.
+        self.mark_strip_changed();
         self.mark_structure_dirty();
     }
 }

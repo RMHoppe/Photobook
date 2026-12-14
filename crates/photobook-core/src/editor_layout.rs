@@ -232,6 +232,14 @@ impl PhotobookEditor {
         serde_json::to_string(&dirty).unwrap_or_else(|_| "[]".into())
     }
 
+    /// Whether the spread list changed shape (added, removed, reordered
+    /// spreads, or a document-wide change) since the last call; clears it.
+    /// The footer then re-reads the spread list and keeps the thumbnails of
+    /// spreads that are unchanged.
+    pub fn take_strip_changed(&mut self) -> bool {
+        std::mem::take(&mut self.strip_changed)
+    }
+
     // -----------------------------------------------------------------------
     // Divider drag
     // -----------------------------------------------------------------------

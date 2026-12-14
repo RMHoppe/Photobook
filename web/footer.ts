@@ -17,16 +17,22 @@ export class Footer {
   private onSwitch: (idx: number) => void;
   private onReorder: ((from: number, to: number) => void) | null;
   private onImageDrop: ((target: ImageDropTarget, payload: ImageDropPayload) => void) | null;
+  /** Thumbnail elements in strip order (parallel to `_spreads`). */
   private _thumbDivs: HTMLElement[] = [];
-  /** Cached spread summaries — refreshed on rebuild and before thumbnail
-   *  repaints, so steady-state redraws never serialize the spread list. */
+  /** Thumbnails by spread id. A structural edit (insert, remove, reorder)
+   *  moves the existing ones and paints only new spreads, so the photos of
+   *  untouched spreads aren't reloaded. */
+  private _thumbs = new Map<number, Thumb>();
+  /** Strip position of each spread id. */
+  private _indexById = new Map<number, number>();
+  /** Cached spread summaries — refreshed when the strip changes and before
+   *  thumbnail repaints, so steady-state redraws never serialize the list. */
   private _spreads: SpreadSummary[] = [];
-  private _renderedCount = -1;
   private _indicator: HTMLElement;
   private _dragSourceIdx = -1;
   /** Thumbnail highlighted as an image-drop re-flow target. */
   private _reflowThumb: HTMLElement | null = null;
-  /** Thumbnail repaint throttle: dirty spreads accumulate here and are
+  /** Thumbnail repaint throttle: dirty spread ids accumulate here and are
    *  painted at most once per interval (live drags repaint ~7×/s instead of
    *  resolving the full spread to JSON on every animation frame). */
   private _pendingThumbs = new Set<number>();
@@ -37,7 +43,7 @@ export class Footer {
   /** Called for a photo a thumbnail needs but the image cache lacks; the
    *  owner loads it and calls `imageArrived`. */
   onImageMissing: ((id: string) => void) | null = null;
-  /** Thumbnails painted without some photo, by image id. */
+  /** Thumbnails painted without some photo: image id → spread ids. */
   private _waiting = new Map<string, Set<number>>();
 
   private static readonly THUMB_REPAINT_MS = 150;
@@ -117,77 +123,27 @@ export class Footer {
     this._renderer = renderer;
     const count = editor.get_spread_count();
     this.currentIdx = editor.get_current_spread_index();
-    const thumbH = 160;
 
-    // Rebuild DOM only when the spread count changes.
-    const countChanged = count !== this._renderedCount;
-    if (countChanged) {
-      this._spreads = getSpreadsInfo(editor);
-      this.thumbsEl.innerHTML = '';
-      this._thumbDivs = [];
-      for (let i = 0; i < count; i++) {
-        const spread = this._spreads[i];
-        // Per-spread aspect: single cover pages are half as wide as spreads.
-        const thumbW = Math.round(thumbH * (spread.width_mm / spread.height_mm));
-        const div = document.createElement('div');
-        div.className = 'spread-thumb';
-        div.title = this._spreadLabel(spread, i, count);
-        div.style.width = Math.round(thumbW / 2) + 'px';
-
-        const canvas = document.createElement('canvas');
-        canvas.width  = thumbW;
-        canvas.height = thumbH;
-        div.appendChild(canvas);
-
-        const label = document.createElement('div');
-        label.className = 'spread-label';
-        label.textContent = this._spreadLabel(spread, i, count);
-        div.appendChild(label);
-
-        div.addEventListener('click', () => this.onSwitch(i));
-
-        // Only content spreads are draggable (covers keep their position).
-        if (spread.kind === 'content' && this.onReorder) {
-          div.draggable = true;
-          div.addEventListener('dragstart', (e) => {
-            this._dragSourceIdx = i;
-            e.dataTransfer!.effectAllowed = 'move';
-            e.dataTransfer!.setData('text/plain', String(i));
-            div.classList.add('dragging');
-          });
-          div.addEventListener('dragend', () => {
-            div.classList.remove('dragging');
-            this._indicator.hidden = true;
-            this._dragSourceIdx = -1;
-          });
-        }
-
-        this.thumbsEl.appendChild(div);
-        this._thumbDivs.push(div);
-      }
-      this._renderedCount = count;
-    }
+    // Re-read the spread list only when it changed shape; new spreads (and
+    // ones whose size or endpaper side changed) are painted at once.
+    const stripChanged = editor.take_strip_changed() || count !== this._thumbDivs.length;
+    const painted = stripChanged ? this._syncStrip() : new Set<number>();
 
     // Update active class.
     for (let i = 0; i < this._thumbDivs.length; i++) {
       this._thumbDivs[i].classList.toggle('active', i === this.currentIdx);
     }
 
-    // When the DOM was rebuilt all canvases are blank — re-render every spread
-    // immediately. Otherwise queue the dirty ones for the throttled repaint.
-    if (countChanged) {
-      getDirtySpreadIndices(editor); // drain flags so nothing double-renders later
-      this._pendingThumbs.clear();
-      this._waiting.clear();  // indices moved; the repaint below re-registers
-      for (let i = 0; i < count; i++) {
-        this._renderThumbnail(i);
-      }
-    } else {
-      const dirtyIndices = getDirtySpreadIndices(editor);
-      if (dirtyIndices.length > 0) {
-        for (const idx of dirtyIndices) this._pendingThumbs.add(idx);
-        this._scheduleThumbRepaint();
-      }
+    // Spreads whose content changed. Right after a structural edit they are
+    // painted with the new ones; otherwise through the throttled repaint.
+    const dirty = getDirtySpreadIndices(editor)
+      .map(i => this._spreads[i]?.id)
+      .filter((id): id is number => id !== undefined && !painted.has(id));
+    if (stripChanged) {
+      for (const id of dirty) { this._pendingThumbs.delete(id); this._renderThumbnail(id); }
+    } else if (dirty.length > 0) {
+      for (const id of dirty) this._pendingThumbs.add(id);
+      this._scheduleThumbRepaint();
     }
 
     this.prevBtn.disabled         = this.currentIdx <= 0;
@@ -204,7 +160,7 @@ export class Footer {
     const spreads = this._waiting.get(id);
     if (!spreads) return;
     this._waiting.delete(id);
-    for (const idx of spreads) this._pendingThumbs.add(idx);
+    for (const spreadId of spreads) this._pendingThumbs.add(spreadId);
     this._scheduleThumbRepaint();
   }
 
@@ -214,11 +170,96 @@ export class Footer {
     for (const id of this._waiting.keys()) this.onImageMissing?.(id);
   }
 
-  private _awaitImage(id: string, spreadIdx: number): void {
+  private _awaitImage(id: string, spreadId: number): void {
     let spreads = this._waiting.get(id);
     if (!spreads) this._waiting.set(id, spreads = new Set());
-    spreads.add(spreadIdx);
+    spreads.add(spreadId);
     this.onImageMissing?.(id);
+  }
+
+  /** Re-read the spread list and bring the strip in line with it: keep the
+   *  thumbnail of every spread that is still there with the same shape (its
+   *  canvas keeps its pixels when moved), create and paint the others, drop
+   *  the removed ones. Returns the ids painted. */
+  private _syncStrip(): Set<number> {
+    this._spreads = getSpreadsInfo(this._editor);
+    const count = this._spreads.length;
+    const painted = new Set<number>();
+    const next = new Map<number, Thumb>();
+    const divs: HTMLElement[] = [];
+    this._indexById.clear();
+    this._spreads.forEach((spread, i) => {
+      this._indexById.set(spread.id, i);
+      const key = thumbKey(spread);
+      let thumb = this._thumbs.get(spread.id);
+      if (!thumb || thumb.key !== key) {
+        thumb = this._createThumb(spread, key);
+        painted.add(spread.id);
+      }
+      const label = this._spreadLabel(spread, i, count);
+      if (thumb.label.textContent !== label) {
+        thumb.label.textContent = label;
+        thumb.div.title = label;
+      }
+      next.set(spread.id, thumb);
+      divs.push(thumb.div);
+    });
+    // Forget photos only removed (or replaced) thumbnails were waiting for.
+    for (const [imageId, ids] of this._waiting) {
+      for (const id of ids) if (next.get(id) !== this._thumbs.get(id)) ids.delete(id);
+      if (ids.size === 0) this._waiting.delete(imageId);
+    }
+    for (const id of painted) this._pendingThumbs.delete(id);
+    this._thumbs = next;
+    const orderChanged = divs.length !== this._thumbDivs.length
+      || divs.some((d, i) => d !== this._thumbDivs[i]);
+    if (orderChanged) {
+      this._thumbDivs = divs;
+      this.thumbsEl.replaceChildren(...divs);
+    }
+    for (const id of painted) this._renderThumbnail(id);
+    return painted;
+  }
+
+  /** A blank thumbnail for `spread`. Its handlers look up the spread's
+   *  current position, so the element survives moves. */
+  private _createThumb(spread: SpreadSummary, key: string): Thumb {
+    const thumbH = 160;
+    // Per-spread aspect: single cover pages are half as wide as spreads.
+    const thumbW = Math.round(thumbH * (spread.width_mm / spread.height_mm));
+    const div = document.createElement('div');
+    div.className = 'spread-thumb';
+    div.style.width = Math.round(thumbW / 2) + 'px';
+
+    const canvas = document.createElement('canvas');
+    canvas.width  = thumbW;
+    canvas.height = thumbH;
+    div.appendChild(canvas);
+
+    const label = document.createElement('div');
+    label.className = 'spread-label';
+    div.appendChild(label);
+
+    const id = spread.id;
+    const index = () => this._indexById.get(id) ?? -1;
+    div.addEventListener('click', () => { const i = index(); if (i >= 0) this.onSwitch(i); });
+
+    // Only content spreads are draggable (covers keep their position).
+    if (spread.kind === 'content' && this.onReorder) {
+      div.draggable = true;
+      div.addEventListener('dragstart', (e) => {
+        this._dragSourceIdx = index();
+        e.dataTransfer!.effectAllowed = 'move';
+        e.dataTransfer!.setData('text/plain', String(this._dragSourceIdx));
+        div.classList.add('dragging');
+      });
+      div.addEventListener('dragend', () => {
+        div.classList.remove('dragging');
+        this._indicator.hidden = true;
+        this._dragSourceIdx = -1;
+      });
+    }
+    return { div, canvas, label, key };
   }
 
   /** Paint queued dirty thumbnails at most once per interval. The spread
@@ -228,10 +269,10 @@ export class Footer {
     this._thumbTimer = window.setTimeout(() => {
       this._thumbTimer = undefined;
       if (this._pendingThumbs.size === 0) return;
-      this._spreads = getSpreadsInfo(this._editor);
-      const pending = [...this._pendingThumbs];
+      const painted = this._syncStrip();
+      const pending = [...this._pendingThumbs].filter(id => !painted.has(id));
       this._pendingThumbs.clear();
-      for (const idx of pending) this._renderThumbnail(idx);
+      for (const id of pending) this._renderThumbnail(id);
     }, Footer.THUMB_REPAINT_MS);
   }
 
@@ -328,13 +369,13 @@ export class Footer {
     return `Spread ${_idx}`;
   }
 
-  private _renderThumbnail(spreadIdx: number): void {
+  private _renderThumbnail(spreadId: number): void {
     const editor = this._editor;
     const imageCache = this._renderer.imageCache;
-    const el = this._thumbDivs[spreadIdx];
-    if (!el) return;
-    const canvas = el.querySelector('canvas') as HTMLCanvasElement | null;
-    if (!canvas) return;
+    const thumb = this._thumbs.get(spreadId);
+    const spreadIdx = this._indexById.get(spreadId);
+    if (!thumb || spreadIdx === undefined) return;
+    const canvas = thumb.canvas;
     const ctx = canvas.getContext('2d')!;
     const W = canvas.width, H = canvas.height;
 
@@ -358,7 +399,7 @@ export class Footer {
     for (const bg of bgs?.images ?? []) {
       if (bg.opacity <= 0) continue;
       const img = imageCache.get(bg.image_id);
-      if (!img) { this._awaitImage(bg.image_id, spreadIdx); continue; }
+      if (!img) { this._awaitImage(bg.image_id, spreadId); continue; }
       ctx.save();
       ctx.beginPath();
       ctx.rect(bg.clip.x, bg.clip.y, bg.clip.w, bg.clip.h);
@@ -382,7 +423,7 @@ export class Footer {
         this._renderer._drawImageCover(ctx, img, x, y, w, h,
           frame.pan_x, frame.pan_y, frame.object_fit, frame.scale, frame.rotation_deg);
       } else {
-        if (frame.image_id) this._awaitImage(frame.image_id, spreadIdx);
+        if (frame.image_id) this._awaitImage(frame.image_id, spreadId);
         ctx.fillStyle = 'rgba(70, 70, 70, 0.45)';
         ctx.fillRect(x, y, w, h);
       }
@@ -411,4 +452,21 @@ export class Footer {
       ctx.setLineDash([]);
     }
   }
+}
+
+/** A spread's thumbnail in the strip. */
+interface Thumb {
+  div: HTMLElement;
+  canvas: HTMLCanvasElement;
+  label: HTMLElement;
+  /** What the thumbnail's shape depends on besides the spread's content
+   *  (`thumbKey`); a change makes a new thumbnail. */
+  key: string;
+}
+
+/** Thumbnail shape inputs that come from the spread's place in the book, not
+ *  its content: kind, size (a cover's width follows the page count) and the
+ *  endpaper side. */
+function thumbKey(s: SpreadSummary): string {
+  return `${s.kind}|${s.width_mm}|${s.height_mm}|${s.endpaper_side ?? ''}`;
 }

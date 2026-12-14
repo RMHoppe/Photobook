@@ -58,9 +58,11 @@ pub(crate) struct LowDpiCache {
 
 /// Which spread thumbnails need repainting. Keyed by spread *id*, not index,
 /// so structural edits (insert / remove / reorder) cannot desynchronise the
-/// bookkeeping — there is nothing to resize or shift.
+/// bookkeeping — there is nothing to resize or shift. The footer keys its
+/// thumbnails by id too: a structural edit only sets `strip_changed`, and the
+/// footer keeps every thumbnail whose spread is unchanged.
 pub(crate) enum ThumbsDirty {
-    /// Every thumbnail (order or document-wide settings changed).
+    /// Every thumbnail (document-wide settings changed).
     All,
     Ids(HashSet<u32>),
 }
@@ -101,6 +103,9 @@ pub struct PhotobookEditor {
     pub(crate) structure_dirty: bool,
     pub(crate) leaf_dirty: HashSet<FaceId>,
     pub(crate) dirty_thumbs: ThumbsDirty,
+    /// The spread list changed shape (spreads added, removed, reordered, or
+    /// their kind, size or endpaper side changed): the footer re-reads it.
+    pub(crate) strip_changed: bool,
     pub(crate) low_dpi_cache: Option<LowDpiCache>,
     pub(crate) last_delta_canvas_w_bits: u32,
     pub(crate) last_delta_canvas_h_bits: u32,
@@ -140,6 +145,7 @@ impl PhotobookEditor {
             structure_dirty: true,
             leaf_dirty: HashSet::new(),
             dirty_thumbs: ThumbsDirty::All,
+            strip_changed: true,
             low_dpi_cache: None,
             last_delta_canvas_w_bits: 0,
             last_delta_canvas_h_bits: 0,
@@ -204,15 +210,25 @@ impl PhotobookEditor {
         self.revision += 1;
     }
 
-    pub(crate) fn mark_current_thumb_dirty(&mut self) {
-        let id = self.doc.current_spread().id;
+    pub(crate) fn mark_thumb_dirty(&mut self, spread_id: u32) {
         if let ThumbsDirty::Ids(set) = &mut self.dirty_thumbs {
-            set.insert(id);
+            set.insert(spread_id);
         }
+    }
+
+    pub(crate) fn mark_current_thumb_dirty(&mut self) {
+        self.mark_thumb_dirty(self.doc.current_spread().id);
     }
 
     pub(crate) fn mark_all_thumbs_dirty(&mut self) {
         self.dirty_thumbs = ThumbsDirty::All;
+        self.strip_changed = true;
+    }
+
+    /// Spreads were added, removed or reordered. Thumbnails of spreads whose
+    /// content is unchanged stay as they are (new spreads have none yet).
+    pub(crate) fn mark_strip_changed(&mut self) {
+        self.strip_changed = true;
     }
 
     pub(crate) fn mark_structure_dirty(&mut self) {
@@ -235,7 +251,7 @@ impl PhotobookEditor {
         self.structure_dirty = true;
         self.leaf_dirty.clear();
         self.low_dpi_cache = None;
-        self.dirty_thumbs = ThumbsDirty::All;
+        self.mark_all_thumbs_dirty();
     }
 
     /// Install `new_doc` as the live document and full-invalidate. Used by
@@ -260,22 +276,20 @@ impl PhotobookEditor {
             return;
         }
 
-        // Thumbnails are addressed by position in the strip, so an order or
-        // count change shifts every index → repaint all. Otherwise repaint
-        // exactly the spreads whose content differs.
+        // Thumbnails are keyed by spread id: an order or count change only
+        // reshapes the strip, and exactly the spreads whose content differs
+        // (matched by id) repaint.
         let order_changed = old.spreads.len() != self.doc.spreads.len()
             || old.spreads.iter().zip(&self.doc.spreads).any(|(a, b)| a.id != b.id);
         if order_changed {
-            self.mark_all_thumbs_dirty();
-        } else {
-            for (i, spread) in self.doc.spreads.iter().enumerate() {
-                if old.spreads.get(i) != Some(spread) {
-                    if let ThumbsDirty::Ids(set) = &mut self.dirty_thumbs {
-                        set.insert(spread.id);
-                    }
-                }
-            }
+            self.mark_strip_changed();
         }
+        let old_by_id: HashMap<u32, &page::Spread> = old.spreads.iter().map(|s| (s.id, s)).collect();
+        let changed: Vec<u32> = self.doc.spreads.iter()
+            .filter(|s| old_by_id.get(&s.id).is_some_and(|o| *o != *s))
+            .map(|s| s.id)
+            .collect();
+        for id in changed { self.mark_thumb_dirty(id); }
 
         let cur = self.doc.current_spread;
         let current_changed = old.current_spread != cur

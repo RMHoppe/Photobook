@@ -823,6 +823,42 @@ pub(crate) mod test_impls {
         assert_eq!(ed.doc.spreads[ed.doc.last_content_idx()].id, back_id);
     }
 
+    /// Inserting, removing and reordering spreads keeps the other spreads'
+    /// thumbnails: only the strip changes and only edited spreads are dirty.
+    pub fn structural_edits_dirty_only_changed_thumbnails() {
+        let mut ed = ed();
+        ed.add_page();
+        ed.add_page();
+        ed.add_page(); // cover + content spreads at 1..=4
+        let _ = ed.take_strip_changed();
+        let _ = ed.get_dirty_spread_indices();
+
+        ed.doc.current_spread = 2;
+        ed.snapshot_undo();
+        assert!(ed.add_page());
+        assert!(ed.take_strip_changed());
+        let dirty: Vec<usize> = serde_json::from_str(&ed.get_dirty_spread_indices()).unwrap();
+        assert_eq!(dirty, vec![3], "only the new spread is dirty");
+
+        ed.move_spread(1, 4);
+        assert!(ed.take_strip_changed());
+        let dirty: Vec<usize> = serde_json::from_str(&ed.get_dirty_spread_indices()).unwrap();
+        assert!(dirty.len() <= 1, "a move repaints at most the current spread: {dirty:?}");
+
+        // Undoing back past the insert: spreads with unchanged content stay clean.
+        assert!(ed.undo());
+        assert!(ed.take_strip_changed());
+        let dirty: Vec<usize> = serde_json::from_str(&ed.get_dirty_spread_indices()).unwrap();
+        assert!(dirty.is_empty(), "no surviving spread changed: {dirty:?}");
+        assert!(!ed.take_strip_changed());
+
+        // Document-wide changes still repaint every thumbnail.
+        ed.set_endpapers(true);
+        assert!(ed.take_strip_changed());
+        let dirty: Vec<usize> = serde_json::from_str(&ed.get_dirty_spread_indices()).unwrap();
+        assert_eq!(dirty.len(), ed.doc.spreads.len());
+    }
+
     pub fn cover_pages_endpapers_use_content_spreads() {
         let mut ed = ed();
         enable_cover_pages(&mut ed);
@@ -1186,6 +1222,7 @@ mod tests {
     #[test] fn cover_pages_mode_merges_back_into_wraparound() { t::cover_pages_mode_merges_back_into_wraparound(); }
     #[test] fn cover_pages_mode_moves_cover_text_to_pages() { t::cover_pages_mode_moves_cover_text_to_pages(); }
     #[test] fn add_page_inserts_after_current_spread() { t::add_page_inserts_after_current_spread(); }
+    #[test] fn structural_edits_dirty_only_changed_thumbnails() { t::structural_edits_dirty_only_changed_thumbnails(); }
     #[test] fn cover_pages_back_cover_stays_last_when_adding_spreads() { t::cover_pages_back_cover_stays_last_when_adding_spreads(); }
     #[test] fn cover_pages_endpapers_use_content_spreads() { t::cover_pages_endpapers_use_content_spreads(); }
     #[test] fn layout_window_covers_printable_page_of_endpaper_spreads() { t::layout_window_covers_printable_page_of_endpaper_spreads(); }
