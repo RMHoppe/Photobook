@@ -150,10 +150,12 @@ desktop/                        # Electron wrapper (own package.json; npm run st
   preload.cjs                   # contextBridge API window.photobookDesktop (mirrored by DesktopApi in web/desktop.ts)
   updates.cjs                   # Update check against the newest published desktop-v* release: quick update (signed web bundle → userData, served from the next start) or "Download" dialog when the shell is too old
   web-bundle.cjs                # Web-app update bundle: SHELL_API, signing public key, pack/verify (no electron; shared with tools/web-bundle.cjs)
+  tools/make-win-icon.cjs       # Windows icon: full-bleed tile, pixel-snapped mark per size, light rim; no dependencies
   tools/web-bundle.cjs          # keygen / pack the signed bundle (CI release step; key in secret WEB_BUNDLE_KEY)
   release-notes.md              # Template for the release body ({{VERSION}}, {{CHANGES}}); install steps for unsigned builds
   electron-builder.yml          # Packaging: files copied from web/, file association, mac dmg+zip (ad-hoc signed), win NSIS
-  build/icon.svg, icon.png      # App icon (npm run icon regenerates the PNG; electron-builder makes .icns/.ico)
+  build/icon.svg, icon.png      # macOS app icon (npm run icon regenerates the PNG; electron-builder makes .icns)
+  build/icon.ico                # Windows app icon, drawn per size from web/logo-mark.svg by tools/make-win-icon.cjs (npm run icon:win)
 
 tools/
   layout-sheet.mjs              # Contact sheet of the built-in layout presets (node; needs web/pkg + npx tsc)

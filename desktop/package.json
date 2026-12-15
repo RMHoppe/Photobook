@@ -10,6 +10,7 @@
     "start": "electron .",
     "check": "node ../node_modules/typescript/bin/tsc -p .",
     "icon": "rsvg-convert -w 1024 -h 1024 build/icon.svg -o build/icon.png",
+    "icon:win": "node tools/make-win-icon.cjs",
     "dist:mac": "electron-builder --mac --arm64 --x64",
     "dist:mac-legacy": "electron-builder --mac --arm64 --x64 --config electron-builder-legacy.yml",
     "dist:win": "electron-builder --win --x64"

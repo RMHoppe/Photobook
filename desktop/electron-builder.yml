@@ -65,6 +65,10 @@ dmg:
   title: Photobook ${version}
 
 win:
+  # Drawn per size by tools/make-win-icon.cjs (npm run icon:win): full-bleed
+  # tile and pixel-aligned rectangles. The macOS icon.png has Apple's margin
+  # and looks small and blurry on Windows.
+  icon: build/icon.ico
   artifactName: ${productName}-${version}-win-${arch}-setup.${ext}
   target:
     - target: nsis
