@@ -134,7 +134,7 @@ The dialog stays open while you continue working. Click the button again or dese
 
 ## Margin edit tool
 
-Click the **Margin edit** button (box-margin icon) in the canvas toolbar to drag outer margins directly on the canvas. While the tool is on, the selected frames get a box with eight handles:
+Click the **Margin edit** button (box-margin icon) in the canvas toolbar to drag outer margins directly on the canvas. While the tool is on, the selected frames get a box with eight handles, as long as together they form a rectangle (one frame, a row, a column or a block; not an L-shape or frames apart from each other — the dialog says so):
 
 - the solid box surrounds the frames as they are drawn;
 - the dashed box shows their grid cells, where the margin is 0.

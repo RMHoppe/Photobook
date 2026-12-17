@@ -26,6 +26,9 @@ export type MarginHandle = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
  *  margins). A side's outer margin is the distance from `grid` inwards to `box`. */
 export interface MarginBox { box: Rect; grid: Rect; }
 
+/** Margin edit box: its own colour, apart from the frame selection's blue. */
+const MARGIN_BOX_COLOR = '#a970ff';
+const MARGIN_GRID_COLOR = 'rgba(169, 112, 255, 0.7)';
 const MARGIN_HANDLE_SIZE = 9;   // px, square handles
 const MARGIN_HIT_R = 7;         // px around a handle or along a side
 
@@ -397,7 +400,8 @@ export class CanvasRenderer {
         ctx.restore();
       }
 
-      this._marginBox = this.marginEdit ? selectionMarginBox(renderList) : null;
+      // Only a selection that fills a rectangle of grid cells has one box.
+      this._marginBox = this.marginEdit && editor.selection_is_rectangle() ? selectionMarginBox(renderList) : null;
       if (this._marginBox) this._drawMarginBox(ctx, layoutRect, this._marginBox, mmToPx);
 
       if (this.showRulers) {
@@ -453,12 +457,12 @@ export class CanvasRenderer {
     const { box, grid } = mb;
     ctx.save();
     ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(74, 144, 226, 0.7)';
+    ctx.strokeStyle = MARGIN_GRID_COLOR;
     ctx.setLineDash([4, 3]);
     ctx.strokeRect(ox + grid.x + 0.5, oy + grid.y + 0.5, grid.w - 1, grid.h - 1);
     ctx.setLineDash([]);
     ctx.lineWidth = 1.5;
-    ctx.strokeStyle = SELECTED_COLOR;
+    ctx.strokeStyle = MARGIN_BOX_COLOR;
     ctx.strokeRect(ox + box.x, oy + box.y, box.w, box.h);
     const s = MARGIN_HANDLE_SIZE;
     for (const [, hx, hy] of marginHandlePoints(box)) {

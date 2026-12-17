@@ -28,6 +28,14 @@ export class MarginEditDialog {
     this._el.hidden = true;
   }
 
+  /** A line saying why no box is shown, or null to hide it. */
+  setNotice(text: string | null): void {
+    if (!this._built) this._build();
+    const el = this._el.querySelector<HTMLElement>('.me-notice')!;
+    el.textContent = text ?? '';
+    el.hidden = text === null;
+  }
+
   private _input(): HTMLInputElement {
     return this._el.querySelector<HTMLInputElement>('[data-field="me-auto-border"]')!;
   }
@@ -42,6 +50,7 @@ export class MarginEditDialog {
         <span>Background border</span>
         <span class="bm-switch"><input type="checkbox" data-field="me-auto-border" /><span class="bm-switch-track"></span></span>
       </label>
+      <p class="me-notice" hidden></p>
       <p class="me-hint"><kbd>Shift</kbd> keep proportions · <kbd>Alt</kbd> symmetric · <kbd>Ctrl/Cmd</kbd> no snapping</p>
     `;
     this._input().addEventListener('change', () => this._onChange({ autoBorder: this._input().checked }));

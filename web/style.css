@@ -1195,6 +1195,7 @@ num-input:has(> input:disabled) .num-spin button { cursor: not-allowed; }
 .outer-margin-dialog .bm-section-header { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
 .outer-margin-dialog .bm-section-header h4 { display: none; }
 .me-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; cursor: pointer; }
+.me-notice { margin: 8px 0 0; font-size: 11px; line-height: 1.4; color: var(--warning, #e0a040); }
 .me-hint { margin: 8px 0 0; font-size: 10.5px; line-height: 1.5; color: var(--text-muted); }
 .me-hint kbd { font: inherit; padding: 0 3px; border: 1px solid var(--border); border-radius: 3px; }
 .rl-section { margin-bottom: 6px; }

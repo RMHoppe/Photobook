@@ -338,6 +338,22 @@ impl PhotobookEditor {
         self.mark_structure_dirty();
     }
 
+    /// Whether the selected frames' grid cells exactly fill their bounding
+    /// box (one frame, a row, a block — not an L or a scattered set). The
+    /// margin edit tool works on these only. Cells never overlap, so equal
+    /// areas mean no holes.
+    pub fn selection_is_rectangle(&self) -> bool {
+        let layout = &self.doc.current_spread().layout;
+        let cells: Vec<_> = self.selection.iter().filter_map(|&id| layout.face_rect(id)).collect();
+        if cells.is_empty() { return false; }
+        let x0 = cells.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+        let y0 = cells.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+        let x1 = cells.iter().map(|c| c.0 + c.2).fold(f32::NEG_INFINITY, f32::max);
+        let y1 = cells.iter().map(|c| c.1 + c.3).fold(f32::NEG_INFINITY, f32::max);
+        let area: f32 = cells.iter().map(|c| c.2 * c.3).sum();
+        ((x1 - x0) * (y1 - y0) - area).abs() < 1e-4
+    }
+
     /// Clamp proposed outer margins (`MarginInsets` JSON as for
     /// `set_selection_outer_margins`, null = unchanged) so that no selected
     /// frame with an outer side on an axis gets shorter than `min_mm` along
@@ -976,6 +992,22 @@ mod tests {
             assert_eq!(layout.get_half_gap(layout.faces[&mc].right_edge_id), Some(step));
             assert_eq!(layout.get_half_gap(layout.faces[&ml].top_edge_id), Some(step));
         }
+    }
+
+    #[test]
+    fn rectangular_selections() {
+        let (mut ed, ids) = grid3();
+        ed.select_face(ids[4]);
+        assert!(ed.selection_is_rectangle(), "one frame");
+        ed.toggle_selection(ids[3]);
+        assert!(ed.selection_is_rectangle(), "a row of two");
+        ed.toggle_selection(ids[0]);
+        assert!(!ed.selection_is_rectangle(), "an L");
+        ed.toggle_selection(ids[1]);
+        assert!(ed.selection_is_rectangle(), "a 2 × 2 block");
+        ed.select_face(ids[0]);
+        ed.toggle_selection(ids[8]);
+        assert!(!ed.selection_is_rectangle(), "two apart");
     }
 
     /// A margin dragged far inwards stops before a frame on that side

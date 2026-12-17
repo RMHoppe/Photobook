@@ -1047,6 +1047,7 @@ function refreshBoxModel(): void {
   if (_outerMarginActive && !_outerMarginSelectionMatches()) _deactivateOuterMarginTool();
   if (_innerGapActive && !_innerGapSelectionMatches()) _deactivateInnerGapTool();
   updateOuterMarginButton(hasFaces);
+  if (renderer.marginEdit) _updateMarginEditNotice();
   updateInnerGapButton(editor.get_selection_count() >= 2);
   (document.getElementById('btn-clear-gaps') as HTMLButtonElement).disabled = !hasFaces || !selectionHasTransformations(editor);
   (document.getElementById('btn-randomize-layout') as HTMLButtonElement).disabled = !hasFaces;
@@ -1763,11 +1764,20 @@ const _marginEditDialog = new MarginEditDialog(
   },
 );
 
+/** The margin edit dialog's notice: why no box is shown, if none is. */
+function _updateMarginEditNotice(): void {
+  const n = editor.get_selection_count();
+  _marginEditDialog.setNotice(
+    n === 0 ? 'Select frames to edit their outer margins.'
+      : editor.selection_is_rectangle() ? null
+      : 'Margins can be dragged only for frames that together form a rectangle.');
+}
+
 function setMarginEdit(active: boolean): void {
   if (renderer.marginEdit === active) return;
   renderer.marginEdit = active;
   document.getElementById('btn-margin-edit')!.classList.toggle('active', active);
-  if (active) _marginEditDialog.show(_marginEditSettings); else _marginEditDialog.hide();
+  if (active) { _marginEditDialog.show(_marginEditSettings); _updateMarginEditNotice(); } else _marginEditDialog.hide();
   redraw();
 }
 
