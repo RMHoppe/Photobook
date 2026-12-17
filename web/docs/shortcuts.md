@@ -59,7 +59,7 @@
 | Modifier | Effect |
 |----------|--------|
 | `Shift` (during divider drag) | Scale neighbouring parallel dividers proportionally |
-| `Alt` (during divider drag, cut tool, or text drag) | Disable snapping — position freely |
+| `Ctrl/Cmd` (during divider drag, cut tool, text drag, or margin edit) | Disable snapping — position freely |
 
 ## Image adjustments (on canvas)
 

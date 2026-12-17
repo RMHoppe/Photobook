@@ -42,7 +42,7 @@ export class MarginEditDialog {
         <span>Background border</span>
         <span class="bm-switch"><input type="checkbox" data-field="me-auto-border" /><span class="bm-switch-track"></span></span>
       </label>
-      <p class="me-hint"><kbd>Shift</kbd> keep proportions · <kbd>Alt</kbd> symmetric · <kbd>Ctrl</kbd> no snapping</p>
+      <p class="me-hint"><kbd>Shift</kbd> keep proportions · <kbd>Alt</kbd> symmetric · <kbd>Ctrl/Cmd</kbd> no snapping</p>
     `;
     this._input().addEventListener('change', () => this._onChange({ autoBorder: this._input().checked }));
   }

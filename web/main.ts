@@ -1395,7 +1395,7 @@ function setMode(mode: InteractionMode, state: ModeState): void {
 }
 
 /** Highlight a key in the canvas hint while it is physically held. */
-function setModifierHeld(key: 'shift' | 'alt', held: boolean): void {
+function setModifierHeld(key: 'shift' | 'mod', held: boolean): void {
   document.querySelector<HTMLElement>(`#canvas-hint kbd[data-key="${key}"]`)?.classList.toggle('held', held);
 }
 
@@ -2793,12 +2793,12 @@ document.addEventListener('keydown', (e) => {
     }
   }
   if (e.code === 'AltLeft' || e.code === 'AltRight') {
-    // Alt only means "swap" in idle mode; elsewhere (divider drag, cut tool,
-    // text drag) it disables snapping, so don't advertise the swap tool.
+    // Alt only means "swap" in idle mode (in the margin edit tool it means
+    // symmetric), so advertise the swap tool only there.
     if (currentMode === idleMode) document.getElementById('btn-swap-tool')!.classList.add('active');
-    setModifierHeld('alt', true);
   }
   if (e.key === 'Shift') setModifierHeld('shift', true);
+  if (e.key === 'Control' || e.key === 'Meta') setModifierHeld('mod', true);
 }, true);
 
 document.addEventListener('keyup', (e) => {
@@ -2809,9 +2809,9 @@ document.addEventListener('keyup', (e) => {
   }
   if (e.code === 'AltLeft' || e.code === 'AltRight') {
     document.getElementById('btn-swap-tool')!.classList.toggle('active', _swapToolActive);
-    setModifierHeld('alt', false);
   }
   if (e.key === 'Shift') setModifierHeld('shift', false);
+  if (e.key === 'Control' || e.key === 'Meta') setModifierHeld('mod', false);
 });
 
 canvasEl.addEventListener('wheel', (e) => {

@@ -584,6 +584,13 @@ export const idleMode: InteractionMode = {
   },
 };
 
+/** Ctrl/Cmd held: every drag that snaps (dividers, cut tool, text, margin
+ *  edit tool) places freely. Read while moving, so it can be pressed
+ *  mid-drag; at the press Ctrl/Cmd still means "add to selection". */
+function noSnap(e: MouseEvent): boolean {
+  return e.ctrlKey || e.metaKey;
+}
+
 // ---------------------------------------------------------------------------
 // Divider drag mode
 // ---------------------------------------------------------------------------
@@ -594,7 +601,7 @@ export const dividerDragMode: InteractionMode = {
   onMouseMove(e, ctx) {
     const { editor, toSpread, redraw } = ctx;
     const { sr, relX, relY } = toSpread(e);
-    editor.set_snap_disabled(e.altKey);
+    editor.set_snap_disabled(noSnap(e));
     editor.update_divider_drag(relX, relY, sr.w, sr.h, e.shiftKey);
     scheduleBoxModelRefresh(ctx);
     redraw();
@@ -694,7 +701,7 @@ export const marginDragMode: InteractionMode = {
     }
     const { box, grid } = s;
     const r = marginDragBox(s.handle, box, dx, dy, e.shiftKey, e.altKey);
-    const snap = !(e.ctrlKey || e.metaKey);
+    const snap = !noSnap(e);
     const toMm = (px: number): number => {
       if (snap && Math.abs(px) < MARGIN_SNAP_PX) return 0;
       return Math.round(px / s.mmToPx * 10) / 10;
@@ -960,7 +967,7 @@ export const textDragMode: InteractionMode = {
     let newX = state.startX + dx / state.mmToPx;
     let newY = state.startY + dy / state.mmToPx;
 
-    if (!e.altKey) {
+    if (!noSnap(e)) {
       const snap = computeTextSnap(
         newX, newY, state.el.id, state.mmToPx,
         getSpreadInfo(editor), getTextElements(editor),
@@ -1207,11 +1214,11 @@ export const cutToolMode: InteractionMode = {
 
     if (state.press) {
       // Held: the drag shifts all cuts (Shift: crowds them toward the drag).
-      // Within SNAP_PX of the press they stay equal; Alt turns that off.
+      // Within SNAP_PX of the press they stay equal; Ctrl/Cmd turns that off.
       const SNAP_PX = 8;
       const { x, y, frameRect } = state.press;
       let px = relX - x, py = relY - y;
-      if (!e.altKey) {
+      if (!noSnap(e)) {
         if (Math.abs(px) < SNAP_PX) px = 0;
         if (Math.abs(py) < SNAP_PX) py = 0;
       }
@@ -1270,7 +1277,7 @@ export const cutToolMode: InteractionMode = {
         }
       }
       let ratio = rawRatio;
-      if (!e.altKey) {
+      if (!noSnap(e)) {
         let bestDist = snapThresh;
         for (const c of snapCandidates) {
           const dist = Math.abs(rawRatio - c);
