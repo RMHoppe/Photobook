@@ -194,6 +194,19 @@ export function pasteLayout(editor: PhotobookEditor, clipboard: string): boolean
 // Outer margin (selection-group perimeter)
 // ---------------------------------------------------------------------------
 
+/** Margin edit tool: background borders of the selected frames from their
+ *  margins (a frame reaching over its neighbours keeps the gaps open around
+ *  it, inner sides included). True when a frame changed. */
+export function applyAutoBackgroundBorders(editor: PhotobookEditor): boolean {
+  return editor.apply_auto_background_borders();
+}
+
+/** `margins` clamped so no frame on a moved side gets shorter than `minMm`
+ *  (inner dividers stay put; for margin drags). */
+export function fitSelectionOuterMargins(editor: PhotobookEditor, margins: MarginInsets, minMm: number): MarginInsets {
+  return JSON.parse(editor.fit_selection_outer_margins(JSON.stringify(margins), minMm)) as MarginInsets;
+}
+
 export function getSelectionOuterMargins(editor: PhotobookEditor): MarginInsets {
   return JSON.parse(editor.get_selection_outer_margins()) as MarginInsets;
 }

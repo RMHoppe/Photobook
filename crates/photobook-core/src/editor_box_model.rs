@@ -25,6 +25,16 @@ fn selection_outer_edge(
     end < hi - EPS
 }
 
+/// Remove a background border (widths 0, back to the default position);
+/// a coloured border is left as it is.
+fn clear_background_border(b: &mut crate::layout::Border) {
+    if !b.background { return; }
+    let d = crate::layout::Border::default();
+    [b.width_top, b.width_right, b.width_bottom, b.width_left] = [0.0; 4];
+    b.position = d.position;
+    b.background = false;
+}
+
 // ---------------------------------------------------------------------------
 // DTO used at the WASM JSON boundary — mirrors the TS BoxModel interface.
 // ---------------------------------------------------------------------------
@@ -59,6 +69,8 @@ struct BorderJson {
     #[serde(default)] pub radius_tr: Option<f32>,
     #[serde(default)] pub radius_br: Option<f32>,
     #[serde(default)] pub radius_bl: Option<f32>,
+    /// The ring shows the page background (`Border::background`).
+    #[serde(default)] pub background: Option<bool>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -97,6 +109,7 @@ impl BoxModelJson {
                 radius_tr:    Some(b.radius_tr),
                 radius_br:    Some(b.radius_br),
                 radius_bl:    Some(b.radius_bl),
+                background:   Some(b.background),
             },
             face_rotation_deg: Some(bm.face_rotation_deg),
             shadow: ShadowJson {
@@ -325,6 +338,49 @@ impl PhotobookEditor {
         self.mark_structure_dirty();
     }
 
+    /// Clamp proposed outer margins (`MarginInsets` JSON as for
+    /// `set_selection_outer_margins`, null = unchanged) so that no selected
+    /// frame with an outer side on an axis gets shorter than `min_mm` along
+    /// it. Only the proposed sides give way (both evenly when both are
+    /// proposed); the inner dividers are not moved, so this is what a margin
+    /// drag needs instead of `set_selection_outer_margins_and_adjust`.
+    /// Returns the clamped `MarginInsets` JSON.
+    pub fn fit_selection_outer_margins(&self, json: &str, min_mm: f32) -> String {
+        let Ok(mut m) = serde_json::from_str::<MarginInsets>(json) else { return json.to_string() };
+        let idx = self.doc.current_spread;
+        let layout = &self.doc.current_spread().layout;
+        let sel: std::collections::HashSet<FaceId> = self.selection.iter().copied().collect();
+        let (_, win_w) = self.doc.layout_window_mm(idx);
+        let page_h = self.doc.page_size.height_mm;
+        for &fid in &self.selection {
+            let Some(face) = layout.faces.get(&fid) else { continue };
+            let Some((_, _, fw, fh)) = layout.face_rect(fid) else { continue };
+            // (side a, side b, cell length in mm) per axis: left/right, top/bottom.
+            let axes = [
+                (face.left_edge_id, face.right_edge_id, fw * win_w, 3usize, 1usize),
+                (face.top_edge_id, face.bottom_edge_id, fh * page_h, 0, 2),
+            ];
+            for (ea, eb, len, ka, kb) in axes {
+                let slot = |m: &MarginInsets, k: usize| match k { 0 => m.top, 1 => m.right, 2 => m.bottom, _ => m.left };
+                let proposed = |m: &MarginInsets, e: EdgeId, k: usize| {
+                    selection_outer_edge(layout, &sel, e).then(|| slot(m, k)).flatten()
+                };
+                let (pa, pb) = (proposed(&m, ea, ka), proposed(&m, eb, kb));
+                if pa.is_none() && pb.is_none() { continue }
+                let hg = |e: EdgeId| layout.get_half_gap(e).unwrap_or(0.0);
+                let excess = pa.unwrap_or(hg(ea)) + pb.unwrap_or(hg(eb)) - (len - min_mm);
+                if excess <= 0.0 { continue }
+                let share = if pa.is_some() && pb.is_some() { excess / 2.0 } else { excess };
+                for (p, k) in [(pa, ka), (pb, kb)] {
+                    let Some(v) = p else { continue };
+                    let target = match k { 0 => &mut m.top, 1 => &mut m.right, 2 => &mut m.bottom, _ => &mut m.left };
+                    *target = Some(target.unwrap_or(v).min(v - share));
+                }
+            }
+        }
+        serde_json::to_string(&m).unwrap_or_default()
+    }
+
     // -----------------------------------------------------------------------
     // Outer-margin layout adjustment
     // -----------------------------------------------------------------------
@@ -528,13 +584,14 @@ impl PhotobookEditor {
     // -----------------------------------------------------------------------
 
     /// Returns true if any selected frame has a non-zero half_gap on any of
-    /// its four edges, or a non-zero face rotation.
+    /// its four edges, a non-zero face rotation or a background border.
     pub fn selection_has_transformations(&self) -> bool {
         if self.selection.is_empty() { return false; }
         let layout = &self.doc.current_spread().layout;
         for &fid in &self.selection {
             let Some(face) = layout.faces.get(&fid) else { continue };
             if face.box_model.face_rotation_deg.abs() > EPS { return true; }
+            if face.box_model.border.background && face.box_model.border.any_nonzero() { return true; }
             for eid in face.edge_ids() {
                 if let Some(e) = layout.edges.get(&eid) {
                     if e.half_gap.abs() > EPS { return true; }
@@ -558,11 +615,95 @@ impl PhotobookEditor {
                 .flat_map(|f| f.edge_ids())
                 .collect()
         };
+        let selection = self.selection.clone();
         let layout = &mut self.doc.current_spread_mut().layout;
         for eid in edge_ids {
             layout.set_half_gap(eid, 0.0);
         }
+        // Background borders go with the margins that called for them;
+        // coloured borders are styling and stay.
+        for fid in selection {
+            if let Some(f) = layout.faces.get_mut(&fid) { clear_background_border(&mut f.box_model.border); }
+        }
         self.mark_structure_dirty();
+    }
+
+    // -----------------------------------------------------------------------
+    // Automatic background border (margin edit tool)
+    // -----------------------------------------------------------------------
+
+    /// Remove the selected frames' background borders (the margin edit
+    /// tool's toggle switched off); coloured borders stay. Returns whether
+    /// any frame changed.
+    pub fn clear_selection_background_borders(&mut self) -> bool {
+        let selection = self.selection.clone();
+        let layout = &mut self.doc.current_spread_mut().layout;
+        let mut changed = false;
+        for fid in selection {
+            let Some(f) = layout.faces.get_mut(&fid) else { continue };
+            changed |= f.box_model.border.background;
+            clear_background_border(&mut f.box_model.border);
+        }
+        if changed { self.mark_structure_dirty(); }
+        changed
+    }
+
+    /// Set the background borders of the selected frames from their margins.
+    /// A frame *grows* when an outer side that faces other frames has a
+    /// negative margin: it reaches over its neighbours, so it gets an outer
+    /// background border that keeps the grid's gaps visible around it —
+    /// - a side with a negative margin: the gap there (twice the widest
+    ///   neighbouring half-gap);
+    /// - an inner side (facing another selected frame): the whole gap to it,
+    ///   so the gap between two grown selected frames stays open where it
+    ///   runs over the frames below. Both frames' borders span it and
+    ///   overlap: borders that only met in the middle would leave an
+    ///   antialiased seam the frames below show through;
+    /// - another side that faces frames: its own half-gap (inside the grid
+    ///   it only covers the gap itself);
+    /// - a side on the spread boundary: none.
+    /// A frame that does not grow gets no background border. Frames with a
+    /// coloured border are left alone. Frames that get a background border
+    /// are brought to the front (keeping their order), since the border must
+    /// lie over the frames it cuts into. Returns whether any frame changed.
+    pub fn apply_auto_background_borders(&mut self) -> bool {
+        let plans = self.auto_border_plans();
+
+        let mut changed = false;
+        let mut to_front: Vec<FaceId> = Vec::new();
+        let layout = &mut self.doc.current_spread_mut().layout;
+        for (fid, widths) in plans {
+            let Some(face) = layout.faces.get_mut(&fid) else { continue };
+            let b = &mut face.box_model.border;
+            let before = b.clone();
+            [b.width_top, b.width_right, b.width_bottom, b.width_left] = widths;
+            if b.any_nonzero() {
+                b.background = true;
+                b.position = crate::layout::BorderPosition::Outer;
+                to_front.push(fid);
+            } else {
+                clear_background_border(b);
+            }
+            changed |= *b != before;
+        }
+        if changed {
+            to_front.sort_by_key(|id| (layout.faces[id].z_index, *id));
+            for id in to_front { crate::layout_ops::move_face_z(layout, id, "front"); }
+            self.mark_structure_dirty();
+        }
+        changed
+    }
+
+    /// Whether `apply_auto_background_borders` would change a selected frame
+    /// (so switching the tool's toggle on takes an undo step only then).
+    pub fn auto_background_borders_pending(&self) -> bool {
+        let layout = &self.doc.current_spread().layout;
+        self.auto_border_plans().into_iter().any(|(fid, w)| {
+            let b = &layout.faces[&fid].box_model.border;
+            if w.iter().all(|&v| v == 0.0) { return b.background; }
+            !b.background || b.position != crate::layout::BorderPosition::Outer
+                || [b.width_top, b.width_right, b.width_bottom, b.width_left] != w
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -675,6 +816,7 @@ impl PhotobookEditor {
         if let Some(v) = bm.border.radius_bl { r.border.radius_bl = v.max(0.0); }
         if let Some(ref c) = bm.border.color { r.border.color = c.clone(); }
         if let Some(p) = bm.border.position { r.border.position = p; }
+        if let Some(b) = bm.border.background { r.border.background = b; }
         if let Some(deg) = bm.face_rotation_deg { r.face_rotation_deg = deg; }
         let sh = &bm.shadow;
         if let Some(v) = sh.distance { r.shadow.distance = v.max(0.0); }
@@ -714,6 +856,7 @@ impl PhotobookEditor {
                 radius_tr:    agree(bms, |b| b.border.radius_tr),
                 radius_br:    agree(bms, |b| b.border.radius_br),
                 radius_bl:    agree(bms, |b| b.border.radius_bl),
+                background:   agree(bms, |b| b.border.background),
             },
             face_rotation_deg: agree(bms, |b| b.face_rotation_deg),
             shadow: ShadowJson {
@@ -731,4 +874,209 @@ impl PhotobookEditor {
 
 fn axis_orientation(axis: &str) -> Orientation {
     if axis == "h" { Orientation::Horizontal } else { Orientation::Vertical }
+}
+
+impl PhotobookEditor {
+    /// The background border widths (top, right, bottom, left) of each
+    /// selected frame it applies to, by the rule of
+    /// `apply_auto_background_borders`.
+    fn auto_border_plans(&self) -> Vec<(FaceId, [f32; 4])> {
+        if self.selection.is_empty() { return Vec::new(); }
+        let sel: std::collections::HashSet<FaceId> = self.selection.iter().copied().collect();
+        let layout = &self.doc.current_spread().layout;
+        self.selection.iter().filter_map(|&fid| {
+            let face = layout.faces.get(&fid)?;
+            let b = &face.box_model.border;
+            if b.any_nonzero() && !b.background { return None; }
+            let edges = face.edge_ids().map(|eid| layout.edges.get(&eid));
+            let grows = face.edge_ids().into_iter().zip(edges).any(|(eid, e)| e.is_some_and(|e|
+                !e.is_boundary && e.half_gap < 0.0 && selection_outer_edge(layout, &sel, eid)));
+            let widths = std::array::from_fn(|k| {
+                let Some(e) = edges[k] else { return 0.0 };
+                if !grows || e.is_boundary { return 0.0; }
+                let outer = selection_outer_edge(layout, &sel, e.id);
+                let nb = |only_selected: bool| layout.opposite_neighbours(e.id)
+                    .filter(|o| !only_selected || sel.contains(&o.face_id))
+                    .map(|o| o.half_gap).fold(0.0f32, f32::max);
+                if outer && e.half_gap < 0.0 {
+                    2.0 * nb(false)
+                } else if !outer {
+                    (e.half_gap + nb(true)).max(0.0)
+                } else {
+                    e.half_gap.max(0.0)
+                }
+            });
+    Some((fid, widths))
+        }).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::PhotobookEditor;
+    use crate::grid_layout::{FaceId, GridLayout};
+    use crate::layout::BorderPosition;
+
+    /// Two frames side by side with a 4 mm gap; returns (editor, left, right)
+    /// with the left frame selected.
+    fn pair() -> (PhotobookEditor, FaceId, FaceId) {
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 0.0);
+        ed.doc.current_spread_mut().layout = GridLayout::new();
+        let root = *ed.doc.current_spread().layout.faces.keys().next().unwrap();
+        assert!(ed.split_face_at(root, "v", 0.5));
+        let layout = &ed.doc.current_spread().layout;
+        let mut ids: Vec<FaceId> = layout.faces.keys().copied().collect();
+        ids.sort_by(|a, b| layout.face_rect(*a).unwrap().0.total_cmp(&layout.face_rect(*b).unwrap().0));
+        let (left, right) = (ids[0], ids[1]);
+        ed.select_face(left);
+        ed.toggle_selection(right);
+        ed.set_selection_inner_gaps(r#"{"h":4,"v":4}"#);
+        ed.select_face(left);
+        (ed, left, right)
+    }
+
+    /// A 3 × 3 grid with even 4 mm gaps; frames in reading order.
+    fn grid3() -> (PhotobookEditor, Vec<FaceId>) {
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 0.0);
+        ed.doc.current_spread_mut().layout = GridLayout::new();
+        let root = *ed.doc.current_spread().layout.faces.keys().next().unwrap();
+        assert!(ed.split_face_into_n(root, "v", 3));
+        let cols: Vec<FaceId> = ed.doc.current_spread().layout.faces.keys().copied().collect();
+        for c in cols { assert!(ed.split_face_into_n(c, "h", 3)); }
+        let layout = &ed.doc.current_spread().layout;
+        let mut ids: Vec<FaceId> = layout.faces.keys().copied().collect();
+        ids.sort_by(|a, b| {
+            let (ra, rb) = (layout.face_rect(*a).unwrap(), layout.face_rect(*b).unwrap());
+            (ra.1, ra.0).partial_cmp(&(rb.1, rb.0)).unwrap()
+        });
+        ed.select_face(ids[0]);
+        for &id in &ids[1..] { ed.toggle_selection(id); }
+        ed.set_selection_inner_gaps(r#"{"h":4,"v":4}"#);
+        (ed, ids)
+    }
+
+    /// Dragging the top-right corner of the box around the middle row's
+    /// left and centre frames moves only the outer sides: the divider
+    /// between them and its gaps stay put.
+    #[test]
+    fn margin_drag_keeps_inner_dividers() {
+        let (mut ed, ids) = grid3();
+        let (ml, mc) = (ids[3], ids[4]);
+        ed.select_face(ml);
+        ed.toggle_selection(mc);
+        let layout = &ed.doc.current_spread().layout;
+        let inner = layout.faces[&ml].right_edge_id;
+        let before = (layout.edges[&inner].offset, layout.edges[&inner].half_gap);
+        for step in [1.0, 0.5, 0.0, -1.0, -3.0] {
+            let fitted = ed.fit_selection_outer_margins(
+                &format!(r#"{{"top":{step},"right":{step},"bottom":null,"left":null}}"#), 2.0);
+            ed.set_selection_outer_margins(&fitted);
+            let layout = &ed.doc.current_spread().layout;
+            assert_eq!((layout.edges[&inner].offset, layout.edges[&inner].half_gap), before, "step {step}");
+            assert_eq!(layout.get_half_gap(layout.faces[&mc].right_edge_id), Some(step));
+            assert_eq!(layout.get_half_gap(layout.faces[&ml].top_edge_id), Some(step));
+        }
+    }
+
+    /// A margin dragged far inwards stops before a frame on that side
+    /// collapses.
+    #[test]
+    fn fit_outer_margins_keeps_frames_open() {
+        let (mut ed, ids) = grid3();
+        ed.select_face(ids[3]);
+        ed.toggle_selection(ids[4]);
+        let fitted: serde_json::Value = serde_json::from_str(
+            &ed.fit_selection_outer_margins(r#"{"top":null,"right":500,"bottom":null,"left":null}"#, 2.0)).unwrap();
+        let right = fitted["right"].as_f64().unwrap() as f32;
+        // Centre column of a 420 mm spread: 140 mm cell, 2 mm half-gap on its
+        // left, 2 mm minimum → at most 136 mm.
+        assert!((right - 136.0).abs() < 0.01, "{right}");
+        assert!(fitted["top"].is_null() && fitted["left"].is_null());
+    }
+
+    #[test]
+    fn negative_margin_gets_a_background_border_as_wide_as_the_gap() {
+        let (mut ed, left, right) = pair();
+        ed.set_selection_outer_margins(r#"{"top":null,"right":-6,"bottom":null,"left":null}"#);
+        assert!(ed.apply_auto_background_borders());
+        let layout = &ed.doc.current_spread().layout;
+        let b = &layout.faces[&left].box_model.border;
+        assert!(b.background);
+        assert_eq!(b.position, BorderPosition::Outer);
+        assert!((b.width_right - 4.0).abs() < 1e-4, "gap width: {}", b.width_right);
+        assert_eq!([b.width_top, b.width_bottom, b.width_left], [0.0; 3], "boundary sides get none");
+        assert!(layout.faces[&left].z_index > layout.faces[&right].z_index, "brought to the front");
+        assert!(!layout.faces[&right].box_model.border.any_nonzero());
+
+        // Back to a positive margin: the border goes away again.
+        ed.set_selection_outer_margins(r#"{"top":null,"right":1,"bottom":null,"left":null}"#);
+        assert!(ed.apply_auto_background_borders());
+        let b = &ed.doc.current_spread().layout.faces[&left].box_model.border;
+        assert!(!b.background && !b.any_nonzero());
+        assert_eq!(b.position, BorderPosition::Centered);
+    }
+
+    /// Middle row's left and centre frames grown upwards: every side facing
+    /// frames gets a background border — the grown sides and the inner side
+    /// between them the whole gap, the others their own half-gap — so the
+    /// gap between them stays open over the top row.
+    #[test]
+    fn grown_selection_borders_its_inner_sides_too() {
+        let (mut ed, ids) = grid3();
+        let (ml, mc, tc) = (ids[3], ids[4], ids[1]);
+        ed.select_face(ml);
+        ed.toggle_selection(mc);
+        ed.set_selection_outer_margins(r#"{"top":-3,"right":null,"bottom":null,"left":null}"#);
+        assert!(ed.apply_auto_background_borders());
+        let layout = &ed.doc.current_spread().layout;
+        let w = |id: FaceId| { let b = &layout.faces[&id].box_model.border; [b.width_top, b.width_right, b.width_bottom, b.width_left] };
+        assert_eq!(w(ml), [4.0, 4.0, 2.0, 0.0], "top: gap, right: inner gap, bottom: half-gap, left: page edge");
+        assert_eq!(w(mc), [4.0, 2.0, 2.0, 4.0]);
+        assert!(!layout.faces[&tc].box_model.border.any_nonzero());
+
+        // Back to positive margins: nothing grows, the borders go.
+        ed.set_selection_outer_margins(r#"{"top":2,"right":null,"bottom":null,"left":null}"#);
+        assert!(ed.apply_auto_background_borders());
+        let layout = &ed.doc.current_spread().layout;
+        assert!(!layout.faces[&ml].box_model.border.any_nonzero() && !layout.faces[&mc].box_model.border.any_nonzero());
+    }
+
+    #[test]
+    fn switching_auto_border_off_removes_the_selections_background_borders() {
+        let (mut ed, left, _) = pair();
+        ed.set_selection_outer_margins(r#"{"top":null,"right":-6,"bottom":null,"left":null}"#);
+        ed.apply_auto_background_borders();
+        assert!(ed.clear_selection_background_borders());
+        let b = &ed.doc.current_spread().layout.faces[&left].box_model.border;
+        assert!(!b.background && !b.any_nonzero());
+        assert!(!ed.clear_selection_background_borders(), "nothing left to remove");
+        assert!(ed.auto_background_borders_pending(), "switching on again would add it");
+        ed.apply_auto_background_borders();
+        assert!(!ed.auto_background_borders_pending());
+    }
+
+    #[test]
+    fn auto_background_border_leaves_coloured_borders_alone() {
+        let (mut ed, left, _) = pair();
+        ed.doc.current_spread_mut().layout.faces.get_mut(&left).unwrap().box_model.border.width_right = 1.0;
+        ed.set_selection_outer_margins(r#"{"top":null,"right":-6,"bottom":null,"left":null}"#);
+        assert!(!ed.apply_auto_background_borders());
+        let b = &ed.doc.current_spread().layout.faces[&left].box_model.border;
+        assert!(!b.background && b.width_right == 1.0);
+    }
+
+    #[test]
+    fn clear_removes_background_borders_only() {
+        let (mut ed, left, right) = pair();
+        ed.set_selection_outer_margins(r#"{"top":null,"right":-6,"bottom":null,"left":null}"#);
+        ed.apply_auto_background_borders();
+        ed.doc.current_spread_mut().layout.faces.get_mut(&right).unwrap().box_model.border.width_left = 2.0;
+        assert!(ed.selection_has_transformations());
+        ed.toggle_selection(right);
+        ed.clear_selection_gaps();
+        let layout = &ed.doc.current_spread().layout;
+        assert!(!layout.faces[&left].box_model.border.any_nonzero(), "background border removed");
+        assert!(!layout.faces[&left].box_model.border.background);
+        assert_eq!(layout.faces[&right].box_model.border.width_left, 2.0, "coloured border kept");
+    }
 }

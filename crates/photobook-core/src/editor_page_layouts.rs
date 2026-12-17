@@ -538,8 +538,11 @@ fn page_recipe(layout: &GridLayout, region: &PageRegion, faces: &[(FaceId, (f32,
         per_side(&mut ops, "bw", [b.width_top, b.width_right, b.width_bottom, b.width_left].map(round2), false, i);
         per_side(&mut ops, "radius", [b.radius_tl, b.radius_tr, b.radius_br, b.radius_bl].map(round2), false, i);
         let d = Border::default();
-        if b.any_nonzero() && (b.color != d.color || b.position != d.position) {
-            ops.push(LayoutOp::BorderStyle { color: Some(b.color.clone()), position: Some(b.position), cells: Some(vec![i]) });
+        if b.any_nonzero() && (b.color != d.color || b.position != d.position || b.background) {
+            ops.push(LayoutOp::BorderStyle {
+                color: Some(b.color.clone()), position: Some(b.position),
+                background: b.background.then_some(true), cells: Some(vec![i]),
+            });
         }
         let sh = &f.box_model.shadow;
         if round2(sh.opacity) > 0.0 {
@@ -581,6 +584,8 @@ struct PreviewFrame {
     border: Option<Ring>,
     outline: RRect,
     border_color: String,
+    /// The border shows the page (`Border::background`).
+    border_background: bool,
     /// Widest border side in mm (thumbnails draw thin borders as keylines).
     border_width: f32,
     shadow: Shadow,
@@ -614,7 +619,8 @@ pub fn page_layout_preview(request_json: &str) -> String {
             x: r.x, y: r.y, w: r.w.max(0.0), h: r.h.max(0.0),
             rotation_deg: bm.face_rotation_deg, z: layout.faces[id].z_index,
             clip: shapes.clip, border: shapes.border, outline: shapes.outline,
-            border_color: bm.border.color.clone(), border_width: wt.max(wr).max(wb).max(wl),
+            border_color: bm.border.color.clone(), border_background: bm.border.background,
+            border_width: wt.max(wr).max(wb).max(wl),
             shadow: bm.shadow.clone(), opacity: bm.opacity,
             shadow_offset: { let (dx, dy) = bm.shadow.offset_mm(); [dx, dy] },
         })

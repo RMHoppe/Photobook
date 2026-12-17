@@ -557,6 +557,62 @@ fn plan_tasks(plan: &JobPlan, ph: f32, print_dpi: f32) -> Vec<(Slot, PrepTask)> 
     tasks
 }
 
+/// Paint the job's page background over the layer's current clip: white
+/// paper, the page colours (`bg_fills_mm`, never on an endpaper blank), then
+/// the background photos. A spread job paints each fill where it lies
+/// (off-page parts are clipped away by the MediaBox); a single-page job
+/// paints only its own page's colour, over its whole media incl. the gutter
+/// bleed. Runs once under the frames, and again inside every background
+/// border (`Border::background`), with that frame's `alpha`.
+fn paint_page_background(
+    layer: &PdfLayerReference,
+    doc: &PhotobookDocument,
+    spread_idx: usize,
+    plan: &JobPlan,
+    bg_prepared: &HashMap<usize, Prepared>,
+    alpha: f32,
+) {
+    let (bleed, total_w, total_h) = (plan.bleed, plan.total_w, plan.total_h);
+    let to_page_x = |spread_x: f32| spread_x - plan.origin_x + bleed;
+    if alpha < 1.0 {
+        layer.save_graphics_state();
+        layer.set_fill_and_stroke_alpha(alpha, alpha);
+    }
+    layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
+    fill_rect(layer, 0.0, 0.0, total_w, total_h);
+    for fill in doc.bg_fills_mm(spread_idx, bleed) {
+        if !fill.printed { continue }
+        let (r, g, b) = rgb01(&fill.color, WHITE);
+        match plan.job_page {
+            Some(side) if fill.span != side => continue,
+            Some(_) => {
+                layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
+                fill_rect(layer, 0.0, 0.0, total_w, total_h);
+            }
+            None => {
+                let f = &fill.rect;
+                layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
+                // Media y runs bottom-up from the bleed edge.
+                fill_rect(layer, to_page_x(f.x), total_h - (f.y + bleed + f.h), f.w, f.h);
+            }
+        }
+    }
+    let ph = total_h - 2.0 * bleed;
+    for (b, (bg, _, visible)) in plan.backgrounds.iter().enumerate() {
+        let Some(prep) = bg_prepared.get(&b) else { continue };
+        let Some(xobj_ref) = prep.xobj_ref.clone() else { continue };
+        let opacity = bg.opacity.min(1.0) * alpha;
+        if opacity < 1.0 {
+            layer.save_graphics_state();
+            layer.set_fill_and_stroke_alpha(opacity, opacity);
+        }
+        let clip = RRect::new(visible.x, visible.y, visible.w, visible.h, [0.0; 4]);
+        paint_image(layer, xobj_ref, prep, &clip, 0.0, bleed, ph);
+        if opacity < 1.0 { layer.restore_graphics_state(); }
+    }
+    if alpha < 1.0 { layer.restore_graphics_state(); }
+}
+
 /// Phase 2 — render the next pending page job into the PDF.
 /// Call this `jobs.len()` times (once per output page). Photos prepared by
 /// other workers (`stage_prepared`) are used as they are; the rest are
@@ -568,41 +624,10 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
     let plan = plan_job(doc, &state.jobs[i], state.bleed, ph);
     let tasks = plan_tasks(&plan, ph, state.print_dpi);
     let spread = plan.spread;
-    let (bleed, total_w, total_h) =
-        (plan.bleed, plan.total_w, plan.total_h);
-    let (origin_x, trim_w, job_page) =
-        (plan.origin_x, plan.trim_w, plan.job_page);
+    let (bleed, origin_x, trim_w) = (plan.bleed, plan.origin_x, plan.trim_w);
 
     let layer = state.layers[i].clone();
-
-    // Spread-space x → page-media x for this job's page.
-    let to_page_x = |spread_x: f32| spread_x - origin_x + bleed;
-
-    // White base background.
-    layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
-    fill_rect(&layer, 0.0, 0.0, total_w, total_h);
-
-    // Page colours (`bg_fills_mm`), never on an endpaper blank. A spread job
-    // paints each fill where it lies (off-page parts are clipped away by the
-    // MediaBox); a single-page job paints only its own page's colour, over
-    // its whole media incl. the gutter bleed.
-    for fill in doc.bg_fills_mm(state.jobs[i].spread_idx, bleed) {
-        if !fill.printed { continue }
-        let (r, g, b) = rgb01(&fill.color, WHITE);
-        match job_page {
-            Some(side) if fill.span != side => continue,
-            Some(_) => {
-                layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
-                fill_rect(&layer, 0.0, 0.0, total_w, total_h);
-            }
-            None => {
-                let f = &fill.rect;
-                layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
-                // Media y runs bottom-up from the bleed edge.
-                fill_rect(&layer, to_page_x(f.x), total_h - (f.y + bleed + f.h), f.w, f.h);
-            }
-        }
-    }
+    let spread_idx = state.jobs[i].spread_idx;
 
     // Work done by preparation workers counts towards this page.
     let mut times = std::mem::take(&mut state.prep_times);
@@ -652,19 +677,8 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
         times.image_count += 1;
     }
 
-    // Pass 0: background photos, over the colour fills and under every frame.
-    for (b, (bg, _, visible)) in plan.backgrounds.iter().enumerate() {
-        let Some(prep) = bg_prepared.get(&b) else { continue };
-        let Some(xobj_ref) = prep.xobj_ref.clone() else { continue };
-        let opacity = bg.opacity.min(1.0);
-        if opacity < 1.0 {
-            layer.save_graphics_state();
-            layer.set_fill_and_stroke_alpha(opacity, opacity);
-        }
-        let clip = RRect::new(visible.x, visible.y, visible.w, visible.h, [0.0; 4]);
-        paint_image(&layer, xobj_ref, prep, &clip, 0.0, bleed, ph);
-        if opacity < 1.0 { layer.restore_graphics_state(); }
-    }
+    // Pass 0: the page background (paper, colours, photos) under every frame.
+    paint_page_background(&layer, doc, spread_idx, &plan, &bg_prepared, 1.0);
 
     // Crop marks sit over the page backgrounds (colour and photo), as before frames.
     if doc.export_crop_marks {
@@ -701,10 +715,30 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
             layer.save_graphics_state();
             layer.set_fill_and_stroke_alpha(opacity, opacity);
         }
+        // A background border repaints the page (rotation undone, reusing
+        // its XObjects) clipped to the bordered shape. Under the photo, so
+        // the photo's edge meets the page as in the grid's own gaps; the
+        // part of an inner or centred one over the photo again on top.
+        let bg_ring = shapes.border.filter(|_| bm.border.background);
+        let paint_ring_page = |outer: &RRect, inner: Option<&RRect>| {
+            use printpdf::lopdf::content::Operation;
+            layer.save_graphics_state();
+            apply_node_ctm(&layer, bm.face_rotation_deg, &frame_page, bleed, ph);
+            add_rrect_path(&layer, outer, bleed, ph);
+            let even_odd = inner.filter(|r| !r.is_empty()).map(|r| add_rrect_path(&layer, r, bleed, ph)).is_some();
+            layer.add_operation(Operation::new(if even_odd { "W*" } else { "W" }, vec![]));
+            layer.add_operation(Operation::new("n", vec![]));
+            apply_node_ctm(&layer, -bm.face_rotation_deg, &frame_page, bleed, ph);
+            paint_page_background(&layer, doc, spread_idx, &plan, &bg_prepared, opacity);
+            layer.restore_graphics_state();
+        };
+        if let Some(ring) = &bg_ring { paint_ring_page(&ring.outer, None); }
         if let Some((xobj_ref, prep)) = image {
             paint_image(&layer, xobj_ref, prep, &shapes.clip, bm.face_rotation_deg, bleed, ph);
         }
-        if let Some(ring) = &shapes.border {
+        if let Some(ring) = &bg_ring {
+            if ring.inner != shapes.clip { paint_ring_page(&ring.outer, Some(&ring.inner)); }
+        } else if let Some(ring) = &shapes.border {
             layer.save_graphics_state();
             apply_node_ctm(&layer, bm.face_rotation_deg, &frame_page, bleed, ph);
             draw_border(&layer, ring, &bm.border.color, bleed, ph);
@@ -2570,6 +2604,34 @@ mod tests {
         let alphas: Vec<f32> = all_dicts(&parsed).iter()
             .filter_map(|d| d.get(b"ca").ok().and_then(|v| v.as_float().ok())).collect();
         assert!(alphas.iter().any(|a| (a - 0.5).abs() < 1e-3), "background opacity: {alphas:?}");
+    }
+
+    /// A background border paints the page again: the same photo XObject is
+    /// drawn a second time under an even-odd clip, so the file does not grow
+    /// by a second copy of the photo.
+    #[test]
+    fn pdf_background_border_reuses_the_background_photo() {
+        let (b64, _) = make_jpeg(400, 300);
+        let mut doc = doc_with_background(crate::page::BgSpan::Spread, 1.0);
+        let layout = &mut doc.spreads[1].layout;
+        // The spread starts with one frame per page; border either.
+        let id = *layout.faces.keys().next().unwrap();
+        let face = layout.faces.get_mut(&id).unwrap();
+        let b = &mut face.box_model.border;
+        [b.width_top, b.width_right, b.width_bottom, b.width_left] = [4.0; 4];
+        b.position = crate::layout::BorderPosition::Outer;
+        b.background = true;
+        face.box_model.face_rotation_deg = 5.0;
+        let pdf = run_export(&doc, "bg", &b64, 400, 300);
+        let parsed = printpdf::lopdf::Document::load_mem(&pdf).expect("parseable PDF");
+        assert_eq!(image_sizes(&parsed).len(), 1, "one copy of the photo");
+        let ops: Vec<_> = parsed.get_pages().values().flat_map(|&id| {
+            let bytes = parsed.get_page_content(id).unwrap();
+            printpdf::lopdf::content::Content::decode(&bytes).unwrap().operations
+        }).collect();
+        let draws = ops.iter().filter(|o| o.operator == "Do").count();
+        assert!(draws >= 2, "background drawn under the frames and in the border: {draws}");
+        assert!(ops.iter().any(|o| o.operator == "W"), "border clip");
     }
 
     /// Single-page interior jobs crop a spread background to their page, a

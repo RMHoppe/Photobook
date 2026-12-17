@@ -83,12 +83,15 @@ pub enum LayoutOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cells: Option<Vec<usize>>,
     },
-    /// Border colour and position, as in the frame panel.
+    /// Border colour and position, as in the frame panel; `background`
+    /// makes the border show the page instead of the colour.
     BorderStyle {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position: Option<BorderPosition>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cells: Option<Vec<usize>>,
     },
@@ -187,11 +190,12 @@ pub fn apply_ops(layout: &mut GridLayout, faces: &[FaceId], ops: &[LayoutOp], ct
                     if *add { adjust_face_field(layout, id, field, |cur| cur + v); } else { set_face_field(layout, id, field, v); }
                 }
             }
-            LayoutOp::BorderStyle { color, position, cells } => {
+            LayoutOp::BorderStyle { color, position, background, cells } => {
                 for id in pick(cells) {
                     if let Some(f) = layout.faces.get_mut(&id) {
                         if let Some(c) = color { f.box_model.border.color = c.clone(); }
                         if let Some(p) = position { f.box_model.border.position = *p; }
+                        if let Some(b) = background { f.box_model.border.background = *b; }
                     }
                 }
             }

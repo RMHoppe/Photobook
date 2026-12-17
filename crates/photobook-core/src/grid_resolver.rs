@@ -111,6 +111,7 @@ impl<'a> GridResolver<'a> {
             clip:             shapes.clip,
             border:           shapes.border,
             outline:          shapes.outline,
+            border_background: face.box_model.border.background,
             face_rotation_deg: face.box_model.face_rotation_deg,
             shadow_dx:        sdx * mm_to_px,
             shadow_dy:        sdy * mm_to_px,

@@ -520,7 +520,18 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
             },
             None => String::new(),
         };
-        let deco = decoration_xml(&face.box_model, scale, &mut ctx.warn);
+        // CEWE borders can't show the page: a background border takes the
+        // colour of the page under the frame's centre (white without one).
+        let mut bm = std::borrow::Cow::Borrowed(&face.box_model);
+        if bm.border.background && bm.border.any_nonzero() {
+            let cx = r.x + r.w / 2.0;
+            let page = doc.bg_fills_mm(spread_idx, 0.0).into_iter()
+                .find(|f| f.printed && cx >= f.rect.x && cx <= f.rect.x + f.rect.w)
+                .map_or_else(|| "#ffffff".to_string(), |f| f.color);
+            ctx.warn.add("Background borders use the page colour in CEWE");
+            bm.to_mut().border.color = page;
+        }
+        let deco = decoration_xml(&bm, scale, &mut ctx.warn);
         areas.push(Area { z, xml: format!(r#"<area areatype="imagearea">{}{deco}{image}</area>"#,
             position_xml(x0, fy0, w, h, -face.box_model.face_rotation_deg, z)) });
     }

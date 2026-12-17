@@ -13,6 +13,7 @@ Select one or more frames to show the styling controls in the right sidebar. The
 - [Transforms](#transforms)
 - [Distributing frames](#distributing-frames)
 - [Outer margins tool](#outer-margins-tool)
+- [Margin edit tool](#margin-edit-tool)
 - [Inner gaps tool](#inner-gaps-tool)
 - [Clearing all gaps](#clearing-all-gaps)
 - [Randomizing values](#randomizing-values)
@@ -44,6 +45,8 @@ Each side can have a border of its own width (mm) and colour. Toggle each side o
 | Inside | Border draws within the content area |
 | Centred | Border straddles the edge |
 | Outside | Border draws outside the frame |
+
+**Fill** chooses what the border shows: its **Colour**, or the **Page background** (the paper, page colour and background photo under it), as if the border cut a gap into the frames below. The margin edit tool sets page-background borders automatically; you can change or remove them here like any border. The CEWE export draws a page-background border in the colour of the page under the frame.
 
 ## Corner radius
 
@@ -129,6 +132,29 @@ Enter a value in mm to apply a uniform inset margin to all selected frames at on
 
 The dialog stays open while you continue working. Click the button again or deselect all frames to close it.
 
+## Margin edit tool
+
+Click the **Margin edit** button (box-margin icon) in the canvas toolbar to drag outer margins directly on the canvas. While the tool is on, the selected frames get a box with eight handles:
+
+- the solid box surrounds the frames as they are drawn;
+- the dashed box shows their grid cells, where the margin is 0.
+
+Drag a side handle to move that side's outer margin, or a corner handle to move two sides at once. The margins being changed are shown next to the box while you drag. Dragging a side inwards makes the margin larger; dragging it out past the dashed box gives a negative margin, so the frames reach over their neighbours.
+
+While dragging:
+
+| Key | Effect |
+|-----|--------|
+| Shift | Keep the box's proportions (a side handle scales the other direction about the centre) |
+| Alt | Symmetric: the opposite side moves the other way, about the centre |
+| Ctrl / Cmd | No snapping |
+
+A margin snaps to 0 near the dashed box. Values are rounded to 0.1 mm. Only the outer sides move: the gaps and dividers inside a selection of several frames stay where they are, and a side stops before a frame along it gets smaller than 2 mm.
+
+The tool's dialog (top right) has one setting, **Background border**, remembered while the app is open. When it is on, a frame that you drag out past the dashed box gets a border showing the page background, so the grid's gaps stay visible around it where it reaches over other frames: the side dragged out gets the whole gap to the neighbouring frame, the sides between selected frames get the whole gap between them, so it stays open over the frames below, and its other sides get their half of the gap. The frame is brought to the front so the border lies over its neighbours. Dragging back to margins of 0 or more removes the border again. Switching **Background border** off removes the selected frames' background borders at once, and switching it on adds them from their current margins (one undo step each). Sides on the edge of the page get none, and frames that already have a coloured border are left alone. The border is an ordinary border with **Fill: Page background**, so you can change or remove it in the frame panel.
+
+The tool stays on while you select other frames. Click the button again or press **Esc** to turn it off. Each drag is one undo step.
+
 ## Inner gaps tool
 
 Select two or more frames and click the **Inner Gaps** button (border-inner icon). A floating dialog lets you set the gap between all shared edges within the selection, in mm:
@@ -142,7 +168,7 @@ The dialog stays open while you work. Click the button again or reduce the selec
 
 ## Clearing all gaps
 
-Select one or more frames and click the **Clear Gaps** button (border-none icon) to reset all outer margins and inner gaps on those frames to zero in one step.
+Select one or more frames and click the **Clear all transformations** button (eraser icon) to reset those frames in one step: outer margins and inner gaps go to zero, rotation to 0°, and page-background borders are removed. Coloured borders are styling and stay.
 
 ## Randomizing values
 

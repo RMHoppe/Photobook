@@ -2,7 +2,7 @@
 // `page_layout_preview`, in page mm). Pure; used by the layout browser and
 // by the preset contact sheet (tools/layout-sheet.mjs).
 //
-// Styled by classes: `.lt-page`, `.lt-cell` (photo), `.lt-print` (a border
+// Styled by classes: `.lt-page` (also a background border), `.lt-cell` (photo), `.lt-print` (a border
 // wide enough to read as a print), `.lt-keyline` (a hairline border),
 // `.lt-shadow` (a drop shadow, a plain offset outline at this size).
 
@@ -27,7 +27,9 @@ export function framesSvg(frames: LayoutPreviewFrame[], pageW: number, pageH: nu
   };
   const shapes = frames.map(fr => {
     const clip = fr.clip;
-    let s = '';
+    // A background border shows the page under the whole bordered shape
+    // (drawn first, as the editor does).
+    let s = fr.border && fr.border_background ? `<path class="lt-page" d="${path(fr.border.outer)}"/>` : '';
     if (clip.radii.some(r => r > 0)) {
       s += `<path class="lt-cell" d="${path(clip)}"/>`;
     } else {
@@ -35,8 +37,13 @@ export function framesSvg(frames: LayoutPreviewFrame[], pageW: number, pageH: nu
       s += `<rect class="lt-cell" x="${f(clip.x)}" y="${f(clip.y)}" width="${f(Math.max(clip.w, 0.5 / k))}" height="${f(Math.max(clip.h, 0.5 / k))}" rx="1"/>`;
     }
     const ring = fr.border;
-    if (ring && fr.border_width >= KEYLINE_MAX_MM) {
-      s += `<path class="lt-print" d="${path(ring.outer)}${ring.inner.w > 0 && ring.inner.h > 0 ? path(ring.inner) : ''}" fill="${fr.border_color}" fill-rule="evenodd"/>`;
+    const ringD = ring ? `d="${path(ring.outer)}${ring.inner.w > 0 && ring.inner.h > 0 ? path(ring.inner) : ''}" fill-rule="evenodd"` : '';
+    if (ring && fr.border_background) {
+      // Its part over the photo (inner or centred), again on top.
+      const r = ring.inner;
+      if (r.x !== clip.x || r.y !== clip.y || r.w !== clip.w || r.h !== clip.h) s += `<path class="lt-page" ${ringD}/>`;
+    } else if (ring && fr.border_width >= KEYLINE_MAX_MM) {
+      s += `<path class="lt-print" ${ringD} fill="${fr.border_color}"/>`;
     } else if (ring) {
       // Too thin to see at this size: a hairline along its outer edge.
       s += `<path class="lt-keyline" d="${path(ring.outer)}"/>`;

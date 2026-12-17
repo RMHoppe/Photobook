@@ -16,10 +16,11 @@
 import { NULL_ID } from './constants.js';
 import { computeImageCover, getRenderList, getDividers, getFrameTransform, getSpreadInfo,
          addTextElement, moveTextElement, updateTextElement, getTextElements, resizeTextWidth,
-         getImageTransform, setImageTransform } from './wasm-bridge.js';
+         getImageTransform, setImageTransform, fitSelectionOuterMargins, setSelectionOuterMargins,
+         applyAutoBackgroundBorders } from './wasm-bridge.js';
 import type { PhotobookEditor } from './pkg/photobook_core.js';
-import type { SpreadRect, Overlays, TextElement, ResolvedTextElement, TwinHandle, XJunction, SpreadInfo, ImageTarget } from './types.js';
-import type { CanvasRenderer } from './canvas.js';
+import type { SpreadRect, Overlays, TextElement, ResolvedTextElement, TwinHandle, XJunction, SpreadInfo, ImageTarget, MarginInsets, Rect } from './types.js';
+import type { CanvasRenderer, MarginHandle } from './canvas.js';
 
 // ---------------------------------------------------------------------------
 // Context types
@@ -140,6 +141,11 @@ let _selectedTwinEdgeId: number | null = null;
 
 /** The edge ID of the currently selected twin pair handle, or null. */
 export function getSelectedTwinEdgeId(): number | null { return _selectedTwinEdgeId; }
+
+// Margin edit tool: whether a drag to a negative margin also sets an automatic
+// background border (the tool dialog's toggle, set by main.ts).
+let _marginAutoBorder = true;
+export function setMarginAutoBorder(v: boolean): void { _marginAutoBorder = v; }
 
 // Whether the canvas-toolbar swap tool is active (toggled by main.ts).
 let _swapToolActive = false;
@@ -433,6 +439,19 @@ export const idleMode: InteractionMode = {
 
     if (_bgAdjustActive) { idleHandleBackgroundHit(e, ctx, geo); return; }
 
+    // Margin edit box handles come first: they sit on the frames' edges.
+    const marginHandle = renderer.marginHandleAt(geo.canvasX, geo.canvasY);
+    if (marginHandle && renderer.marginBox) {
+      setMode(marginDragMode, {
+        handle: marginHandle, startX: geo.canvasX, startY: geo.canvasY,
+        box: { ...renderer.marginBox.box }, grid: { ...renderer.marginBox.grid },
+        mmToPx: renderer.layoutWindow(getSpreadInfo(editor)).mmToPx,
+        hasMoved: false,
+      } as MarginDragState);
+      e.preventDefault();
+      return;
+    }
+
     // Transform box handles take precedence over X-junction pinwheel handles.
     if (renderer.hoveredTwinHandle !== null) {
       const th = renderer.hoveredTwinHandle;
@@ -481,6 +500,17 @@ export const idleMode: InteractionMode = {
 
     if (_bgAdjustActive) {
       canvasEl.style.cursor = renderer.backgroundAt(cx, cy) ? 'grab' : 'default';
+      return;
+    }
+
+    const marginHandle = renderer.marginHandleAt(cx, cy);
+    if (marginHandle) {
+      const hadHover = renderer.hoveredDivider !== null || renderer.hoveredTwinHandle !== null || renderer.hoveredXJunction !== null;
+      renderer.hoveredDivider = null;
+      renderer.hoveredTwinHandle = null;
+      renderer.hoveredXJunction = null;
+      canvasEl.style.cursor = MARGIN_CURSORS[marginHandle];
+      if (hadHover) redraw();
       return;
     }
 
@@ -585,6 +615,124 @@ export const dividerDragMode: InteractionMode = {
   onMouseLeave(e, ctx) {
     dividerDragMode.onMouseUp(e, ctx);
   },
+};
+
+// ---------------------------------------------------------------------------
+// Margin drag mode — the margin edit tool's box handles move the selection's
+// outer margins (the same operation as the outer-margin dialog). A side's
+// margin is the distance from the selection's grid cells inwards to the box,
+// so dragging a side out past the cells gives a negative margin: the frames
+// reach over their neighbours.
+// ---------------------------------------------------------------------------
+
+const MARGIN_CURSORS: Record<MarginHandle, string> = {
+  n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize',
+  ne: 'nesw-resize', sw: 'nesw-resize', nw: 'nwse-resize', se: 'nwse-resize',
+};
+/** A margin within this many px of 0 snaps to 0 (Ctrl/Cmd turns snapping off). */
+const MARGIN_SNAP_PX = 6;
+/** Smallest box side, px. */
+const MARGIN_MIN_BOX_PX = 8;
+/** Smallest frame side a margin drag leaves, mm. */
+const MARGIN_MIN_FRAME_MM = 2;
+
+interface MarginDragState {
+  handle: MarginHandle;
+  startX: number; startY: number;   // canvas px
+  box: Rect; grid: Rect;            // `MarginBox` at drag start, layout-local px
+  mmToPx: number;
+  hasMoved: boolean;
+}
+
+/** The box (layout-local px edges) after dragging `handle` of `box` by
+ *  (dx, dy): `keepAspect` (Shift) keeps the box's proportions — a corner
+ *  scales by the axis that moved more, a side scales the other axis about
+ *  the centre — and `symmetric` (Alt) mirrors the change on the opposite
+ *  sides, about the centre. No side gets shorter than MARGIN_MIN_BOX_PX. */
+function marginDragBox(handle: MarginHandle, box: Rect, dx: number, dy: number, keepAspect: boolean, symmetric: boolean):
+    { x0: number; x1: number; y0: number; y1: number } {
+  const hx = handle.includes('w') ? -1 : handle.includes('e') ? 1 : 0;
+  const hy = handle.includes('n') ? -1 : handle.includes('s') ? 1 : 0;
+  const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+  const k = symmetric ? 2 : 1;
+  // Width and height after the drag (a dragged side grows outward).
+  let w = box.w + hx * dx * k;
+  let h = box.h + hy * dy * k;
+  if (keepAspect && box.w > 0 && box.h > 0) {
+    const sx = w / box.w, sy = h / box.h;
+    const sc = hx === 0 ? sy : hy === 0 ? sx : (Math.abs(sx - 1) > Math.abs(sy - 1) ? sx : sy);
+    const min = MARGIN_MIN_BOX_PX / Math.min(box.w, box.h);
+    const sAll = Math.max(min, sc);
+    w = box.w * sAll;
+    h = box.h * sAll;
+  } else {
+    w = Math.max(MARGIN_MIN_BOX_PX, w);
+    h = Math.max(MARGIN_MIN_BOX_PX, h);
+  }
+  // Place each axis: about the centre when symmetric or when only the other
+  // axis was dragged (Shift on a side handle), else from the fixed side.
+  const place = (dir: number, start: number, size: number, c: number, len: number) =>
+    symmetric || dir === 0
+      ? (len === size ? [start, start + size] : [c - len / 2, c + len / 2])
+      : dir > 0 ? [start, start + len] : [start + size - len, start + size];
+  const [x0, x1] = place(hx, box.x, box.w, cx, w);
+  const [y0, y1] = place(hy, box.y, box.h, cy, h);
+  return { x0, x1, y0, y1 };
+}
+
+export const marginDragMode: InteractionMode = {
+  onMouseDown(_e, _ctx) {},
+
+  onMouseMove(e, ctx) {
+    const { editor, renderer, toSpread, redraw, canvasEl, modeState, snapshot } = ctx;
+    const s = modeState as MarginDragState;
+    const { canvasX, canvasY } = toSpread(e);
+    const dx = canvasX - s.startX, dy = canvasY - s.startY;
+    if (!s.hasMoved) {
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+      snapshot();
+      s.hasMoved = true;
+    }
+    const { box, grid } = s;
+    const r = marginDragBox(s.handle, box, dx, dy, e.shiftKey, e.altKey);
+    const snap = !(e.ctrlKey || e.metaKey);
+    const toMm = (px: number): number => {
+      if (snap && Math.abs(px) < MARGIN_SNAP_PX) return 0;
+      return Math.round(px / s.mmToPx * 10) / 10;
+    };
+    // Only the sides that moved change; the rest keep their margins.
+    const moved = (a: number, b: number) => Math.abs(a - b) > 1e-6;
+    const margins: MarginInsets = {
+      left:   moved(r.x0, box.x)         ? toMm(r.x0 - grid.x) : null,
+      right:  moved(r.x1, box.x + box.w) ? toMm(grid.x + grid.w - r.x1) : null,
+      top:    moved(r.y0, box.y)         ? toMm(r.y0 - grid.y) : null,
+      bottom: moved(r.y1, box.y + box.h) ? toMm(grid.y + grid.h - r.y1) : null,
+    };
+    // Outer sides only: the dividers inside the selection stay put, and no
+    // frame on a moved side gets shorter than MARGIN_MIN_FRAME_MM.
+    setSelectionOuterMargins(editor, fitSelectionOuterMargins(editor, margins, MARGIN_MIN_FRAME_MM));
+    const sides = {
+      top: margins.top !== null, right: margins.right !== null,
+      bottom: margins.bottom !== null, left: margins.left !== null,
+    };
+    if (_marginAutoBorder) applyAutoBackgroundBorders(editor);
+    renderer.marginDragSides = (sides.top ? 'n' : '') + (sides.right ? 'e' : '') +
+      (sides.bottom ? 's' : '') + (sides.left ? 'w' : '');
+    canvasEl.style.cursor = MARGIN_CURSORS[s.handle];
+    scheduleBoxModelRefresh(ctx);
+    redraw();
+  },
+
+  onMouseUp(_e, ctx) {
+    const { renderer, canvasEl, setMode, commit } = ctx;
+    const moved = (ctx.modeState as MarginDragState).hasMoved;
+    renderer.marginDragSides = null;
+    canvasEl.style.cursor = 'default';
+    setMode(idleMode, {});
+    if (moved) commit(); else ctx.redraw();
+  },
+
+  onMouseLeave(e, ctx) { marginDragMode.onMouseUp(e, ctx); },
 };
 
 // ---------------------------------------------------------------------------

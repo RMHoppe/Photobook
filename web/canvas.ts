@@ -12,10 +12,49 @@ import { drawRulers } from './canvas-draw-rulers.js';
 import type { PhotobookEditor } from './pkg/photobook_core.js';
 import { isSinglePageKind } from './types.js';
 import type {
-  SpreadInfo, SpreadRect, RenderFrame, RRect,
+  SpreadInfo, SpreadRect, RenderFrame, RRect, Rect,
   DpiBadge, Overlays, ObjectFit, ResolvedTextElement, TwinHandle, LayoutDropTarget,
   Divider, SpreadDelta, XJunction, ImageDropPreview, ResolvedBackground, BgFill, BgSpan,
 } from './types.js';
+
+/** A margin edit handle: the sides it moves, as compass points
+ *  (n = top, e = right, s = bottom, w = left). */
+export type MarginHandle = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
+
+/** The margin edit tool's box, layout-local canvas px: `box` bounds the
+ *  selected frames as drawn, `grid` their grid cells (the frames without
+ *  margins). A side's outer margin is the distance from `grid` inwards to `box`. */
+export interface MarginBox { box: Rect; grid: Rect; }
+
+const MARGIN_HANDLE_SIZE = 9;   // px, square handles
+const MARGIN_HIT_R = 7;         // px around a handle or along a side
+
+/** Whether two rounded rects have the same bounds (to 0.01 px). */
+function sameRect(a: RRect, b: RRect): boolean {
+  return Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01 &&
+    Math.abs(a.w - b.w) < 0.01 && Math.abs(a.h - b.h) < 0.01;
+}
+
+/** The bounds of the selected frames and of their grid cells, or null. */
+function selectionMarginBox(frames: RenderFrame[]): MarginBox | null {
+  const sel = frames.filter(f => f.is_selected);
+  if (sel.length === 0) return null;
+  const union = (rects: Rect[]): Rect => {
+    const x0 = Math.min(...rects.map(r => r.x)), y0 = Math.min(...rects.map(r => r.y));
+    const x1 = Math.max(...rects.map(r => r.x + r.w)), y1 = Math.max(...rects.map(r => r.y + r.h));
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  };
+  return { box: union(sel.map(f => f.rect)), grid: union(sel.map(f => f.face_rect)) };
+}
+
+/** The eight handle positions of `r` (layout-local px). */
+function marginHandlePoints(r: Rect): Array<[MarginHandle, number, number]> {
+  const { x, y, w, h } = r;
+  return [
+    ['nw', x, y], ['n', x + w / 2, y], ['ne', x + w, y], ['e', x + w, y + h / 2],
+    ['se', x + w, y + h], ['s', x + w / 2, y + h], ['sw', x, y + h], ['w', x, y + h / 2],
+  ];
+}
 
 /** A spread's editable layout window on the canvas (see `layoutWindow`). */
 export interface LayoutWindow {
@@ -165,7 +204,21 @@ export class CanvasRenderer {
   /** "Adjust background" mode: frames are dimmed and the background photos
    *  outlined, so drags and wheel pan/zoom the photo behind the frames. */
   bgAdjust = false;
+  /** Margin edit tool: a box around the selected frames whose handles move
+   *  the selection's outer margins (`marginDragMode`). */
+  marginEdit = false;
+  /** Sides being moved by a margin edit drag, as compass letters (e.g.
+   *  "nw"); their margins are labelled. */
+  marginDragSides: string | null = null;
+  /** The margin box of the last draw (layout-local px), for hit-testing. */
+  private _marginBox: MarginBox | null = null;
   private _geoCache = new SpreadGeometryCache();
+  /** Paints the current spread's page background (set by each draw), for
+   *  background borders. */
+  private _paintPage: ((alpha: number) => void) | null = null;
+
+  /** The margin edit box of the last draw, or null when none is shown. */
+  get marginBox(): MarginBox | null { return this._marginBox; }
 
   getFrameById(id: number): RenderFrame | undefined {
     return this._geoCache.getFrameById(id);
@@ -297,8 +350,9 @@ export class CanvasRenderer {
     const selectedSegmentId = editor.get_selected_segment();
     const multiSegmentSelected = editor.get_selected_segment_count() > 1;
 
-    this._drawSpreadBackground(ctx, spreadRect, layoutRect, metrics);
-    this._drawBackgroundImages(ctx, spreadRect, layoutRect, metrics);
+    this._paintPage = (alpha) => this._paintPageBackground(ctx, spreadRect, layoutRect, metrics, alpha);
+    this._paintPage(1);
+    this._drawBleedOutline(ctx, spreadRect, metrics);
     this._drawFrames(ctx, layoutRect, drawList, lowDpiMap, printDpi, metrics, endpaperSide);
     if (this.bgAdjust && !this.previewMode) this._drawBackgroundOutlines(ctx, layoutRect);
 
@@ -342,6 +396,9 @@ export class CanvasRenderer {
         ctx.setLineDash([]);
         ctx.restore();
       }
+
+      this._marginBox = this.marginEdit ? selectionMarginBox(renderList) : null;
+      if (this._marginBox) this._drawMarginBox(ctx, layoutRect, this._marginBox, mmToPx);
 
       if (this.showRulers) {
         drawRulers(ctx, cssW, cssH, spreadRect, spreadInfo, metrics.mmToPx, rulerOffset);
@@ -388,15 +445,88 @@ export class CanvasRenderer {
     ctx.restore();
   }
 
-  private _drawSpreadBackground(
+  /** Margin edit tool: the selection's grid cells (dashed, where margin 0
+   *  is), the box around its frames with eight handles, and while dragging
+   *  the margin of each side being moved. */
+  private _drawMarginBox(ctx: CanvasRenderingContext2D, layoutRect: SpreadRect, mb: MarginBox, mmToPx: number): void {
+    const ox = layoutRect.x, oy = layoutRect.y;
+    const { box, grid } = mb;
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(74, 144, 226, 0.7)';
+    ctx.setLineDash([4, 3]);
+    ctx.strokeRect(ox + grid.x + 0.5, oy + grid.y + 0.5, grid.w - 1, grid.h - 1);
+    ctx.setLineDash([]);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = SELECTED_COLOR;
+    ctx.strokeRect(ox + box.x, oy + box.y, box.w, box.h);
+    const s = MARGIN_HANDLE_SIZE;
+    for (const [, hx, hy] of marginHandlePoints(box)) {
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(ox + hx - s / 2, oy + hy - s / 2, s, s);
+      ctx.strokeRect(ox + hx - s / 2, oy + hy - s / 2, s, s);
+    }
+    const drag = this.marginDragSides;
+    if (drag) {
+      const margins: Record<'n' | 'e' | 's' | 'w', [number, number, number]> = {
+        n: [box.y - grid.y,                       box.x + box.w / 2, box.y - 16],
+        s: [grid.y + grid.h - (box.y + box.h),    box.x + box.w / 2, box.y + box.h + 16],
+        w: [box.x - grid.x,                       box.x - 30,        box.y + box.h / 2],
+        e: [grid.x + grid.w - (box.x + box.w),    box.x + box.w + 30, box.y + box.h / 2],
+      };
+      ctx.font = '600 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const side of ['n', 'e', 's', 'w'] as const) {
+        if (!drag.includes(side)) continue;
+        const [px, lx, ly] = margins[side];
+        const label = `${(px / mmToPx).toFixed(1)} mm`;
+        const tw = ctx.measureText(label).width + 10;
+        ctx.fillStyle = 'rgba(30, 30, 30, 0.85)';
+        ctx.beginPath();
+        ctx.roundRect(ox + lx - tw / 2, oy + ly - 9, tw, 18, 4);
+        ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.fillText(label, ox + lx, oy + ly);
+      }
+    }
+    ctx.restore();
+  }
+
+  /** The margin edit handle under canvas point (cx, cy): a handle square,
+   *  else a side of the box (corners first). Null when the tool shows no box. */
+  marginHandleAt(cx: number, cy: number): MarginHandle | null {
+    const mb = this._marginBox;
+    if (!mb) return null;
+    const x = cx - this.lastLayoutRect.x, y = cy - this.lastLayoutRect.y;
+    const r = MARGIN_HIT_R;
+    for (const [h, hx, hy] of marginHandlePoints(mb.box)) {
+      if (Math.abs(x - hx) <= r && Math.abs(y - hy) <= r) return h;
+    }
+    const { x: bx, y: by, w, h } = mb.box;
+    const inX = x >= bx && x <= bx + w, inY = y >= by && y <= by + h;
+    if (inX && Math.abs(y - by) <= r / 2) return 'n';
+    if (inX && Math.abs(y - (by + h)) <= r / 2) return 's';
+    if (inY && Math.abs(x - bx) <= r / 2) return 'w';
+    if (inY && Math.abs(x - (bx + w)) <= r / 2) return 'e';
+    return null;
+  }
+
+  /** The page background — white paper, page colours, background photos —
+   *  over the current clip at `alpha`. Drawn under the frames, and again
+   *  inside every background border (`border_background`). */
+  private _paintPageBackground(
     ctx: CanvasRenderingContext2D,
     spreadRect: SpreadRect,
     layoutRect: SpreadRect,
     metrics: DrawMetrics,
+    alpha: number,
   ): void {
-    const { bleedPx, visibleBleedPx } = metrics;
+    const { visibleBleedPx } = metrics;
     const vx = spreadRect.x - visibleBleedPx, vy = spreadRect.y - visibleBleedPx;
     const vw = spreadRect.w + visibleBleedPx * 2, vh = spreadRect.h + visibleBleedPx * 2;
+    ctx.save();
+    ctx.globalAlpha = alpha;
     ctx.fillStyle = '#fff';
     ctx.fillRect(vx, vy, vw, vh);
     // Page colours from Rust (`bg_fills_mm`, endpaper blanks included: the
@@ -414,6 +544,12 @@ export class CanvasRenderer {
       }
       ctx.restore();
     }
+    this._drawBackgroundImages(ctx, spreadRect, layoutRect, metrics, alpha);
+    ctx.restore();
+  }
+
+  private _drawBleedOutline(ctx: CanvasRenderingContext2D, spreadRect: SpreadRect, metrics: DrawMetrics): void {
+    const { bleedPx } = metrics;
     if (this.showBleed) {
       ctx.strokeStyle = BLEED_COLOR;
       ctx.lineWidth = 1;
@@ -434,6 +570,7 @@ export class CanvasRenderer {
     spreadRect: SpreadRect,
     layoutRect: SpreadRect,
     metrics: DrawMetrics,
+    alpha: number,
   ): void {
     const { visibleBleedPx } = metrics;
     for (const bg of this._geoCache.backgrounds) {
@@ -450,7 +587,7 @@ export class CanvasRenderer {
       ctx.beginPath();
       ctx.rect(layoutRect.x + bg.clip.x, layoutRect.y + bg.clip.y, bg.clip.w, bg.clip.h);
       ctx.clip();
-      ctx.globalAlpha = Math.min(1, bg.opacity);
+      ctx.globalAlpha = Math.min(1, bg.opacity) * alpha;
       this._drawImageCover(ctx, img, x, y, bg.rect.w, bg.rect.h,
         bg.pan_x, bg.pan_y, 'cover', bg.scale, bg.rotation_deg, bg.flip_h, bg.flip_v);
       ctx.restore();
@@ -820,6 +957,7 @@ export class CanvasRenderer {
     const hasNodeTransform = nodeRad !== 0;
     const fcx = rx + rw / 2;
     const fcy = ry + rh / 2;
+    const pageTransform = ctx.getTransform();
 
     ctx.save();
     if (hasNodeTransform) {
@@ -837,6 +975,22 @@ export class CanvasRenderer {
     ctx.globalAlpha = opacity;
     if ((frame.shadow_opacity ?? 0) > 0 && opacity > 0) {
       this._drawFrameShadow(ctx, frame, ox, oy);
+    }
+
+    // A background border: the page is repainted (unrotated) under the
+    // whole bordered shape before the photo, so the photo's edge blends with
+    // the page as it does in the grid's own gaps (a ring painted after it
+    // would leave the frames below in the edge's antialiased pixels).
+    const ring = frame.border;
+    const bgRing = ring && frame.border_background && this._paintPage ? ring : null;
+    if (bgRing) {
+      ctx.save();
+      ctx.beginPath();
+      addRRect(ctx, bgRing.outer, ox, oy);
+      ctx.clip();
+      ctx.setTransform(pageTransform);
+      this._paintPage!(opacity);
+      ctx.restore();
     }
 
     ctx.save();
@@ -858,8 +1012,20 @@ export class CanvasRenderer {
 
     ctx.restore();
 
-    const ring = frame.border;
-    if (ring) {
+    if (bgRing) {
+      // The part of an inner or centred background border that lies over
+      // the photo is repainted on top of it.
+      if (!sameRect(bgRing.inner, frame.clip)) {
+        ctx.save();
+        ctx.beginPath();
+        addRRect(ctx, bgRing.outer, ox, oy);
+        addRRect(ctx, bgRing.inner, ox, oy);
+        ctx.clip('evenodd');
+        ctx.setTransform(pageTransform);
+        this._paintPage!(opacity);
+        ctx.restore();
+      }
+    } else if (ring) {
       ctx.fillStyle = frame.border_color;
       ctx.beginPath();
       addRRect(ctx, ring.outer, ox, oy);

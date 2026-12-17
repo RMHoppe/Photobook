@@ -10,7 +10,7 @@ import type { ProjectSettingsData, SpreadSettingsData } from './sidebar-right.js
 import { Footer } from './footer.js';
 import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
 import { confirmDialog, type ConfirmButton } from './utils.js';
-import { idleMode, splitPreviewMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
+import { idleMode, splitPreviewMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setMarginAutoBorder, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
 import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, getBoxModel, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, importSpreads, type PageLayoutRequest} from './wasm-bridge.js';
 import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets, ImageTarget } from './types.js';
@@ -18,6 +18,7 @@ import { isSinglePageKind } from './types.js';
 import { getPrintShopSpec, printShopOptionsHtml, DEFAULT_PREFLIGHT_RULES } from './print-shop-specs.js';
 import { OuterMarginDialog } from './outer-margin-dialog.js';
 import { InnerGapDialog } from './inner-gap-dialog.js';
+import { MarginEditDialog, type MarginEditSettings } from './margin-edit-dialog.js';
 import type { InnerGaps } from './types.js';
 import type { Sides } from './margin-mode-controller.js';
 import { loadLocalFonts, localFontsSupported, tryLoadLocalFonts, loadBundledFonts, ensureDocumentFonts, DEFAULT_FONT_FAMILY } from './fonts.js';
@@ -843,6 +844,7 @@ function currentProjectSettings(): ProjectSettingsData {
 /** "Adjust background" mode: canvas drags and wheel act on the background
  *  photo under the pointer (frames are dimmed and can't be selected). */
 function setBgAdjust(active: boolean): void {
+  if (active) setMarginEdit(false);
   setBgAdjustActive(active);
   renderer.bgAdjust = active;
   canvasEl.style.cursor = 'default';
@@ -1661,6 +1663,7 @@ function _selectionSetMatches(activeIds: number[]): boolean {
 }
 
 function _deactivateAllLayoutDialogTools(): void {
+  setMarginEdit(false);
   _deactivateOuterMarginTool();
   _deactivateInnerGapTool();
   _deactivateRandomizeLayoutTool();
@@ -1729,6 +1732,56 @@ document.getElementById('btn-outer-margin')!.addEventListener('click', () => {
   commit();
   _outerMarginDialog.show(_outerMarginDefaults);
   document.getElementById('btn-outer-margin')!.classList.add('active');
+});
+
+// ---------------------------------------------------------------------------
+// Margin edit tool — a box around the selected frames; dragging its handles
+// moves the selection's outer margins (marginDragMode in interaction.ts).
+// Stays on while the selection changes, like the swap tool. Its dialog holds
+// the automatic background border toggle, remembered for the session.
+// ---------------------------------------------------------------------------
+
+const _marginEditSettings: MarginEditSettings = { autoBorder: true };
+setMarginAutoBorder(_marginEditSettings.autoBorder);
+
+const _marginEditDialog = new MarginEditDialog(
+  document.getElementById('margin-edit-dialog') as HTMLElement,
+  (settings) => {
+    Object.assign(_marginEditSettings, settings);
+    setMarginAutoBorder(settings.autoBorder);
+    // The switch acts on the current selection at once: on adds background
+    // borders from its margins, off removes them. One undo step, if any.
+    if (editor.get_selection_count() === 0) return;
+    const pending = settings.autoBorder
+      ? editor.auto_background_borders_pending()
+      : getBoxModel(editor).border?.background !== false;
+    if (!pending) return;
+    undoManager.snapshot();
+    if (settings.autoBorder) editor.apply_auto_background_borders();
+    else editor.clear_selection_background_borders();
+    commit();
+  },
+);
+
+function setMarginEdit(active: boolean): void {
+  if (renderer.marginEdit === active) return;
+  renderer.marginEdit = active;
+  document.getElementById('btn-margin-edit')!.classList.toggle('active', active);
+  if (active) _marginEditDialog.show(_marginEditSettings); else _marginEditDialog.hide();
+  redraw();
+}
+
+document.getElementById('btn-margin-edit')!.addEventListener('click', () => {
+  if (renderer.marginEdit) { setMarginEdit(false); return; }
+  _deactivateAllLayoutDialogTools();
+  if (_swapToolActive) updateSwapToolButton(false);
+  if (currentMode === cutToolMode) {
+    overlays.splitPreview = null;
+    canvasEl.style.cursor = 'default';
+    setMode(idleMode, {});
+    updateCutToolButton(false);
+  }
+  setMarginEdit(true);
 });
 
 // ---------------------------------------------------------------------------
@@ -1935,6 +1988,7 @@ document.addEventListener('keydown', (e) => {
         updateCutToolButton(false);
       } else {
         if (_swapToolActive) updateSwapToolButton(false);
+        setMarginEdit(false);
         setMode(cutToolMode, { numCuts: 1, nodeId: NULL_ID, axis: null, ratio: null });
         canvasEl.style.cursor = 'crosshair';
         updateCutToolButton(true);
@@ -1958,6 +2012,7 @@ document.addEventListener('keydown', (e) => {
     }
     case 'Escape': {
       if (isBgAdjustActive()) { setBgAdjust(false); break; }
+      if (renderer.marginEdit) { setMarginEdit(false); break; }
       if (_swapToolActive) { updateSwapToolButton(false); canvasEl.style.cursor = 'default'; redraw(); }
       if (currentMode === cutToolMode || currentMode === splitPreviewMode) {
         overlays.splitPreview = null;
@@ -2412,6 +2467,7 @@ document.getElementById('btn-cut-tool')!.addEventListener('click', () => {
     updateCutToolButton(false);
   } else {
     if (_swapToolActive) updateSwapToolButton(false);
+    setMarginEdit(false);
     setMode(cutToolMode, { numCuts: 1, nodeId: NULL_ID, axis: null, ratio: null });
     canvasEl.style.cursor = 'crosshair';
     updateCutToolButton(true);
@@ -2429,6 +2485,7 @@ document.getElementById('btn-swap-tool')!.addEventListener('click', () => {
       setMode(idleMode, {});
       updateCutToolButton(false);
     }
+    setMarginEdit(false);
     updateSwapToolButton(true);
   }
   redraw();

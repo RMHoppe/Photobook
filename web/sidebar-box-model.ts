@@ -94,6 +94,11 @@ export class BoxModelEditor {
     this._radius.show(sidesValues(rad), { reset });
     this._set('border-color',    border.color    ?? null);
     this._set('border-position', border.position ?? null);
+    const bgBorder = border.background ?? null;
+    this._set('border-fill', bgBorder === null ? null : bgBorder ? 'background' : 'color');
+    // A background border shows the page; its colour is unused.
+    const colorEl = this.containerEl.querySelector<HTMLInputElement>('[data-field="border-color"]');
+    if (colorEl) colorEl.disabled = bgBorder === true;
 
     // Shadow (opacity 0 = none) and frame opacity
     const sh = bm.shadow ?? {};
@@ -259,6 +264,10 @@ export class BoxModelEditor {
         <div class="bm-enable-body">
           ${this._bw.sectionHtml('Width (mm)')}
           <div class="bm-grid" style="margin-top:4px">
+            ${selectField('border-fill', 'Fill', [
+              ['color',      'Colour'],
+              ['background', 'Page background'],
+            ])}
             ${colorField('border-color', 'Color')}
             ${selectField('border-position', 'Position', [
               ['inner',    'Inner'],
@@ -390,6 +399,7 @@ export class BoxModelEditor {
         radius_bl: rad.left,
         color:    this._gColor('border-color'),
         position: this._gSel('border-position'),
+        background: (f => f === null ? null : f === 'background')(this._gSel('border-fill')),
       },
       face_rotation_deg: this._gOffset('node-rotation'),
       shadow: {

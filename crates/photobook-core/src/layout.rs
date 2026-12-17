@@ -58,6 +58,12 @@ pub struct Border {
     pub radius_br: f32,
     #[serde(default)]
     pub radius_bl: f32,
+    /// The ring shows the page under it (paper, page colours, background
+    /// photos) instead of `color`: a gap cut into the frames below, e.g.
+    /// around a frame that reaches over its neighbours (the margin edit
+    /// tool's automatic background border). Not written when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 
 fn default_border_color() -> String { "#000000".to_string() }
@@ -69,6 +75,7 @@ impl Default for Border {
             color: default_border_color(),
             position: BorderPosition::Centered,
             radius_tl: 0.0, radius_tr: 0.0, radius_br: 0.0, radius_bl: 0.0,
+            background: false,
         }
     }
 }
@@ -343,6 +350,8 @@ pub struct ResolvedFrame {
     pub clip: RRect,
     pub border: Option<Ring>,
     pub outline: RRect,
+    /// The border ring shows the page background (`Border::background`).
+    pub border_background: bool,
     /// Face-level visual rotation in degrees (counter-clockwise). Always resolved; never None.
     pub face_rotation_deg: f32,
     /// Drop shadow of `outline`, resolved in canvas px: offset (page axes,

@@ -119,6 +119,8 @@ export interface RenderFrame {
   clip: RRect;
   border: Ring | null;
   outline: RRect;
+  /** The border ring shows the page background (repainted inside it). */
+  border_background: boolean;
   face_rotation_deg: number;
   /** Drop shadow of `outline`, in canvas px: offset (y down), blur radius;
    *  opacity 0..1, 0 = none. */
@@ -288,6 +290,8 @@ export interface Border {
   radius_tr?: number | null;
   radius_br?: number | null;
   radius_bl?: number | null;
+  /** The ring shows the page background instead of `color`. */
+  background?: boolean | null;
 }
 
 /** Face margin insets in mm. null = mixed (multi-selection sentinel); allows negative values. */
@@ -547,7 +551,7 @@ export type LayoutOp =
   /** Randomize dialog: a value in [min, max] per frame (`add`: offset instead of replace). */
   | { op: 'randomize'; field: FrameField; min: LayoutLen; max: LayoutLen; add?: boolean; cells?: number[] }
   /** Frame panel: border colour / position. */
-  | { op: 'border-style'; color?: string; position?: BorderPosition; cells?: number[] }
+  | { op: 'border-style'; color?: string; position?: BorderPosition; background?: boolean; cells?: number[] }
   /** Frame panel: shadow colour / light angle (degrees, see `Shadow`). */
   | { op: 'shadow-style'; color?: string; angle?: number; cells?: number[] }
   /** Randomize Layout tool: random inner gaps (total, mm), rotations, shuffled layers. */
@@ -583,6 +587,8 @@ export interface LayoutPreviewFrame {
   border: Ring | null;
   outline: RRect;
   border_color: string;
+  /** The border shows the page (drawn in the page tone). */
+  border_background: boolean;
   /** Widest border side in mm. */
   border_width: number;
   shadow: { distance: number; angle: number; blur: number; color: string; opacity: number };
