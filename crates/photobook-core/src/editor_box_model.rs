@@ -45,11 +45,16 @@ struct MarginInsets {
     pub right:  Option<f32>,
     pub bottom: Option<f32>,
     pub left:   Option<f32>,
+    /// Writing only: the values count from the trim edge, so a side on the
+    /// page boundary gets the bleed added (layout space spans trim + bleed,
+    /// where 0 = the bleed edge). Sides facing other frames are unaffected.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_trim: bool,
 }
 
 impl Default for MarginInsets {
     fn default() -> Self {
-        MarginInsets { top: Some(0.0), right: Some(0.0), bottom: Some(0.0), left: Some(0.0) }
+        MarginInsets { top: Some(0.0), right: Some(0.0), bottom: Some(0.0), left: Some(0.0), from_trim: false }
     }
 }
 
@@ -204,12 +209,14 @@ impl PhotobookEditor {
             right:  agree(&rights),
             bottom: agree(&bottoms),
             left:   agree(&lefts),
+            from_trim: false,
         }).unwrap_or_default()
     }
 
     /// Set the half-gap on the outer edges of the current frame selection.
     /// Outer edges are those bordering a non-selected face or the spread boundary.
-    /// `null` fields in the JSON are skipped.
+    /// `null` fields in the JSON are skipped. With `from_trim`, a boundary
+    /// edge gets the value plus the bleed.
     ///
     /// After applying outer-edge margins, a second pass adjusts concave corners:
     /// if a selected frame has a corner where BOTH edges are interior (facing other
@@ -228,6 +235,7 @@ impl PhotobookEditor {
         let margin_for_dir = |dir: usize| -> Option<f32> {
             match dir { 0 => insets.top, 1 => insets.right, 2 => insets.bottom, 3 => insets.left, _ => None }
         };
+        let trim_bleed = if insets.from_trim { self.doc.bleed_mm } else { 0.0 };
 
         let updates: Vec<(crate::grid_layout::EdgeId, f32)> = {
             let layout = &self.doc.current_spread().layout;
@@ -245,7 +253,10 @@ impl PhotobookEditor {
                 for (dir, eid) in face.edge_ids().into_iter().enumerate() {
                     let is_outer = selection_outer_edge(layout, &sel, eid);
                     if is_outer {
-                        if let Some(v) = margin_for_dir(dir) { updates.push((eid, v)); }
+                        if let Some(v) = margin_for_dir(dir) {
+                            let v = if layout.is_boundary_edge(eid) { v + trim_bleed } else { v };
+                            updates.push((eid, v));
+                        }
                     }
                 }
             }
@@ -455,10 +466,28 @@ impl PhotobookEditor {
         let spread_h = self.doc.page_size.height_mm;
         if spread_w <= 0.0 || spread_h <= 0.0 { return; }
 
-        let left   = insets.left.or(current.left).unwrap_or(0.0).max(0.0);
-        let right  = insets.right.or(current.right).unwrap_or(0.0).max(0.0);
-        let top    = insets.top.or(current.top).unwrap_or(0.0).max(0.0);
-        let bottom = insets.bottom.or(current.bottom).unwrap_or(0.0).max(0.0);
+        // The bounding box's sides as they will stand: with `from_trim`, a
+        // side on the page boundary also holds the bleed (added before the
+        // clamp, so −bleed from the trim is full bleed, not zero).
+        let mut at = [false; 4]; // left, right, top, bottom
+        if insets.from_trim {
+            let layout = &self.doc.current_spread().layout;
+            for &fid in &self.selection {
+                let Some(face) = layout.faces.get(&fid) else { continue };
+                for (i, e) in [face.left_edge_id, face.right_edge_id, face.top_edge_id, face.bottom_edge_id].into_iter().enumerate() {
+                    at[i] |= layout.is_boundary_edge(e);
+                }
+            }
+        }
+        let bleed = self.doc.bleed_mm;
+        let side = |new: Option<f32>, cur: Option<f32>, at_edge: bool| -> f32 {
+            let extra = if at_edge && new.is_some() { bleed } else { 0.0 };
+            (new.or(cur).unwrap_or(0.0) + extra).max(0.0)
+        };
+        let left   = side(insets.left,   current.left,   at[0]);
+        let right  = side(insets.right,  current.right,  at[1]);
+        let top    = side(insets.top,    current.top,    at[2]);
+        let bottom = side(insets.bottom, current.bottom, at[3]);
 
         let orig_left   = orig_insets.left.unwrap_or(0.0).max(0.0);
         let orig_right  = orig_insets.right.unwrap_or(0.0).max(0.0);
@@ -1025,6 +1054,47 @@ mod tests {
         assert!(ed.apply_auto_background_borders());
         let b = &ed.doc.current_spread().layout.faces[&centre].box_model.border;
         assert_eq!([b.width_top, b.width_right, b.width_bottom, b.width_left], [4.0; 4]);
+    }
+
+    /// `from_trim` adds the bleed on the page-boundary sides only: a frame's
+    /// side facing another frame keeps the plain value.
+    #[test]
+    fn outer_margins_from_trim_add_bleed_on_boundary_sides() {
+        use crate::grid_layout::NewFrame;
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 3.0);
+        let layout = &mut ed.doc.current_spread_mut().layout;
+        *layout = GridLayout::new();
+        let f0 = *layout.faces.keys().next().unwrap();
+        let frames: Vec<NewFrame> = [(0.0, 0.0, 0.5, 1.0), (0.5, 0.0, 1.0, 1.0)].iter()
+            .map(|&(left, top, right, bottom)| NewFrame {
+                left, top, right, bottom, half_gaps: [0.0; 4],
+                image: Default::default(), box_model: Default::default(), z_index: 0,
+            }).collect();
+        let ids = layout.replace_faces(&[f0], &frames);
+        ed.select_face(ids[0]);
+        let offsets = ed.get_inner_edge_offsets();
+        let original = ed.get_selection_outer_margins();
+        ed.set_selection_outer_margins_and_adjust(
+            r#"{"top":5,"right":5,"bottom":5,"left":5,"from_trim":true}"#, &offsets, &original);
+        let layout = &ed.doc.current_spread().layout;
+        let f = &layout.faces[&ids[0]];
+        let hg = |e| layout.get_half_gap(e).unwrap();
+        assert_eq!([hg(f.top_edge_id), hg(f.right_edge_id), hg(f.bottom_edge_id), hg(f.left_edge_id)],
+                   [8.0, 5.0, 8.0, 8.0]);
+        // −bleed from the trim is full bleed: the page-edge sides reach the bleed edge.
+        let offsets = ed.get_inner_edge_offsets();
+        let original = ed.get_selection_outer_margins();
+        ed.set_selection_outer_margins_and_adjust(
+            r#"{"top":-3,"right":null,"bottom":-3,"left":-3,"from_trim":true}"#, &offsets, &original);
+        let layout = &ed.doc.current_spread().layout;
+        let f = &layout.faces[&ids[0]];
+        let hg = |e| layout.get_half_gap(e).unwrap();
+        assert_eq!([hg(f.top_edge_id), hg(f.right_edge_id), hg(f.bottom_edge_id), hg(f.left_edge_id)],
+                   [0.0, 5.0, 0.0, 0.0]);
+        // Without the flag the values are taken as they are.
+        ed.set_selection_outer_margins(r#"{"top":5,"right":null,"bottom":null,"left":null}"#);
+        let layout = &ed.doc.current_spread().layout;
+        assert_eq!(layout.get_half_gap(layout.faces[&ids[0]].top_edge_id), Some(5.0));
     }
 
     #[test]

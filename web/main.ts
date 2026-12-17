@@ -1683,14 +1683,17 @@ function _deactivateAllLayoutDialogTools(): void {
 let _outerMarginActive = false;
 let _outerMarginDefaults: Sides = { top: 0, right: 0, bottom: 0, left: 0 };
 let _outerMarginDefaultsSet = false;
+// Whether the dialog's values count from the trim edge (remembered for the session).
+let _outerMarginFromTrim = false;
 let _outerMarginActiveSelIds: number[] = [];
 let _outerMarginOriginalOffsets = '{}';
 let _outerMarginOriginalMargins: MarginInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 
 const _outerMarginDialog = new OuterMarginDialog(
   document.getElementById('outer-margin-dialog') as HTMLElement,
-  (margins) => {
-    setSelectionOuterMarginsAndAdjust(editor, margins, _outerMarginOriginalOffsets, _outerMarginOriginalMargins);
+  (margins, fromTrim) => {
+    _outerMarginFromTrim = fromTrim;
+    setSelectionOuterMarginsAndAdjust(editor, { ...margins, from_trim: fromTrim }, _outerMarginOriginalOffsets, _outerMarginOriginalMargins);
     if (margins.top    !== null) _outerMarginDefaults.top    = margins.top;
     if (margins.right  !== null) _outerMarginDefaults.right  = margins.right;
     if (margins.bottom !== null) _outerMarginDefaults.bottom = margins.bottom;
@@ -1735,9 +1738,9 @@ document.getElementById('btn-outer-margin')!.addEventListener('click', () => {
   undoManager.snapshot();
   _outerMarginOriginalOffsets = getInnerEdgeOffsets(editor);
   _outerMarginOriginalMargins = getSelectionOuterMargins(editor);
-  setSelectionOuterMarginsAndAdjust(editor, _outerMarginDefaults, _outerMarginOriginalOffsets, _outerMarginOriginalMargins);
+  setSelectionOuterMarginsAndAdjust(editor, { ..._outerMarginDefaults, from_trim: _outerMarginFromTrim }, _outerMarginOriginalOffsets, _outerMarginOriginalMargins);
   commit();
-  _outerMarginDialog.show(_outerMarginDefaults);
+  _outerMarginDialog.show(_outerMarginDefaults, _outerMarginFromTrim, editor.get_bleed_mm());
   document.getElementById('btn-outer-margin')!.classList.add('active');
 });
 

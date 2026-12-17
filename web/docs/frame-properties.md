@@ -130,6 +130,8 @@ Enter a value in mm to apply a uniform inset margin to all selected frames at on
 | Paired | Top + bottom and left + right set separately |
 | Each | All four sides set independently |
 
+Margins on sides at the page edge normally count from the bleed edge, so 0 takes the photo to the edge of the bleed (full bleed). Switch on **From trim edge** to count them from the trimmed page edge instead: a 5 mm margin then leaves 5 mm of paper on the printed page, whatever the bleed. Sides facing other frames are not affected. With the switch on, margins can go below zero down to minus the bleed: 0 stops the photo exactly at the trim, and −bleed (for example −3 with 3 mm bleed) takes it to the edge of the bleed (full bleed), which is safer for printing.
+
 The dialog stays open while you continue working. Click the button again or deselect all frames to close it.
 
 ## Margin edit tool

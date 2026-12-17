@@ -300,6 +300,8 @@ export interface MarginInsets {
   right:  number | null;
   bottom: number | null;
   left:   number | null;
+  /** Writing only: count from the trim edge (page-boundary sides get the bleed added). */
+  from_trim?: boolean;
 }
 
 /** Inner-gap values for a frame selection. null = no inner edges of that axis, or mixed. */
