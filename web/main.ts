@@ -137,8 +137,14 @@ function fitCanvas(): void {
   redraw();
 }
 
+/** The fullscreen preview's renderer (created on first open) and whether it is shown. */
+let previewRenderer: CanvasRenderer | null = null;
+let previewActive = false;
+
 function redraw(): void {
   renderer.draw(editor, overlays);
+  // Photos arriving (and other redraws) must reach the preview too.
+  if (previewActive) renderPreview();
   footer.update(editor, renderer);
   scheduleAutosave();
   noteDocumentChange();
@@ -2691,8 +2697,8 @@ document.getElementById('btn-zoom-fit')!.addEventListener('click', () => {
 // Lazily initialised — canvas must be visible before calling getContext('2d').
 // Safari throws when getContext is called on a canvas inside a hidden element,
 // which would abort module execution before fitCanvas() is reached.
-let previewRenderer: CanvasRenderer | null = null;
-let previewActive = false;
+// (`previewRenderer` and `previewActive` are declared next to redraw(), which
+// may run before this point.)
 
 function openPreview(): void {
   previewActive = true;
@@ -2704,6 +2710,8 @@ function openPreview(): void {
     previewRenderer.showSafeZone = false;
     previewRenderer.showRulers = false;
     previewRenderer.previewMode = true;
+    // The preview's page loads first (latest request ahead of pages flicked past).
+    previewRenderer.onImageMissing = (id) => imageLoader.request(id, true);
   }
   previewRenderer.imageCache = renderer.imageCache;
   resizePreviewCanvas();
