@@ -1021,7 +1021,9 @@ export class CanvasRenderer {
     }
 
     ctx.globalAlpha = 1;
-    if (!ring && !frame.image_id) {
+    // An empty frame's hairline, on top of everything else; a coloured
+    // border outlines the frame itself, a background border does not.
+    if (!frame.image_id && (!ring || frame.border_background)) {
       ctx.strokeStyle = FRAME_EMPTY_COLOR;
       ctx.lineWidth = 1;
       ctx.setLineDash([]);
