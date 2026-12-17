@@ -12,16 +12,20 @@
 // nested copies of this worker (started with `?heic`, which decode everything
 // themselves), and JPEG tiles never wait behind them. Without nested workers
 // they are decoded here.
+//
+// A `small` request (a small proxy) takes a HEIC's embedded thumbnail when it
+// has one (proxy-decode.ts), decoded here in a few ms so it never waits
+// behind the pool; anything else decodes as above.
 
 import { HEIC_DECODE_WORKERS } from './constants.js';
-import { decodeProxy } from './proxy-decode.js';
+import { decodeEmbeddedThumbnail, decodeProxy } from './proxy-decode.js';
 import { isHeicBlob } from './heic.js';
 import { workerClient } from './worker-client.js';
 import type { WorkerCtx } from './worker-client.js';
 
 const ctx = self as unknown as WorkerCtx;
 
-export interface DecodeRequest { reqId: number; src: Blob | ArrayBuffer; maxSide: number; }
+export interface DecodeRequest { reqId: number; src: Blob | ArrayBuffer; maxSide: number; small?: boolean }
 export type DecodeReply =
   | { reqId: number; ok: true; bitmap: ImageBitmap }
   | { reqId: number; ok: false; message: string };
@@ -52,9 +56,10 @@ ctx.addEventListener('message', async (e: MessageEvent) => {
 
   try {
     const blob = msg.src instanceof Blob ? msg.src : new Blob([msg.src]);
-    const pooled = heicPool.length > 0 && await isHeicBlob(blob)
+    const embedded = msg.small ? await decodeEmbeddedThumbnail(blob, msg.maxSide) : null;
+    const pooled = !embedded && heicPool.length > 0 && await isHeicBlob(blob)
       ? await decodeInPool(blob, msg.maxSide) : null;
-    const bitmap = pooled ?? await decodeProxy(blob, msg.maxSide);
+    const bitmap = embedded ?? pooled ?? await decodeProxy(blob, msg.maxSide);
     ctx.postMessage({ reqId: msg.reqId, ok: true, bitmap }, [bitmap]);
   } catch (err) {
     ctx.postMessage({ reqId: msg.reqId, ok: false, message: err instanceof Error ? err.message : String(err) });

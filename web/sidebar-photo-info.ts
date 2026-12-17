@@ -51,7 +51,7 @@ export class SidebarPhotoInfoPanel {
 
   private _showSingle(id: string): void {
     this._currentSingleId = id;
-    const proxy    = this._sidebar.getProxy(id);
+    const proxy    = this._sidebar.getProxy(id) ?? this._sidebar.getSmallProxy(id);
     const fileSize = this._sidebar.getFileSize(id);
     const dims     = this._dimsCache.get(id) ?? null;
 
@@ -140,7 +140,7 @@ export class SidebarPhotoInfoPanel {
       cell.className = 'pi-multi-cell';
       cell.title = id;
 
-      const proxy = this._sidebar.getProxy(id);
+      const proxy = this._sidebar.getSmallProxy(id) ?? this._sidebar.getProxy(id);
       if (proxy) {
         const canvas = document.createElement('canvas');
         canvas.width  = proxy.width;

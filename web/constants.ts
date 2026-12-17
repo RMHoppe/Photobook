@@ -18,6 +18,11 @@ export const ZOOM_MAX = 4.0;
 /** Maximum side length for proxy (downsampled) images used on canvas. */
 export const PROXY_MAX_PX = 800;
 
+/** Maximum side length for small proxies: sidebar tiles, footer thumbnails,
+ *  and the canvas until a photo's proxy arrives. A HEIC's comes from its
+ *  embedded thumbnail (320 px on iPhones), so it needs no full decode. */
+export const SMALL_PROXY_MAX_PX = 320;
+
 /** Maximum side length for sidebar grid thumbnails (smaller than canvas proxy). */
 export const THUMB_MAX_PX = 160;
 
@@ -54,6 +59,9 @@ export const CANVAS_IMAGE_BUDGET_BYTES = 192 * 1024 * 1024;
 
 /** Byte budget for the sidebar proxy-bitmap cache (LRU-evicted). */
 export const PROXY_CACHE_BUDGET_BYTES = 128 * 1024 * 1024;
+
+/** Byte budget for the small-proxy cache (~300 photos at 320 × 240). */
+export const SMALL_PROXY_CACHE_BUDGET_BYTES = 96 * 1024 * 1024;
 
 /** Byte budget for the sidebar raw-file-buffer cache (LRU-evicted; refilled from disk on miss). */
 export const BUFFER_CACHE_BUDGET_BYTES = 256 * 1024 * 1024;

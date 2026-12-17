@@ -167,6 +167,9 @@ export class CanvasRenderer {
   /** Called when a frame or background photo is drawn without its image
    *  cached, so the owner can load it; the canvas redraws when it arrives. */
   onImageMissing: ((id: string) => void) | null = null;
+  /** A lower-resolution image of a photo whose proxy isn't cached (the
+   *  sidebar's small proxy), drawn until the proxy arrives. */
+  standIn: ((id: string) => ImageBitmap | null) | null = null;
   hoveredDivider: number | null = null;
   hoveredTwinHandle: TwinHandle | null = null;
   /** True when the current segment selection was made by clicking a twin handle (not the full-chain divider). */
@@ -252,6 +255,12 @@ export class CanvasRenderer {
 
   cacheImage(id: string, imgElement: HTMLImageElement | ImageBitmap): void {
     this.imageCache.set(id, imgElement);
+  }
+
+  /** The image to draw for photo `id`: its cached proxy, else the stand-in
+   *  (a small proxy) while the proxy loads. */
+  imageFor(id: string): HTMLImageElement | ImageBitmap | undefined {
+    return this.imageCache.get(id) ?? this.standIn?.(id) ?? undefined;
   }
 
   evictImage(id: string): void {
@@ -579,8 +588,9 @@ export class CanvasRenderer {
     const { visibleBleedPx } = metrics;
     for (const bg of this._geoCache.backgrounds) {
       if (bg.opacity <= 0) continue;
-      const img = this.imageCache.get(bg.image_id);
-      if (!img) { this.onImageMissing?.(bg.image_id); continue; }
+      if (!this.imageCache.has(bg.image_id)) this.onImageMissing?.(bg.image_id);
+      const img = this.imageFor(bg.image_id);
+      if (!img) continue;
       const x = layoutRect.x + bg.rect.x;
       const y = layoutRect.y + bg.rect.y;
       ctx.save();
@@ -989,12 +999,12 @@ export class CanvasRenderer {
     addRRect(ctx, frame.clip, ox, oy);
     ctx.clip();
 
-    if (frame.image_id && this.imageCache.has(frame.image_id)) {
-      const img = this.imageCache.get(frame.image_id)!;
+    if (frame.image_id && !this.imageCache.has(frame.image_id)) this.onImageMissing?.(frame.image_id);
+    const img = frame.image_id ? this.imageFor(frame.image_id) : undefined;
+    if (img) {
       this._drawImageCover(ctx, img, rx, ry, rw, rh, frame.pan_x, frame.pan_y, frame.object_fit, frame.scale, frame.rotation_deg, frame.flip_h, frame.flip_v);
     } else {
       if (frame.image_id) {
-        this.onImageMissing?.(frame.image_id);
         this._drawLoadingFramePlaceholder(ctx, rx, ry, rw, rh);
       } else {
         this._drawEmptyFramePlaceholder(ctx, rx, ry, rw, rh);

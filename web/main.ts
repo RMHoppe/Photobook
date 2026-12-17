@@ -433,12 +433,11 @@ const sidebar = new ImageSidebar(
     }
     refreshBoxModel();
   },
-  // onProxyReady: cache newly decoded proxies and redraw (once per frame
-  // while a folder decodes); also refresh the photo panel if this image is
-  // currently selected.
+  // onSmallProxyReady: a tile's small proxy was decoded: footer thumbnails
+  // waiting for it and the canvas (stand-in) can draw it; also refresh the
+  // photo panel if this image is currently selected.
   (id) => {
-    const proxy = sidebar.getProxy(id);
-    if (proxy) renderer.cacheImage(id, proxy);
+    footer.imageArrived(id);
     if (sidebar.getSelectedIds().has(id)) refreshBoxModel();
     scheduleRedraw();
   },
@@ -455,23 +454,77 @@ renderer.onImageEvicted = (id, img) => {
   if (img instanceof ImageBitmap && !sidebar.holdsProxy(id, img)) img.close();
 };
 
-// Photos the canvas or a footer thumbnail draws but the canvas cache lacks
-// (never decoded, or evicted in a large book) load on demand: a few at a time,
-// the open spread's first. A photo that can't load (file missing) is retried
+// Photos load on demand in two sizes, a few at a time, the latest urgent
+// request first. The canvas and the previews need a photo's proxy (800 px,
+// `request`); footer thumbnails need only its small proxy (320 px,
+// `requestSmall`), which the canvas also draws until the proxy arrives, so
+// every request for a proxy asks for the small one too. Small proxies are
+// cheap, and a HEIC's comes from its embedded thumbnail instead of a ~1 s
+// decode (proxy-decode.ts). A photo that can't load (file missing) is retried
 // only after a while, so a missing file doesn't loop, or as soon as new photos
-// become available (`retryFailed`). While a batch of photos loads, a small
-// indicator over the canvas counts them.
+// become available (`retryFailed`). While the canvas waits for proxies, a
+// small indicator over it counts them.
 const imageLoader = (() => {
   // Proxies decode in a worker; leave a core or two for the main thread.
   const LOAD_CONCURRENCY = Math.max(3, Math.min(6, (navigator.hardwareConcurrency || 4) - 2));
+  const SMALL_CONCURRENCY = 3;
   const RETRY_MS = 10_000;
   /** A batch shorter than this shows no indicator. */
   const SHOW_AFTER_MS = 400;
-  const queue: string[] = [];
-  const queued = new Set<string>();
-  const failedAt = new Map<string, number>();
-  let active = 0;
-  // The current batch: from the first request after idle until idle again.
+
+  /** A load queue: at most `concurrency` loads at once, urgent ones first,
+   *  failures not retried for RETRY_MS. */
+  const loadQueue = (concurrency: number, load: (id: string) => Promise<ImageBitmap | null>,
+    hooks: { added(): void; loaded(id: string, bitmap: ImageBitmap): void; settled(failed: boolean): void; idle(): void }) => {
+    const queue: string[] = [];
+    const queued = new Set<string>();
+    const failedAt = new Map<string, number>();
+    let active = 0;
+    const pump = () => {
+      while (active < concurrency && queue.length > 0) {
+        const id = queue.shift()!;
+        active++;
+        let failed = false;
+        load(id)
+          .then(bitmap => {
+            if (bitmap) hooks.loaded(id, bitmap);
+            else failed = true;
+          })
+          .catch(() => { failed = true; })
+          .finally(() => {
+            if (failed) failedAt.set(id, performance.now());
+            active--;
+            queued.delete(id);
+            hooks.settled(failed);
+            pump();
+            if (active === 0 && queue.length === 0) hooks.idle();
+          });
+      }
+    };
+    return {
+      request(id: string, urgent: boolean): void {
+        const failed = failedAt.get(id);
+        if (failed !== undefined && performance.now() - failed < RETRY_MS) return;
+        if (queued.has(id)) {
+          const i = queue.indexOf(id);
+          if (urgent && i > 0) { queue.splice(i, 1); queue.unshift(id); }
+          return;
+        }
+        hooks.added();
+        queued.add(id);
+        if (urgent) queue.unshift(id); else queue.push(id);
+        pump();
+      },
+      /** Forget failures; false when there were none. */
+      clearFailures(): boolean {
+        if (failedAt.size === 0) return false;
+        failedAt.clear();
+        return true;
+      },
+    };
+  };
+
+  // The current proxy batch: from the first request after idle until idle again.
   let batchStart = 0;
   let batchTotal = 0;
   let batchDone = 0;
@@ -484,67 +537,68 @@ const imageLoader = (() => {
     progressText.textContent = `Loading photos ${batchDone} / ${batchTotal}`;
     progressBar.style.width = `${Math.round((batchDone / Math.max(1, batchTotal)) * 100)}%`;
   };
-  const finishBatch = () => {
-    clearTimeout(progressTimer);
-    progressTimer = 0;
-    progressEl.hidden = true;
-    if (batchDone > batchFailed) {
-      console.info(`[images] loaded ${batchDone - batchFailed} of ${batchTotal} photos in ${Math.round(performance.now() - batchStart)} ms (${LOAD_CONCURRENCY} at a time)`);
-    }
-    batchTotal = batchDone = batchFailed = 0;
-  };
-  const pump = () => {
-    while (active < LOAD_CONCURRENCY && queue.length > 0) {
-      const id = queue.shift()!;
-      active++;
-      sidebar.ensureProxy(id)
-        .then(proxy => {
-          if (!proxy) { failedAt.set(id, performance.now()); batchFailed++; return; }
-          renderer.cacheImage(id, proxy);
-          footer.imageArrived(id);
-          scheduleRedraw();
-        })
-        .catch(() => { failedAt.set(id, performance.now()); batchFailed++; })
-        .finally(() => {
-          active--;
-          queued.delete(id);
-          batchDone++;
-          if (!progressEl.hidden) showProgress();
-          pump();
-          if (active === 0 && queue.length === 0) finishBatch();
-        });
-    }
-  };
-  return {
-    request(id: string, urgent: boolean): void {
-      const failed = failedAt.get(id);
-      if (failed !== undefined && performance.now() - failed < RETRY_MS) return;
-      if (queued.has(id)) {
-        const i = queue.indexOf(id);
-        if (urgent && i > 0) { queue.splice(i, 1); queue.unshift(id); }
-        return;
-      }
+
+  const proxies = loadQueue(LOAD_CONCURRENCY, id => sidebar.ensureProxy(id), {
+    added() {
       if (batchTotal === 0) {
         batchStart = performance.now();
         progressTimer = window.setTimeout(() => { progressEl.hidden = false; showProgress(); }, SHOW_AFTER_MS);
       }
       batchTotal++;
       if (!progressEl.hidden) showProgress();
-      queued.add(id);
-      if (urgent) queue.unshift(id); else queue.push(id);
-      pump();
+    },
+    loaded(id, proxy) {
+      renderer.cacheImage(id, proxy);
+      scheduleRedraw();
+    },
+    settled(failed) {
+      batchDone++;
+      if (failed) batchFailed++;
+      if (!progressEl.hidden) showProgress();
+    },
+    idle() {
+      clearTimeout(progressTimer);
+      progressTimer = 0;
+      progressEl.hidden = true;
+      if (batchDone > batchFailed) {
+        console.info(`[images] loaded ${batchDone - batchFailed} of ${batchTotal} photos in ${Math.round(performance.now() - batchStart)} ms (${LOAD_CONCURRENCY} at a time)`);
+      }
+      batchTotal = batchDone = batchFailed = 0;
+    },
+  });
+
+  const small = loadQueue(SMALL_CONCURRENCY, id => sidebar.ensureSmallProxy(id), {
+    added() {},
+    loaded(id) {
+      footer.imageArrived(id);
+      scheduleRedraw();
+    },
+    settled() {},
+    idle() {},
+  });
+
+  return {
+    /** The canvas or a preview draws photo `id` without its proxy. */
+    request(id: string, urgent: boolean): void {
+      if (!sidebar.getSmallProxy(id)) small.request(id, urgent);
+      proxies.request(id, urgent);
+    },
+    /** A footer thumbnail draws photo `id` without an image. */
+    requestSmall(id: string): void {
+      small.request(id, false);
     },
     /** New photos are available: forget earlier failures and ask again for
      *  what the canvas and the footer thumbnails still lack. */
     retryFailed(): void {
-      if (failedAt.size === 0) return;
-      failedAt.clear();
+      const smallFailed = small.clearFailures();
+      if (!proxies.clearFailures() && !smallFailed) return;
       footer.retryWaiting();
       scheduleRedraw();
     },
   };
 })();
 renderer.onImageMissing = (id) => imageLoader.request(id, true);
+renderer.standIn = (id) => sidebar.getSmallProxy(id);
 sidebar.onImagesAdded = () => imageLoader.retryFailed();
 
 // ---------------------------------------------------------------------------
@@ -1182,7 +1236,8 @@ const footer = new Footer(
     });
   },
 );
-footer.onImageMissing = (id) => imageLoader.request(id, false);
+footer.photo = (id) => sidebar.getSmallProxy(id) ?? renderer.imageCache.peek(id);
+footer.onImageMissing = (id) => imageLoader.requestSmall(id);
 
 // ---------------------------------------------------------------------------
 // Image drops (shared by canvas + footer) and auto-layout spreads
@@ -2716,6 +2771,7 @@ function openPreview(): void {
     previewRenderer.previewMode = true;
     // The preview's page loads first (latest request ahead of pages flicked past).
     previewRenderer.onImageMissing = (id) => imageLoader.request(id, true);
+    previewRenderer.standIn = (id) => sidebar.getSmallProxy(id);
   }
   previewRenderer.imageCache = renderer.imageCache;
   resizePreviewCanvas();

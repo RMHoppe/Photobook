@@ -375,8 +375,8 @@ function idleHandleLeafHit(e: MouseEvent, ctx: InteractionContext, geo: IdleGeo)
     const t = getFrameTransform(editor, hitId);
     if (t) {
       const frame = getRenderList(editor, sr.w, sr.h).find(f => f.id === hitId);
-      if (frame && frame.image_id && renderer.imageCache.has(frame.image_id)) {
-        const img = renderer.imageCache.get(frame.image_id)!;
+      const img = frame?.image_id ? renderer.imageFor(frame.image_id) : undefined;
+      if (frame && img) {
         const iw = img instanceof ImageBitmap ? img.width  : img.naturalWidth;
         const ih = img instanceof ImageBitmap ? img.height : img.naturalHeight;
         if (img && iw) {
@@ -410,7 +410,7 @@ function idleHandleBackgroundHit(e: MouseEvent, ctx: InteractionContext, geo: Id
   const { editor, renderer, setMode } = ctx;
   e.preventDefault();
   const bg = renderer.backgroundAt(geo.canvasX, geo.canvasY);
-  const img = bg ? renderer.imageCache.get(bg.image_id) : undefined;
+  const img = bg ? renderer.imageFor(bg.image_id) : undefined;
   if (!bg || !img) return;
   const iw = img instanceof ImageBitmap ? img.width  : img.naturalWidth;
   const ih = img instanceof ImageBitmap ? img.height : img.naturalHeight;

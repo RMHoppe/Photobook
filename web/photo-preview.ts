@@ -86,13 +86,13 @@ export class PhotoPreview {
     this._root.hidden = false;
     void this._loadCaption(id, seq); // fills the name now, so the layout sees the caption
 
-    const proxy = this._sidebar.getProxy(id);
+    // Whatever is at hand first; the screen-sized decode (`_loadSharp`) follows.
     const sharp = this._sharp?.id === id ? this._sharp.bitmap : null;
-    const first = sharp ?? proxy;
+    const first = sharp ?? this._sidebar.getProxy(id) ?? this._sidebar.getSmallProxy(id);
     if (first) this._draw(first);
     else {
       this._clearCanvas();
-      void this._sidebar.ensureProxy(id).then(p => {
+      void this._sidebar.ensureSmallProxy(id).then(p => {
         if (p && seq === this._seq && !this._sharpShown) this._draw(p);
       });
     }

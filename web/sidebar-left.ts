@@ -7,11 +7,15 @@
 //   2. IntersectionObserver (rooted at the grid's scroll container) queues tiles
 //      that are on screen or within the pre-load margin; tiles that scroll back
 //      out before their turn are dropped from the queue again.
-//   3. A semaphore caps concurrent proxy decodes (DECODE_CONCURRENCY); the next
+//   3. A semaphore caps concurrent tile decodes (DECODE_CONCURRENCY); the next
 //      slot goes to the queued tile nearest the viewport, on-screen ones top-down.
 //   4. While a tile waits, its JPEG's embedded EXIF preview (a few KB) is painted
-//      straight away; the proxy (longest side 800 px) replaces it when decoded.
-//   5. Proxies decode in a worker that reads the File itself — no file bytes
+//      straight away; the small proxy (longest side 320 px, a HEIC's from its
+//      embedded thumbnail) replaces it when decoded.
+//   5. Each photo has two cached sizes: small proxies (tiles, footer
+//      thumbnails, the canvas's stand-in) and proxies (800 px), decoded only
+//      for what the canvas and the previews show (`ensureProxy`).
+//      Both decode in a worker that reads the File itself — no file bytes
 //      touch the main thread.
 //   6. ArrayBuffers are read lazily: only when an image is exported or assigned.
 //      Project photos the image-loader modal finds are linked (linkImages():
@@ -47,11 +51,11 @@ import { readExif, readExifThumbnail, jpegOrientation, type ExifInfo } from './e
 import { ensureSignature, cachedSignature, groupSimilar, similarityAvailable, SIMILARITY_LEVELS } from './similarity.js';
 import type { ImageSource, SimilarityLevel } from './types.js';
 import { IMAGE_DRAG_MIME } from './image-drop.js';
-import { decodeProxy, headerDims } from './proxy-decode.js';
+import { decodeProxy, decodeSmallProxy, headerDims } from './proxy-decode.js';
 import { heifInfo, isHeic } from './heic.js';
-import { PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, imageName, isImageName, PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
+import { PROXY_MAX_PX, SMALL_PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, imageName, isImageName, PROXY_CACHE_BUDGET_BYTES, SMALL_PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
 import { LruCache, rasterBytes } from './lru.js';
-import { workerClient } from './worker-client.js';
+import { downscaleBitmap, workerClient } from './worker-client.js';
 import type { DecodeReply, DecodeRequest } from './decode-worker.js';
 import { desktopImageId, exportUrl } from './desktop.js';
 import { pickFolder } from './utils.js';
@@ -75,7 +79,7 @@ export class ImageSidebar {
   private breadcrumbEl: HTMLElement;
   /** Called whenever the sidebar selection changes. */
   private onPhotoSelect: (ids: ReadonlySet<string>) => void;
-  private onProxyReady: (id: string) => void;
+  private onSmallProxyReady: (id: string) => void;
 
   private _breadcrumb: Array<{ name: string; handle: FileSystemDirectoryHandle | null }> = [];
   private get _rootHandle(): FileSystemDirectoryHandle | null {
@@ -116,6 +120,11 @@ export class ImageSidebar {
     rasterBytes,
     (id, bitmap) => this.onBitmapEvicted?.(id, bitmap),
   );  // longest side ≤ PROXY_MAX_PX, for canvas rendering
+  /** Longest side ≤ SMALL_PROXY_MAX_PX: tiles, footer thumbnails, the canvas
+   *  until the proxy arrives. Only read when drawn, so eviction just drops them. */
+  private _smallProxies = new LruCache<ImageBitmap>(SMALL_PROXY_CACHE_BUDGET_BYTES, rasterBytes);
+  /** Small-proxy decodes in flight, so tiles and the footer share one. */
+  private _smallLoads = new Map<string, Promise<ImageBitmap | null>>();
   private _buffers  = new LruCache<ArrayBuffer>(BUFFER_CACHE_BUDGET_BYTES, b => b.byteLength);  // lazy, for PDF export
   private _dims     = new Map<string, [number, number]>();  // natural dims, lazy
   private _exif     = new Map<string, ExifInfo>();          // timestamp + GPS, lazy
@@ -180,12 +189,12 @@ export class ImageSidebar {
     gridEl: HTMLElement,
     breadcrumbEl: HTMLElement,
     onPhotoSelect: (ids: ReadonlySet<string>) => void,
-    onProxyReady?: (id: string) => void,
+    onSmallProxyReady?: (id: string) => void,
   ) {
     this.gridEl        = gridEl;
     this.breadcrumbEl  = breadcrumbEl;
     this.onPhotoSelect = onPhotoSelect;
-    this.onProxyReady  = onProxyReady ?? (() => {});
+    this.onSmallProxyReady = onSmallProxyReady ?? (() => {});
     this._emptyStateEl = document.getElementById('sidebar-empty-state');
     this._sortBarEl    = document.getElementById('image-sort-bar');
     this._sortBarEl?.querySelector<HTMLSelectElement>('#image-sort-key')
@@ -222,7 +231,7 @@ export class ImageSidebar {
         const id = el.dataset.id;
         if (!id) continue;
         if (!entry.isIntersecting) { this._queued.delete(id); continue; }
-        if (this._proxies.has(id)) { this._observer.unobserve(el); continue; }
+        if (this._tileImage(id)) { this._observer.unobserve(el); continue; }
         this._scheduleLoad(id, el);
       }
       this._pump();
@@ -280,6 +289,7 @@ export class ImageSidebar {
     this._showBrowser();
     for (const id of [...this._handles.keys(), ...this._fallbackFiles.keys()]) {
       this._proxies.delete(id);
+      this._smallProxies.delete(id);
       this._dims.delete(id);
       this._exif.delete(id);
       this._sizes.delete(id);
@@ -302,6 +312,7 @@ export class ImageSidebar {
     this._showBrowser();
     for (const id of [...this._handles.keys(), ...this._fallbackFiles.keys()]) {
       this._proxies.delete(id);
+      this._smallProxies.delete(id);
       this._dims.delete(id);
       this._exif.delete(id);
       this._sizes.delete(id);
@@ -363,7 +374,7 @@ export class ImageSidebar {
     // Kept tiles of linked photos still waiting for their thumbnail.
     for (const el of this.gridEl.querySelectorAll<HTMLElement>('.image-thumb')) {
       const id = el.dataset.id!;
-      if (this._loadedIds.has(id) && !this._proxies.has(id)) this._observer.observe(el);
+      if (this._loadedIds.has(id) && !this._tileImage(id)) this._observer.observe(el);
     }
     void this._applySort();
     this.onImagesAdded?.();
@@ -457,8 +468,9 @@ export class ImageSidebar {
       this.gridEl.appendChild(item);
       // Paint immediately if proxy already cached (re-visiting a directory);
       // otherwise queue lazy decode via IntersectionObserver.
-      if (this._proxies.has(id)) {
-        this._paintThumbnail(item.querySelector('canvas'), this._proxies.get(id)!);
+      const tileImage = this._tileImage(id);
+      if (tileImage) {
+        this._paintThumbnail(item.querySelector('canvas'), tileImage);
       } else {
         this._observer.observe(item);
       }
@@ -497,8 +509,9 @@ export class ImageSidebar {
       this._ids.push(id);
       const item = this._makeItem(id, name);
       this.gridEl.appendChild(item);
-      if (this._proxies.has(id)) {
-        this._paintThumbnail(item.querySelector('canvas'), this._proxies.get(id)!);
+      const tileImage = this._tileImage(id);
+      if (tileImage) {
+        this._paintThumbnail(item.querySelector('canvas'), tileImage);
       } else {
         this._observer.observe(item);
       }
@@ -953,8 +966,8 @@ export class ImageSidebar {
       this._queued.delete(id);
       this._inFlight.add(id);
       this._active++;
-      this._loadProxy(id, item)
-        .catch(err => console.warn(`[sidebar] proxy decode failed for ${id}:`, err))
+      this._loadTile(id)
+        .catch(err => console.warn(`[sidebar] tile decode failed for ${id}:`, err))
         .finally(() => {
           this._active--;
           this._inFlight.delete(id);
@@ -994,14 +1007,14 @@ export class ImageSidebar {
     this._previewed.add(id);
     const file = await this._getFile(id);
     const thumb = file ? await readExifThumbnail(file) : null;
-    if (!thumb || this._proxies.has(id)) return;
+    if (!thumb || this._tileImage(id)) return;
     let bitmap: ImageBitmap;
     try {
       bitmap = await createImageBitmap(thumb.blob);
     } catch {
       return;
     }
-    if (!this._proxies.has(id)) {
+    if (!this._tileImage(id)) {
       this._paintThumbnail(item.querySelector('canvas'), bitmap, thumb.orientation, thumb.aspect);
     }
     bitmap.close();
@@ -1015,45 +1028,35 @@ export class ImageSidebar {
     return this._fallbackFiles.get(id)?.file ?? null;
   }
 
-  private async _loadProxy(id: string, item: HTMLElement): Promise<void> {
-    const file = await this._getFile(id);
-    if (!file) return;
-
-    this._sizes.set(id, file.size);
-
-    // Decode to a proxy whose longest side is PROXY_MAX_PX (see proxy-decode.ts).
-    let proxy: ImageBitmap;
-    try {
-      // Decode + downsize in the worker, which reads the File itself; fall
-      // back to a direct main-thread decode on failure.
-      proxy = await this._decodeProxy(file, PROXY_MAX_PX);
-    } catch {
-      proxy = await this._decodeMainThread(file, PROXY_MAX_PX);
-    }
-
-    this._proxies.set(id, proxy);
-    // The directory may have been re-entered mid-decode, replacing the tile.
-    const tile = item.isConnected ? item : this.gridEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
-    this._paintThumbnail(tile?.querySelector('canvas') ?? null, proxy);
-    this.onProxyReady(id);
+  /** Decode a tile's small proxy (painted by ensureSmallProxy) and report it. */
+  private async _loadTile(id: string): Promise<void> {
+    if (await this.ensureSmallProxy(id)) this.onSmallProxyReady(id);
   }
 
-  // -------------------------------------------------------------------------
-  // Public accessors
-  // -------------------------------------------------------------------------
+  /** The image a tile shows: the small proxy, else the proxy. */
+  private _tileImage(id: string): ImageBitmap | null {
+    return this._smallProxies.peek(id) ?? this._proxies.peek(id) ?? null;
+  }
+
+  /** Paint `id`'s tile, if it is in the grid. */
+  private _paintTile(id: string, bitmap: ImageBitmap): void {
+    const item = this.gridEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
+    if (item) this._paintThumbnail(item.querySelector('canvas'), bitmap);
+  }
 
   // -------------------------------------------------------------------------
   // Off-thread proxy decode
   // -------------------------------------------------------------------------
 
   /**
-   * Decode + downsize to a proxy ImageBitmap. A File/Blob is passed to the
-   * worker as a handle (read there); an ArrayBuffer is transferred, so pass a
-   * buffer the caller no longer needs (a fresh read or copy).
+   * Decode + downsize to a proxy ImageBitmap (`small`: a small proxy, see
+   * proxy-decode.ts). A File/Blob is passed to the worker as a handle (read
+   * there); an ArrayBuffer is transferred, so pass a buffer the caller no
+   * longer needs (a fresh read or copy).
    */
-  private async _decodeProxy(src: Blob | ArrayBuffer, maxSide: number): Promise<ImageBitmap> {
-    const reply = this._decodeClient.call({ src, maxSide }, src instanceof ArrayBuffer ? [src] : []);
-    if (!reply) return this._decodeMainThread(src, maxSide);
+  private async _decodeProxy(src: Blob | ArrayBuffer, maxSide: number, small = false): Promise<ImageBitmap> {
+    const reply = this._decodeClient.call({ src, maxSide, small }, src instanceof ArrayBuffer ? [src] : []);
+    if (!reply) return this._decodeMainThread(src, maxSide, small);
     const m = await reply;
     if (!m.ok) throw new Error(m.message);
     return m.bitmap;
@@ -1061,43 +1064,81 @@ export class ImageSidebar {
 
   /** Same decode as the worker, on the main thread (no worker, or it failed).
    *  Wraps an ArrayBuffer in a Blob, so the buffer is not detached. */
-  private _decodeMainThread(src: Blob | ArrayBuffer, maxSide: number): Promise<ImageBitmap> {
-    return decodeProxy(src instanceof Blob ? src : new Blob([src]), maxSide);
+  private _decodeMainThread(src: Blob | ArrayBuffer, maxSide: number, small = false): Promise<ImageBitmap> {
+    const blob = src instanceof Blob ? src : new Blob([src]);
+    return small ? decodeSmallProxy(blob, maxSide) : decodeProxy(blob, maxSide);
   }
 
-  /** Returns the proxy ImageBitmap (longest side ≤ PROXY_MAX_PX), or null if not yet decoded. */
+  /** Decode `id` at `maxSide` from its file or buffer; null when it has neither. */
+  private async _decodeId(id: string, maxSide: number, small: boolean): Promise<ImageBitmap | null> {
+    const file = await this._getFile(id);
+    const buf  = file ? null : this._buffers.get(id);
+    if (!file && !buf) return null;
+    if (file) this._sizes.set(id, file.size);
+    try {
+      // A buffer is transferred to the worker, so never hand it the cached one.
+      return await this._decodeProxy(file ?? buf!.slice(0), maxSide, small);
+    } catch {
+      return this._decodeMainThread(file ?? buf!, maxSide, small);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Public accessors
+  // -------------------------------------------------------------------------
+
   /** Whether the proxy cache still holds this bitmap for `id` (no LRU touch). */
   holdsProxy(id: string, bitmap: unknown): boolean {
     return this._proxies.peek(id) === bitmap;
   }
 
+  /** Returns the proxy ImageBitmap (longest side ≤ PROXY_MAX_PX), or null if not yet decoded. */
   getProxy(id: string): ImageBitmap | null {
     return this._proxies.get(id) ?? null;
   }
 
+  /** Returns the small proxy (longest side ≤ SMALL_PROXY_MAX_PX), or null if not yet decoded. */
+  getSmallProxy(id: string): ImageBitmap | null {
+    return this._smallProxies.get(id) ?? null;
+  }
+
   /**
-   * Returns the proxy for `id`, decoding it now if it was never scrolled into
-   * view or has been evicted. Paints the sidebar tile if it is still blank.
-   * Does not fire onProxyReady — bulk callers cache what they need.
+   * Returns the proxy for `id`, decoding it now if it was never decoded or
+   * has been evicted. Paints the sidebar tile if it is still blank.
    */
   async ensureProxy(id: string): Promise<ImageBitmap | null> {
     const cached = this._proxies.get(id);
     if (cached) return cached;
-    const file = await this._getFile(id);
-    const buf  = file ? null : this._buffers.get(id);
-    if (!file && !buf) return null;
-    if (file) this._sizes.set(id, file.size);
-    let proxy: ImageBitmap;
-    try {
-      // A buffer is transferred to the worker, so never hand it the cached one.
-      proxy = await this._decodeProxy(file ?? buf!.slice(0), PROXY_MAX_PX);
-    } catch {
-      proxy = await this._decodeMainThread(file ?? buf!, PROXY_MAX_PX);
-    }
+    const proxy = await this._decodeId(id, PROXY_MAX_PX, false);
+    if (!proxy) return null;
     this._proxies.set(id, proxy);
-    const item = this.gridEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
-    if (item) this._paintThumbnail(item.querySelector('canvas'), proxy);
+    if (!this._smallProxies.has(id)) this._paintTile(id, proxy);
     return proxy;
+  }
+
+  /**
+   * Returns the small proxy for `id`, decoding it now if needed (from the
+   * proxy when that is cached; concurrent calls share one decode). Paints
+   * the sidebar tile. Does not fire onSmallProxyReady.
+   */
+  ensureSmallProxy(id: string): Promise<ImageBitmap | null> {
+    const cached = this._smallProxies.get(id);
+    if (cached) return Promise.resolve(cached);
+    let load = this._smallLoads.get(id);
+    if (!load) {
+      load = (async () => {
+        const proxy = this._proxies.peek(id);
+        const small = proxy
+          ? await downscaleBitmap(proxy, SMALL_PROXY_MAX_PX)
+          : await this._decodeId(id, SMALL_PROXY_MAX_PX, true);
+        if (!small) return null;
+        this._smallProxies.set(id, small);
+        this._paintTile(id, small);
+        return small;
+      })().finally(() => this._smallLoads.delete(id));
+      this._smallLoads.set(id, load);
+    }
+    return load;
   }
 
   /**
@@ -1227,8 +1268,8 @@ export class ImageSidebar {
       const item = this._makeItem(id, imageName(id));
       this.gridEl.appendChild(item);
       this._ids.push(id);
-      const proxy = this._proxies.get(id);
-      if (proxy) this._paintThumbnail(item.querySelector('canvas'), proxy);
+      const tileImage = this._tileImage(id);
+      if (tileImage) this._paintThumbnail(item.querySelector('canvas'), tileImage);
       else this._observer.observe(item);
     }
     this._scheduleSort();
@@ -1264,6 +1305,7 @@ export class ImageSidebar {
     for (const id of this._loadedIds) {
       if (this._handles.has(id)) continue; // keep if folder also has it
       this._proxies.delete(id);
+      this._smallProxies.delete(id);
       this._buffers.delete(id);
       this._dims.delete(id);
       this._sizes.delete(id);

@@ -40,8 +40,12 @@ export class Footer {
   private _editor!: PhotobookEditor;
   private _renderer!: CanvasRenderer;
   currentIdx = 0;
-  /** Called for a photo a thumbnail needs but the image cache lacks; the
-   *  owner loads it and calls `imageArrived`. */
+  /** The image a thumbnail draws for a photo (main.ts: the small proxy, else
+   *  the canvas's proxy); thumbnails are at most 160 px tall, so the 800 px
+   *  proxy is never needed for them. */
+  photo: ((id: string) => HTMLImageElement | ImageBitmap | undefined) | null = null;
+  /** Called for a photo a thumbnail needs but `photo` lacks; the owner loads
+   *  it (a small proxy) and calls `imageArrived`. */
   onImageMissing: ((id: string) => void) | null = null;
   /** Thumbnails painted without some photo: image id → spread ids. */
   private _waiting = new Map<string, Set<number>>();
@@ -367,9 +371,8 @@ export class Footer {
     const thumb = this._thumbs.get(spreadId);
     const spreadIdx = this._indexById.get(spreadId);
     if (!thumb || spreadIdx === undefined) return;
-    const cache = this._renderer.imageCache;
     drawSpreadThumbnail(thumb.canvas, this._editor, this._renderer, spreadIdx, this._spreads[spreadIdx],
-      (imageId) => cache.get(imageId), (imageId) => this._awaitImage(imageId, spreadId));
+      (imageId) => this.photo?.(imageId), (imageId) => this._awaitImage(imageId, spreadId));
   }
 }
 
