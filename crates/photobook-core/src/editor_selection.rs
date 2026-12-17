@@ -2,6 +2,13 @@ use wasm_bindgen::prelude::*;
 use crate::layout::SplitAxis;
 use crate::grid_layout::{EdgeId, FaceId, OUTER_FACE};
 use crate::PhotobookEditor;
+use crate::tiling::cut_ratios;
+
+/// The cut tool's cut positions for the canvas preview; see `tiling::cut_ratios`.
+#[wasm_bindgen]
+pub fn cut_tool_ratios(cuts: u32, drag: f32, squeeze: bool) -> Vec<f32> {
+    cut_ratios(cuts, drag, squeeze)
+}
 
 #[wasm_bindgen]
 impl PhotobookEditor {
@@ -151,9 +158,21 @@ impl PhotobookEditor {
 
     pub fn split_face_into_n(&mut self, id: u32, axis: &str, n: u32) -> bool {
         if n == 0 { return false; }
-        if n == 1 { return true; }
+        self.split_face_cuts(id, axis, n - 1, 0.0, false)
+    }
+
+    pub fn split_face_into_quadrant_n(&mut self, id: u32, n: u32) -> bool {
+        if n == 0 { return false; }
+        self.split_face_grid_cuts(id, n - 1, 0.0, 0.0, false)
+    }
+
+    /// The cut tool's multi-cut: `cuts` cuts along `axis`, placed by
+    /// `tiling::cut_ratios` for a drag of `drag` frame lengths (`squeeze`:
+    /// graded instead of shifted). Selects the first piece.
+    pub fn split_face_cuts(&mut self, id: u32, axis: &str, cuts: u32, drag: f32, squeeze: bool) -> bool {
+        if cuts == 0 { return true; }
         let split_axis = if axis == "h" { SplitAxis::Horizontal } else { SplitAxis::Vertical };
-        let faces = self.split_into_n_collect(id, split_axis, n);
+        let faces = self.split_at_ratios_collect(id, split_axis, &cut_ratios(cuts, drag, squeeze));
         if let Some(&first) = faces.first() {
             self.selection = vec![first];
         }
@@ -161,12 +180,16 @@ impl PhotobookEditor {
         true
     }
 
-    pub fn split_face_into_quadrant_n(&mut self, id: u32, n: u32) -> bool {
-        if n == 0 { return false; }
-        let v_faces = self.split_into_n_collect(id, SplitAxis::Vertical, n);
+    /// The cut tool's grid (quadrant) mode: `cuts` cuts on each axis, placed
+    /// by `tiling::cut_ratios` for a drag of (`drag_x`, `drag_y`) frame lengths.
+    /// Columns first, then each column is cut at the same rows.
+    pub fn split_face_grid_cuts(&mut self, id: u32, cuts: u32, drag_x: f32, drag_y: f32, squeeze: bool) -> bool {
+        let xs = cut_ratios(cuts, drag_x, squeeze);
+        let ys = cut_ratios(cuts, drag_y, squeeze);
+        let v_faces = self.split_at_ratios_collect(id, SplitAxis::Vertical, &xs);
         let first = v_faces.first().copied();
         for face in v_faces {
-            self.split_into_n_collect(face, SplitAxis::Horizontal, n);
+            self.split_at_ratios_collect(face, SplitAxis::Horizontal, &ys);
         }
         if let Some(first_id) = first {
             self.selection = vec![first_id];
@@ -247,16 +270,15 @@ impl PhotobookEditor {
         ok
     }
 
-    /// Split face `id` into `n` equal parts along `axis`.
-    /// Returns the resulting face IDs in order (top→bottom or left→right).
-    pub(crate) fn split_into_n_collect(&mut self, id: FaceId, axis: SplitAxis, n: u32) -> Vec<FaceId> {
-        if n <= 1 { return vec![id]; }
+    /// Split face `id` along `axis` at `ratios` (ascending fractions of the
+    /// face). Returns the resulting face IDs in order (top→bottom or left→right).
+    pub(crate) fn split_at_ratios_collect(&mut self, id: FaceId, axis: SplitAxis, ratios: &[f32]) -> Vec<FaceId> {
+        let Some((rx, ry, rw, rh)) = self.doc.current_spread().layout.face_rect(id) else { return vec![id] };
         let mut current_id = id;
-        let mut faces = Vec::with_capacity(n as usize);
-        for i in 0..(n - 1) {
+        let mut faces = Vec::with_capacity(ratios.len() + 1);
+        for &ratio in ratios {
             let layout = &self.doc.current_spread().layout;
-            let Some((rx, ry, rw, rh)) = layout.face_rect(current_id) else { break };
-            let ratio = 1.0 / (n - i) as f32;
+            let Some((cx, cy, cw, ch)) = layout.face_rect(current_id) else { break };
             let pos = match axis {
                 SplitAxis::Horizontal => ry + ratio * rh,
                 SplitAxis::Vertical   => rx + ratio * rw,
@@ -269,8 +291,8 @@ impl PhotobookEditor {
             faces.push(current_id);
             let layout = &self.doc.current_spread().layout;
             let probe = match axis {
-                SplitAxis::Horizontal => (rx + rw * 0.5, (pos + ry + rh) / 2.0),
-                SplitAxis::Vertical   => ((pos + rx + rw) / 2.0, ry + rh * 0.5),
+                SplitAxis::Horizontal => (cx + cw * 0.5, (pos + cy + ch) / 2.0),
+                SplitAxis::Vertical   => ((pos + cx + cw) / 2.0, cy + ch * 0.5),
             };
             current_id = layout.face_at(probe.0, probe.1).unwrap_or(current_id);
         }

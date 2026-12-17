@@ -691,7 +691,7 @@ export class CanvasRenderer {
   ): void {
     const { splitPreview, swapOverlay, imageDropPreview } = overlays;
     if (splitPreview) {
-      const { frameRect, axis, ratio, numCuts } = splitPreview;
+      const { frameRect, xs, ys } = splitPreview;
       const fx = spreadRect.x + frameRect.x;
       const fy = spreadRect.y + frameRect.y;
       ctx.save();
@@ -702,26 +702,13 @@ export class CanvasRenderer {
       ctx.lineWidth = 1.5;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
-      if (axis === 'quadrant') {
-        for (let i = 1; i <= numCuts; i++) {
-          const r = i / (numCuts + 1);
-          const lx = fx + r * frameRect.w;
-          const ly = fy + r * frameRect.h;
-          ctx.moveTo(lx, fy); ctx.lineTo(lx, fy + frameRect.h);
-          ctx.moveTo(fx, ly); ctx.lineTo(fx + frameRect.w, ly);
-        }
-      } else if (axis === 'v') {
-        for (let i = 1; i <= numCuts; i++) {
-          const r = numCuts === 1 ? ratio : i / (numCuts + 1);
-          const lx = fx + r * frameRect.w;
-          ctx.moveTo(lx, fy); ctx.lineTo(lx, fy + frameRect.h);
-        }
-      } else {
-        for (let i = 1; i <= numCuts; i++) {
-          const r = numCuts === 1 ? ratio : i / (numCuts + 1);
-          const ly = fy + r * frameRect.h;
-          ctx.moveTo(fx, ly); ctx.lineTo(fx + frameRect.w, ly);
-        }
+      for (const r of xs) {
+        const lx = fx + r * frameRect.w;
+        ctx.moveTo(lx, fy); ctx.lineTo(lx, fy + frameRect.h);
+      }
+      for (const r of ys) {
+        const ly = fy + r * frameRect.h;
+        ctx.moveTo(fx, ly); ctx.lineTo(fx + frameRect.w, ly);
       }
       ctx.stroke();
       ctx.setLineDash([]);

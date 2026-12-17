@@ -27,6 +27,8 @@ Press **K** (or click the **Cut** button in the toolbar) to activate the Cut too
 
 **Multi-split:** Scroll the mouse wheel while the Cut tool is active to change the number of cuts (1–12), or press a number key **1–9** to set it directly. The frame is divided into equal-width or equal-height strips.
 
+**Offsetting several cuts:** With more than one cut (or the quadrant split), press and hold instead of clicking, then drag: all cuts move together, so the strips between them stay equal and the two outer strips grow and shrink. Hold **Shift** while dragging to crowd the cuts toward the drag direction instead, so the strips get steadily smaller on that side. The split is made when you release the button; a click without dragging gives equal strips. Within a few pixels of where you pressed, the cuts stay equal (hold **Alt** to turn that off).
+
 **Snapping:** The preview line snaps to midpoints and existing dividers automatically. Hold **Alt** to disable snapping and position freely.
 
 **Split orientation:** The split direction (horizontal or vertical) is chosen automatically based on the frame's aspect ratio — wider frames split vertically, taller ones horizontally. Near the centre of a frame the tool offers a four-way quadrant split instead.

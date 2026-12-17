@@ -91,6 +91,57 @@ fn split_equal(b: Box4, vertical: bool, n: u32) -> Vec<Box4> {
     }).collect()
 }
 
+/// The smallest piece a dragged multi-cut leaves, as a fraction of the frame
+/// (or the equal piece, when that is smaller).
+pub const MIN_CUT_PIECE: f32 = 0.03;
+
+/// How strongly a squeeze drag grades the pieces: a drag across the whole
+/// frame makes the largest piece e^SQUEEZE_STRENGTH times the smallest.
+const SQUEEZE_STRENGTH: f32 = 4.0;
+
+/// Where the cut tool's `cuts` cuts fall on one axis (ascending fractions of
+/// the frame) after the mouse was dragged `drag` frame lengths along it with
+/// the button held. Without a drag they are equally spaced.
+///
+/// - **Shift** (`squeeze == false`): every cut moves by the drag, so the
+///   pieces between cuts stay equal and the two outer pieces trade size.
+/// - **Squeeze** (`squeeze == true`): the piece sizes form a geometric series
+///   that shrinks in the drag direction, so the cuts crowd toward it.
+///
+/// Either way no piece gets smaller than `MIN_CUT_PIECE`.
+pub fn cut_ratios(cuts: u32, drag: f32, squeeze: bool) -> Vec<f32> {
+    let n = cuts as usize;
+    if n == 0 { return Vec::new(); }
+    let parts = n + 1;
+    let pitch = 1.0 / parts as f32;
+    let min = MIN_CUT_PIECE.min(pitch);
+    let drag = if drag.is_finite() { drag } else { 0.0 };
+    if !squeeze {
+        let shift = drag.clamp(min - pitch, pitch - min);
+        return (1..=n).map(|i| i as f32 * pitch + shift).collect();
+    }
+    // Piece k ∝ e^(−a·k): a > 0 shrinks the pieces toward the end.
+    let pieces = |a: f32| -> Vec<f32> {
+        let w: Vec<f32> = (0..parts).map(|k| (-a * k as f32).exp()).collect();
+        let total: f32 = w.iter().sum();
+        w.into_iter().map(|x| x / total).collect()
+    };
+    let smallest = |a: f32| pieces(a).into_iter().fold(f32::INFINITY, f32::min);
+    let mut a = SQUEEZE_STRENGTH * drag / n as f32;
+    if smallest(a) < min {
+        // The smallest piece shrinks monotonically with |a|.
+        let (mut lo, mut hi) = (0.0f32, a.abs());
+        for _ in 0..32 {
+            let mid = 0.5 * (lo + hi);
+            if smallest(mid) >= min { lo = mid } else { hi = mid }
+        }
+        a = lo.copysign(a);
+    }
+    pieces(a)[..n].iter()
+        .scan(0.0f32, |acc, &p| { *acc += p; Some(*acc) })
+        .collect()
+}
+
 /// The five regions of a pinwheel in `r` around `c` (tl, tr, bl, br arms,
 /// as the four junction frames become them, then the centre), exactly as
 /// the pinwheel drag moves the junction's dividers.
@@ -375,6 +426,43 @@ mod tests {
         a.len() == b.len() && a.iter().zip(b).all(|(p, q)| {
             (p.x - q.x).abs() < 1e-4 && (p.y - q.y).abs() < 1e-4 && (p.w - q.w).abs() < 1e-4 && (p.h - q.h).abs() < 1e-4
         })
+    }
+
+    fn close(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(p, q)| (p - q).abs() < 1e-5)
+    }
+
+    #[test]
+    fn cut_ratios_without_drag_are_equal() {
+        assert!(close(&cut_ratios(3, 0.0, false), &[0.25, 0.5, 0.75]));
+        assert!(close(&cut_ratios(3, 0.0, true), &[0.25, 0.5, 0.75]));
+        assert!(cut_ratios(0, 0.3, true).is_empty());
+    }
+
+    #[test]
+    fn shifted_cuts_keep_their_spacing_and_a_minimum_piece() {
+        assert!(close(&cut_ratios(3, 0.1, false), &[0.35, 0.6, 0.85]));
+        assert!(close(&cut_ratios(3, -0.1, false), &[0.15, 0.4, 0.65]));
+        // Clamped so the outer piece keeps MIN_CUT_PIECE.
+        let r = cut_ratios(3, 0.9, false);
+        assert!((1.0 - r[2] - MIN_CUT_PIECE).abs() < 1e-5, "{r:?}");
+        assert!((r[1] - r[0] - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn squeezed_cuts_crowd_toward_the_drag() {
+        let r = cut_ratios(3, 0.4, true);
+        let pieces: Vec<f32> = [0.0].iter().chain(&r).zip(r.iter().chain(&[1.0]))
+            .map(|(a, b)| b - a).collect();
+        assert!(pieces.windows(2).all(|w| w[1] < w[0]), "{pieces:?}");
+        let mirrored = cut_ratios(3, -0.4, true);
+        for (a, b) in r.iter().zip(mirrored.iter().rev()) {
+            assert!((a + b - 1.0).abs() < 1e-5, "{r:?} {mirrored:?}");
+        }
+        // A huge drag stops at the minimum piece.
+        let r = cut_ratios(6, 5.0, true);
+        assert!(1.0 - r[5] >= MIN_CUT_PIECE - 1e-4, "{r:?}");
+        assert!(r.windows(2).all(|w| w[1] > w[0]));
     }
 
     /// Steps rebuild the cells, in the order they report.

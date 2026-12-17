@@ -8,7 +8,7 @@
 // Imports only the generated bindings and types, so the workers (which own
 // their own WASM instance) can import these wrappers too.
 import {
-  PhotobookEditor, FaceDetector, compute_image_cover, detect_subject_rgba, group_similar_photos,
+  PhotobookEditor, FaceDetector, compute_image_cover, cut_tool_ratios, detect_subject_rgba, group_similar_photos,
   image_fingerprint_rgba, image_quality_rgba, page_layout_preview, tiling_from_steps, tiling_to_steps,
 } from './pkg/photobook_core.js';
 import type {
@@ -484,6 +484,13 @@ export function getPageLayout(editor: PhotobookEditor, side: LayoutPageSide): Pa
 /** Series of near-identical photos (singletons left out), best one first. */
 export function groupSimilarPhotos(req: GroupSimilarRequest): SimilarGroup[] {
   return JSON.parse(group_similar_photos(JSON.stringify(req))) as SimilarGroup[];
+}
+
+/** The cut tool's cut positions on one axis (ascending frame fractions) for
+ *  `cuts` cuts after a held drag of `drag` frame lengths; `squeeze` grades
+ *  the pieces instead of shifting the cuts. */
+export function cutRatios(cuts: number, drag: number, squeeze: boolean): number[] {
+  return Array.from(cut_tool_ratios(cuts, drag, squeeze));
 }
 
 // ---------------------------------------------------------------------------

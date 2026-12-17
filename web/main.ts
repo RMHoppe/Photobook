@@ -10,7 +10,7 @@ import type { ProjectSettingsData, SpreadSettingsData } from './sidebar-right.js
 import { Footer } from './footer.js';
 import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
 import { confirmDialog, type ConfirmButton } from './utils.js';
-import { idleMode, splitPreviewMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setMarginAutoBorder, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
+import { idleMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setMarginAutoBorder, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
 import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, getBoxModel, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, importSpreads, type PageLayoutRequest} from './wasm-bridge.js';
 import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets, ImageTarget } from './types.js';
@@ -2014,7 +2014,7 @@ document.addEventListener('keydown', (e) => {
       if (isBgAdjustActive()) { setBgAdjust(false); break; }
       if (renderer.marginEdit) { setMarginEdit(false); break; }
       if (_swapToolActive) { updateSwapToolButton(false); canvasEl.style.cursor = 'default'; redraw(); }
-      if (currentMode === cutToolMode || currentMode === splitPreviewMode) {
+      if (currentMode === cutToolMode) {
         overlays.splitPreview = null;
         canvasEl.style.cursor = 'default';
         setMode(idleMode, {});

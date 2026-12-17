@@ -17,9 +17,9 @@ import { NULL_ID } from './constants.js';
 import { computeImageCover, getRenderList, getDividers, getFrameTransform, getSpreadInfo,
          addTextElement, moveTextElement, updateTextElement, getTextElements, resizeTextWidth,
          getImageTransform, setImageTransform, fitSelectionOuterMargins, setSelectionOuterMargins,
-         applyAutoBackgroundBorders } from './wasm-bridge.js';
+         applyAutoBackgroundBorders, cutRatios } from './wasm-bridge.js';
 import type { PhotobookEditor } from './pkg/photobook_core.js';
-import type { SpreadRect, Overlays, TextElement, ResolvedTextElement, TwinHandle, XJunction, SpreadInfo, ImageTarget, MarginInsets, Rect } from './types.js';
+import type { SpreadRect, Overlays, TextElement, ResolvedTextElement, TwinHandle, XJunction, SpreadInfo, ImageTarget, MarginInsets, Rect, SplitPreview } from './types.js';
 import type { CanvasRenderer, MarginHandle } from './canvas.js';
 
 // ---------------------------------------------------------------------------
@@ -134,7 +134,6 @@ interface ImagePanState {
   hasMoved: boolean;
 }
 interface ImageSwapState      { sourceId: number; targetId: number | null; }
-interface SplitPreviewState { nodeId: number; axis: 'v' | 'h' | 'quadrant' | null; ratio: number | null; numCuts: number; }
 // When a twin handle is selected: chain rep ID and specific edge ID of the selected twin.
 let _selectedTwinChainId: number | null = null;
 let _selectedTwinEdgeId: number | null = null;
@@ -781,98 +780,6 @@ export const imageSwapMode: InteractionMode = {
 };
 
 // ---------------------------------------------------------------------------
-// Split preview mode
-// ---------------------------------------------------------------------------
-
-export const splitPreviewMode: InteractionMode = {
-  onMouseDown(e, ctx) {
-    if (e.button !== 0) return;
-    const { editor, overlays, canvasEl, snapshot, refreshBoxModel, redraw, setMode } = ctx;
-    const state = ctx.modeState as SplitPreviewState;
-    if (state.axis === 'quadrant') {
-      snapshot();
-      editor.split_face_into_quadrant_n(state.nodeId, state.numCuts + 1);
-      refreshBoxModel();
-    } else if (state.axis !== null && state.numCuts > 1) {
-      snapshot();
-      editor.split_face_into_n(state.nodeId, state.axis, state.numCuts + 1);
-      refreshBoxModel();
-    } else if (state.axis !== null && state.ratio !== null) {
-      snapshot();
-      editor.split_face_at(state.nodeId, state.axis, state.ratio);
-      refreshBoxModel();
-    }
-    overlays.splitPreview = null;
-    canvasEl.style.cursor = 'default';
-    setMode(idleMode, {});
-    redraw();
-  },
-
-  onMouseMove(e, ctx) {
-    const { editor, renderer, overlays, toSpread, redraw, canvasEl, modeState } = ctx;
-    const state = modeState as SplitPreviewState;
-    const { sr, relX, relY } = toSpread(e);
-
-    editor.set_mouse_pos(relX, relY);
-
-    // Geometry of the last draw: hovering never changes the layout.
-    const frame = renderer.getFrameById(state.nodeId);
-    if (!frame) return;
-
-    const { x: fx, y: fy, w: fw, h: fh } = frame.rect;
-    const relXInFrame = (relX - fx) / fw;
-    const relYInFrame = (relY - fy) / fh;
-    const QUADRANT_ZONE = 0.10;
-    const nearCenterX = Math.abs(relXInFrame - 0.5) < QUADRANT_ZONE;
-    const nearCenterY = Math.abs(relYInFrame - 0.5) < QUADRANT_ZONE;
-
-    if (nearCenterX && nearCenterY) {
-      state.axis = 'quadrant';
-      state.ratio = 0.5;
-      overlays.splitPreview = { frameRect: frame.rect, axis: 'quadrant', ratio: 0.5, numCuts: state.numCuts };
-      canvasEl.style.cursor = 'crosshair';
-    } else {
-      const axis = editor.split_axis_hint_for(state.nodeId, sr.w, sr.h) as 'v' | 'h';
-      const SNAP_PX = 8;
-      let ratio = axis === 'v'
-        ? Math.max(0.05, Math.min(0.95, relXInFrame))
-        : Math.max(0.05, Math.min(0.95, relYInFrame));
-      const snapThreshold = SNAP_PX / (axis === 'v' ? fw : fh);
-      if (!e.altKey && Math.abs(ratio - 0.5) < snapThreshold) ratio = 0.5;
-      state.axis  = axis;
-      state.ratio = ratio;
-      overlays.splitPreview = { frameRect: frame.rect, axis, ratio, numCuts: state.numCuts };
-      canvasEl.style.cursor = axis === 'v' ? 'col-resize' : 'row-resize';
-    }
-    redraw();
-  },
-
-  onMouseUp(_e, _ctx) {},
-
-  onMouseLeave(_e, ctx) {
-    const { overlays, redraw, setMode, canvasEl } = ctx;
-    overlays.splitPreview = null;
-    canvasEl.style.cursor = 'default';
-    setMode(idleMode, {});
-    redraw();
-  },
-
-  onWheel(e, ctx) {
-    e.preventDefault();
-    const state = ctx.modeState as SplitPreviewState;
-    if (e.deltaY < 0) {
-      state.numCuts = Math.min(state.numCuts + 1, 12);
-    } else {
-      state.numCuts = Math.max(1, state.numCuts - 1);
-    }
-    if (ctx.overlays.splitPreview) {
-      ctx.overlays.splitPreview = { ...ctx.overlays.splitPreview, numCuts: state.numCuts };
-    }
-    ctx.redraw();
-  },
-};
-
-// ---------------------------------------------------------------------------
 // Image pan mode
 // ---------------------------------------------------------------------------
 
@@ -1223,26 +1130,72 @@ export const textRotateMode: InteractionMode = {
 // Cut tool mode — persistent razor-blade tool that splits any clicked frame
 // ---------------------------------------------------------------------------
 
-interface CutToolState { numCuts: number; nodeId: number; axis: 'v' | 'h' | 'quadrant' | null; ratio: number | null; }
+interface CutToolState {
+  numCuts: number; nodeId: number; axis: 'v' | 'h' | 'quadrant' | null; ratio: number | null;
+  /** Button held on a multi-cut or grid: the cuts follow the drag until release. */
+  press?: { x: number; y: number; frameRect: Rect } | null;
+  /** The held drag in frame lengths, and whether Shift grades the pieces. */
+  dragX?: number; dragY?: number; squeeze?: boolean;
+}
+
+/** The cut lines to preview for the cut tool's state over `frameRect`. */
+function cutPreview(state: CutToolState, frameRect: Rect): SplitPreview {
+  const dx = state.press ? state.dragX ?? 0 : 0;
+  const dy = state.press ? state.dragY ?? 0 : 0;
+  const squeeze = !!state.press && !!state.squeeze;
+  const n = state.numCuts;
+  if (state.axis === 'quadrant') {
+    return { frameRect, xs: cutRatios(n, dx, squeeze), ys: cutRatios(n, dy, squeeze) };
+  }
+  const line = n === 1 ? [state.ratio ?? 0.5] : cutRatios(n, state.axis === 'v' ? dx : dy, squeeze);
+  return state.axis === 'v' ? { frameRect, xs: line, ys: [] } : { frameRect, xs: [], ys: line };
+}
+
+/** Number of cuts changed (wheel, digit keys): redraw the preview. */
+function refreshCutPreview(ctx: InteractionContext, state: CutToolState): void {
+  const current = ctx.overlays.splitPreview;
+  if (current && state.axis !== null) ctx.overlays.splitPreview = cutPreview(state, current.frameRect);
+  ctx.redraw();
+}
+
+/** Make the cuts the tool shows now (one undo step) and leave the tool. */
+function commitCuts(ctx: InteractionContext, state: CutToolState): void {
+  const { editor, overlays, snapshot, commit } = ctx;
+  const press = state.press;
+  state.press = null;
+  snapshot();
+  const squeeze = !!press && !!state.squeeze;
+  const dx = press ? state.dragX ?? 0 : 0;
+  const dy = press ? state.dragY ?? 0 : 0;
+  if (state.axis === 'quadrant') {
+    editor.split_face_grid_cuts(state.nodeId, state.numCuts, dx, dy, squeeze);
+  } else if (state.axis !== null && state.numCuts > 1) {
+    editor.split_face_cuts(state.nodeId, state.axis, state.numCuts, state.axis === 'v' ? dx : dy, squeeze);
+  } else if (state.axis !== null && state.ratio !== null) {
+    editor.split_face_at(state.nodeId, state.axis, state.ratio);
+  }
+  overlays.splitPreview = null;
+  ctx.setMode(idleMode, {});
+  commit();
+}
 
 export const cutToolMode: InteractionMode = {
   onMouseDown(e, ctx) {
     if (e.button !== 0) return;
-    const { editor, overlays, snapshot, commit } = ctx;
     const state = ctx.modeState as CutToolState;
     if (state.nodeId === NULL_ID || state.axis === null) return;
-
-    snapshot();
-    if (state.axis === 'quadrant') {
-      editor.split_face_into_quadrant_n(state.nodeId, state.numCuts + 1);
-    } else if (state.numCuts > 1) {
-      editor.split_face_into_n(state.nodeId, state.axis, state.numCuts + 1);
-    } else if (state.ratio !== null) {
-      editor.split_face_at(state.nodeId, state.axis, state.ratio);
+    const frame = ctx.renderer.getFrameById(state.nodeId);
+    // A single cut already follows the mouse: cut at once. Several cuts (or a
+    // grid) wait for the release, and dragging meanwhile moves them all.
+    if (!frame || (state.axis !== 'quadrant' && state.numCuts === 1)) {
+      commitCuts(ctx, state);
+      return;
     }
-    overlays.splitPreview = null;
-    ctx.setMode(idleMode, {});
-    commit();
+    const { relX, relY } = ctx.toSpread(e);
+    state.press = { x: relX, y: relY, frameRect: frame.rect };
+    state.dragX = 0;
+    state.dragY = 0;
+    state.squeeze = e.shiftKey;
   },
 
   onMouseMove(e, ctx) {
@@ -1251,6 +1204,24 @@ export const cutToolMode: InteractionMode = {
     const { sr, relX, relY } = toSpread(e);
 
     editor.set_mouse_pos(relX, relY);
+
+    if (state.press) {
+      // Held: the drag shifts all cuts (Shift: crowds them toward the drag).
+      // Within SNAP_PX of the press they stay equal; Alt turns that off.
+      const SNAP_PX = 8;
+      const { x, y, frameRect } = state.press;
+      let px = relX - x, py = relY - y;
+      if (!e.altKey) {
+        if (Math.abs(px) < SNAP_PX) px = 0;
+        if (Math.abs(py) < SNAP_PX) py = 0;
+      }
+      state.dragX = px / frameRect.w;
+      state.dragY = py / frameRect.h;
+      state.squeeze = e.shiftKey;
+      overlays.splitPreview = cutPreview(state, frameRect);
+      redraw();
+      return;
+    }
 
     const nodeId = editor.hit_test(relX, relY, sr.w, sr.h);
     state.nodeId = nodeId;
@@ -1277,7 +1248,7 @@ export const cutToolMode: InteractionMode = {
     if (nearCenterX && nearCenterY) {
       state.axis  = 'quadrant';
       state.ratio = 0.5;
-      overlays.splitPreview = { frameRect: frame.rect, axis: 'quadrant', ratio: 0.5, numCuts: state.numCuts };
+      overlays.splitPreview = cutPreview(state, frame.rect);
       canvasEl.style.cursor = 'crosshair';
     } else {
       const axis = editor.split_axis_hint_for(nodeId, sr.w, sr.h) as 'v' | 'h';
@@ -1310,16 +1281,22 @@ export const cutToolMode: InteractionMode = {
 
       state.axis  = axis;
       state.ratio = ratio;
-      overlays.splitPreview = { frameRect: frame.rect, axis, ratio, numCuts: state.numCuts };
+      overlays.splitPreview = cutPreview(state, frame.rect);
       canvasEl.style.cursor = axis === 'v' ? 'col-resize' : 'row-resize';
     }
     redraw();
   },
 
-  onMouseUp(_e, _ctx) {},
+  onMouseUp(_e, ctx) {
+    const state = ctx.modeState as CutToolState;
+    if (state.press) commitCuts(ctx, state);
+  },
 
   onMouseLeave(_e, ctx) {
-    // Don't exit the tool when leaving the canvas; just clear the preview
+    // A held drag ends like a release; otherwise stay in the tool and just
+    // clear the preview.
+    const state = ctx.modeState as CutToolState;
+    if (state.press) { commitCuts(ctx, state); return; }
     ctx.overlays.splitPreview = null;
     ctx.redraw();
   },
@@ -1329,10 +1306,7 @@ export const cutToolMode: InteractionMode = {
     const state = ctx.modeState as CutToolState;
     if (e.deltaY < 0) state.numCuts = Math.min(state.numCuts + 1, 12);
     else              state.numCuts = Math.max(1, state.numCuts - 1);
-    if (ctx.overlays.splitPreview) {
-      ctx.overlays.splitPreview = { ...ctx.overlays.splitPreview, numCuts: state.numCuts };
-    }
-    ctx.redraw();
+    refreshCutPreview(ctx, state);
   },
 
   onKeyDown(e, ctx) {
@@ -1341,10 +1315,7 @@ export const cutToolMode: InteractionMode = {
     e.preventDefault();
     const state = ctx.modeState as CutToolState;
     state.numCuts = Math.min(digit, 12);
-    if (ctx.overlays.splitPreview) {
-      ctx.overlays.splitPreview = { ...ctx.overlays.splitPreview, numCuts: state.numCuts };
-    }
-    ctx.redraw();
+    refreshCutPreview(ctx, state);
   },
 };
 

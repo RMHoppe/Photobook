@@ -489,9 +489,10 @@ export interface Overlays {
 
 export interface SplitPreview {
   frameRect: Rect;
-  axis: 'v' | 'h' | 'quadrant';
-  ratio: number;
-  numCuts: number;
+  /** Vertical cut lines, as fractions of the frame width. */
+  xs: number[];
+  /** Horizontal cut lines, as fractions of the frame height. */
+  ys: number[];
 }
 
 export interface SwapOverlay {
