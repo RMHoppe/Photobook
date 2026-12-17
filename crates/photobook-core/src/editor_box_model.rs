@@ -670,13 +670,13 @@ impl PhotobookEditor {
     /// background border that keeps the grid's gaps visible around it —
     /// - a side with a negative margin: the gap there (twice the widest
     ///   neighbouring half-gap);
-    /// - an inner side (facing another selected frame): the whole gap to it,
-    ///   so the gap between two grown selected frames stays open where it
-    ///   runs over the frames below. Both frames' borders span it and
-    ///   overlap: borders that only met in the middle would leave an
-    ///   antialiased seam the frames below show through;
-    /// - another side that faces frames: its own half-gap (inside the grid
-    ///   it only covers the gap itself);
+    /// - every other side that faces frames, inner sides included: the whole
+    ///   gap there (its own half-gap plus the neighbour's). Beside its
+    ///   neighbour the border just fills the gap; where the frame has grown
+    ///   past it (the gap between two grown selected frames, a pinwheel arm
+    ///   that ends early) it keeps the gap open over the frame below. Two
+    ///   selected neighbours' borders overlap in their gap, so there is no
+    ///   antialiased seam between them;
     /// - a side on the spread boundary: none.
     /// A frame that does not grow gets no background border. Frames with a
     /// coloured border are left alone. Frames that get a background border
@@ -916,10 +916,13 @@ impl PhotobookEditor {
                     .map(|o| o.half_gap).fold(0.0f32, f32::max);
                 if outer && e.half_gap < 0.0 {
                     2.0 * nb(false)
-                } else if !outer {
-                    (e.half_gap + nb(true)).max(0.0)
                 } else {
-                    e.half_gap.max(0.0)
+                    // The whole gap, not just this side's half: where the
+                    // frame has grown past its neighbour along this side (a
+                    // pinwheel arm ending early) it faces another frame,
+                    // which keeps no half-gap of its own here. Beside the
+                    // neighbour the border ends at the neighbour's edge.
+                    (e.half_gap + nb(!outer)).max(0.0)
                 }
             });
     Some((fid, widths))
@@ -994,6 +997,36 @@ mod tests {
         }
     }
 
+    /// A pinwheel's centre grown down over the bottom arm: its left side
+    /// keeps a margin ≥ 0, but past the end of the left arm it faces the
+    /// bottom arm, so its border must be the whole gap, not its own half.
+    #[test]
+    fn grown_pinwheel_centre_keeps_the_whole_gap_beside_a_short_arm() {
+        use crate::grid_layout::NewFrame;
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 0.0);
+        let (a, b) = (1.0 / 3.0, 2.0 / 3.0);
+        let layout = &mut ed.doc.current_spread_mut().layout;
+        *layout = GridLayout::new();
+        let f0 = *layout.faces.keys().next().unwrap();
+        let frames: Vec<NewFrame> = [
+            (a, a, b, b),       // centre
+            (0.0, 0.0, b, a),   // top-left arm
+            (b, 0.0, 1.0, b),   // top-right arm
+            (a, b, 1.0, 1.0),   // bottom-right arm
+            (0.0, a, a, 1.0),   // bottom-left arm
+        ].iter().map(|&(left, top, right, bottom)| NewFrame {
+            left, top, right, bottom, half_gaps: [2.0; 4],
+            image: Default::default(), box_model: Default::default(), z_index: 0,
+        }).collect();
+        let ids = layout.replace_faces(&[f0], &frames);
+        let centre = ids[0];
+        ed.select_face(centre);
+        ed.set_selection_outer_margins(r#"{"top":null,"right":null,"bottom":-10,"left":null}"#);
+        assert!(ed.apply_auto_background_borders());
+        let b = &ed.doc.current_spread().layout.faces[&centre].box_model.border;
+        assert_eq!([b.width_top, b.width_right, b.width_bottom, b.width_left], [4.0; 4]);
+    }
+
     #[test]
     fn rectangular_selections() {
         let (mut ed, ids) = grid3();
@@ -1049,9 +1082,8 @@ mod tests {
     }
 
     /// Middle row's left and centre frames grown upwards: every side facing
-    /// frames gets a background border — the grown sides and the inner side
-    /// between them the whole gap, the others their own half-gap — so the
-    /// gap between them stays open over the top row.
+    /// frames gets a background border as wide as the gap there, so the gap
+    /// between them stays open over the top row.
     #[test]
     fn grown_selection_borders_its_inner_sides_too() {
         let (mut ed, ids) = grid3();
@@ -1062,8 +1094,8 @@ mod tests {
         assert!(ed.apply_auto_background_borders());
         let layout = &ed.doc.current_spread().layout;
         let w = |id: FaceId| { let b = &layout.faces[&id].box_model.border; [b.width_top, b.width_right, b.width_bottom, b.width_left] };
-        assert_eq!(w(ml), [4.0, 4.0, 2.0, 0.0], "top: gap, right: inner gap, bottom: half-gap, left: page edge");
-        assert_eq!(w(mc), [4.0, 2.0, 2.0, 4.0]);
+        assert_eq!(w(ml), [4.0, 4.0, 4.0, 0.0], "top, right (inner), bottom: the gap; left: page edge");
+        assert_eq!(w(mc), [4.0; 4]);
         assert!(!layout.faces[&tc].box_model.border.any_nonzero());
 
         // Back to positive margins: nothing grows, the borders go.
