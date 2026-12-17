@@ -42,7 +42,26 @@
 | Scroll wheel (cut tool active) | Increase / decrease the number of cuts |
 | Press and drag (several cuts) | Shift all cuts; with `Shift`, crowd them toward the drag |
 | `T` | Enter text placement mode |
+| `S` | Toggle swap tool |
 | `Alt` (hold) | Temporarily enable swap mode — drag from one frame to another to swap images |
+| `M` | Toggle margin edit tool |
+
+## Frame tools
+
+These work on the selected frames, like the buttons below the canvas.
+
+| Shortcut | Action |
+|----------|--------|
+| `Shift+H` | Mirror left / right |
+| `Shift+V` | Mirror top / bottom |
+| `R` | Rotate 90° clockwise |
+| `Shift+R` | Rotate 90° counter-clockwise |
+| `D` | Distribute frames horizontally |
+| `Shift+D` | Distribute frames vertically |
+| `E` | Clear all transformations |
+| `O` | Set outer frame margins |
+| `G` | Set inner frame gaps |
+| `X` | Randomize layout |
 
 ## Selection
 

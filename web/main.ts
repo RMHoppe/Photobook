@@ -1902,6 +1902,37 @@ document.getElementById('btn-randomize-layout')!.addEventListener('click', () =>
 // Keyboard events
 // ---------------------------------------------------------------------------
 
+/** Canvas toolbar hotkeys: the typed key in lower case, `shift+` for the
+ *  Shift variant. A hotkey presses its button, so it does exactly what the
+ *  click does, and nothing while the button is disabled. Keep the buttons'
+ *  titles and web/docs/shortcuts.md in step. */
+const TOOL_HOTKEYS: Record<string, string> = {
+  'k':       'btn-cut-tool',
+  's':       'btn-swap-tool',
+  'shift+h': 'btn-flip-h',
+  'shift+v': 'btn-flip-v',
+  'r':       'btn-rotate-cw',
+  'shift+r': 'btn-rotate-ccw',
+  'd':       'btn-distribute-h',
+  'shift+d': 'btn-distribute-v',
+  'e':       'btn-clear-gaps',
+  'o':       'btn-outer-margin',
+  'm':       'btn-margin-edit',
+  'g':       'btn-inner-gap',
+  'x':       'btn-randomize-layout',
+};
+
+/** The toolbar button `e` presses, if any: only without Ctrl/Cmd/Alt, not on
+ *  auto-repeat, outside form fields and modal dialogs, and not mid-drag. */
+function toolHotkeyButton(e: KeyboardEvent): HTMLButtonElement | null {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return null;
+  if (currentMode !== idleMode && currentMode !== cutToolMode && currentMode !== textPlaceMode) return null;
+  if ((e.target as HTMLElement).closest?.('input, textarea, select, [contenteditable]')) return null;
+  if (!startScreenEl.hidden || document.querySelector('dialog[open]')) return null;
+  const id = TOOL_HOTKEYS[(e.shiftKey ? 'shift+' : '') + e.key.toLowerCase()];
+  return id ? document.getElementById(id) as HTMLButtonElement : null;
+}
+
 document.addEventListener('keydown', (e) => {
   // Save / Save As work everywhere (and keep the browser's "Save page" away).
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
@@ -1976,26 +2007,16 @@ document.addEventListener('keydown', (e) => {
     if (e.defaultPrevented) return;
   }
 
+  const toolBtn = toolHotkeyButton(e);
+  if (toolBtn) {
+    if (!toolBtn.disabled) toolBtn.click();
+    e.preventDefault();
+    return;
+  }
+
   let handled = true;
 
   switch (e.key) {
-    case 'k':
-    case 'K': {
-      if (currentMode === cutToolMode) {
-        overlays.splitPreview = null;
-        canvasEl.style.cursor = 'default';
-        setMode(idleMode, {});
-        updateCutToolButton(false);
-      } else {
-        if (_swapToolActive) updateSwapToolButton(false);
-        setMarginEdit(false);
-        setMode(cutToolMode, { numCuts: 1, nodeId: NULL_ID, axis: null, ratio: null });
-        canvasEl.style.cursor = 'crosshair';
-        updateCutToolButton(true);
-      }
-      redraw();
-      break;
-    }
     case 'n':
     case 'N': {
       undoManager.snapshot();
