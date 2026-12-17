@@ -46,7 +46,7 @@ Each side can have a border of its own width (mm) and colour. Toggle each side o
 | Centred | Border straddles the edge |
 | Outside | Border draws outside the frame |
 
-**Fill** chooses what the border shows: its **Colour**, or the **Page background** (the paper, page colour and background photo under it), as if the border cut a gap into the frames below. The margin edit tool sets page-background borders automatically; you can change or remove them here like any border. The CEWE export draws a page-background border in the colour of the page under the frame.
+**Fill** chooses what the border shows: its **Colour**, or the **Page background** (the paper, page colour and background photo under it), as if the border cut a gap into the frames below. The margin edit tool sets page-background borders automatically; you can change or remove them here like any border. The CEWE export rebuilds a page-background border from the page colour and background photo under it (a rotated frame shows the page colour only).
 
 ## Corner radius
 

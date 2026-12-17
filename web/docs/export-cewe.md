@@ -39,7 +39,8 @@ CEWE books have at least 26 pages and grow in steps of 4. The export fills any s
 | --- | --- |
 | Frames and photos, including pan and zoom | Photo frames with the same crop |
 | Frame rotation, opacity | Rotation, transparency |
-| Borders (inner, centred, outer) | Border. CEWE has one width, so uneven borders use the widest side. |
+| Borders (inner, centred, outer) | Border. CEWE has one width, so a frame with an uneven border round its photo gets a coloured area under it instead: the border is exact, but in CEWE it is a separate area. |
+| Page-background borders | An area under the frame showing the page colour and background photo, exact. On a rotated frame only the page colour. |
 | Rounded corners | Round corners |
 | Drop shadows | Shadows, always black |
 | Text: font, size, colour, bold/italic/underline, alignment, line height | Text box. CEWE uses the font if it is installed. |

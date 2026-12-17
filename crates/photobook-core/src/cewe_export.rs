@@ -442,12 +442,50 @@ fn empty_text_html() -> &'static str {
 /// A page-filling colour: an empty text box with that background colour,
 /// the only CEWE element that paints an arbitrary colour.
 fn colour_area(color: &str, x0: f32, x1: f32, y0: f32, y1: f32, z: u32) -> Option<String> {
+    if parse_hex_color(color).unwrap_or(WHITE) == WHITE { return None; } // CEWE's default paper
+    Some(colour_area_xml(color, &position_xml(x0, y0, x1 - x0, y1 - y0, 0.0, z), "<decoration/>"))
+}
+
+/// A colour area (see `colour_area`) at `position` with `decoration`.
+fn colour_area_xml(color: &str, position: &str, decoration: &str) -> String {
     let (r, g, b) = parse_hex_color(color).unwrap_or(WHITE);
-    if (r, g, b) == WHITE { return None; } // CEWE's default paper
     let argb_int = 0xFF00_0000u32 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
-    Some(format!(
-        r##"<area areatype="textarea" backgroundcolor="{}">{}<decoration/><text applySpotColor="0" areaTextType="content"><![CDATA[{}]]><outline width="0"/><textFormat Alignment="ALIGNTOP,ALIGNLEFT" IndentMargin="0" VerticalIndentMargin="0" backgroundColor="#00000000" font="Noto Sans,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1" foregroundColor="#ff000000" hasOutline="0" hyphenation="0" letterSpacing="0" lineHeight="100"/></text></area>"##,
-        argb_int, position_xml(x0, y0, x1 - x0, y1 - y0, 0.0, z), empty_text_html()))
+    format!(
+        r##"<area areatype="textarea" backgroundcolor="{}">{position}{decoration}<text applySpotColor="0" areaTextType="content"><![CDATA[{}]]><outline width="0"/><textFormat Alignment="ALIGNTOP,ALIGNLEFT" IndentMargin="0" VerticalIndentMargin="0" backgroundColor="#00000000" font="Noto Sans,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1" foregroundColor="#ff000000" hasOutline="0" hyphenation="0" letterSpacing="0" lineHeight="100"/></text></area>"##,
+        argb_int, empty_text_html())
+}
+
+/// An image area showing photo file `name` through `cutout` (left, top, scale).
+fn image_area_xml(position: &str, decoration: &str, name: &str, (cl, ct, cs): (f32, f32, f32)) -> String {
+    format!(r#"<area areatype="imagearea">{position}{decoration}<image filename="safecontainer:/{}" useABK="0"><cutout left="{}" scale="{}" top="{}"/></image></area>"#,
+        esc(name), num(cl), num(cs), num(ct))
+}
+
+/// What a page shows under its frames, in CEWE coordinates, as
+/// `spread_areas` writes it: per page its colour (white without one), then
+/// its background photo. A background border is rebuilt from these.
+enum PagePiece {
+    Colour { x: (f32, f32), color: String },
+    Photo { x: (f32, f32), name: String, cutout: (f32, f32, f32), opacity: f32 },
+}
+
+/// A CEWE-space rectangle: x0, y0, x1, y1.
+type Span4 = (f32, f32, f32, f32);
+
+fn intersect4(a: Span4, b: Span4) -> Option<Span4> {
+    let r = (a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3));
+    (r.2 > r.0 + 1e-4 && r.3 > r.1 + 1e-4).then_some(r)
+}
+
+/// Decoration of one piece of a split frame: corner radii (ours, mm, TL TR
+/// BR BL), an optional shadow and opacity; no border.
+fn piece_decoration(radii: [f32; 4], shadow: Option<&crate::layout::Shadow>, opacity: f32,
+                    scale: f32, warn: &mut Warnings) -> String {
+    let mut bm = BoxModel { opacity, ..BoxModel::default() };
+    let b = &mut bm.border;
+    [b.radius_tl, b.radius_tr, b.radius_br, b.radius_bl] = radii;
+    if let Some(s) = shadow { bm.shadow = s.clone(); }
+    decoration_xml(&bm, scale, warn)
 }
 
 /// All areas of one of our spreads, placed by `pl`. `halves` are the CEWE
@@ -457,20 +495,26 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
     let mut areas = Vec::new();
     let (y0, y1) = (pl.y.lo, pl.y.hi);
     let single = spread.kind.is_single_page();
+    let span_x = |span: BgSpan| match span {
+        BgSpan::Left => halves[0],
+        BgSpan::Right => halves[1],
+        BgSpan::Spread => (halves[0].0, halves[1].1),
+    };
 
     // Background colours (`bg_fills_mm`: one per page, one on a single-page
     // spread), on the page's CEWE range; never on an endpaper blank.
-    for fill in doc.bg_fills_mm(spread_idx, doc.bleed_mm) {
-        if !fill.printed { continue }
-        let (a, b) = match fill.span {
-            BgSpan::Left => halves[0],
-            BgSpan::Right => halves[1],
-            BgSpan::Spread => (halves[0].0, halves[1].1),
-        };
+    let fills: Vec<_> = doc.bg_fills_mm(spread_idx, doc.bleed_mm).into_iter().filter(|f| f.printed).collect();
+    for fill in &fills {
+        let (a, b) = span_x(fill.span);
         if let Some(xml) = colour_area(&fill.color, a, b, y0, y1, 1 + areas.len() as u32) {
             areas.push(Area { z: 1 + areas.len() as u32, xml });
         }
     }
+    let mut page: Vec<PagePiece> = (if single { vec![BgSpan::Spread] } else { vec![BgSpan::Left, BgSpan::Right] })
+        .into_iter().map(|span| PagePiece::Colour {
+            x: span_x(span),
+            color: fills.iter().find(|f| f.span == span).map_or_else(|| "#ffffff".to_string(), |f| f.color.clone()),
+        }).collect();
 
     // Background photos.
     for bg in &spread.bg_images {
@@ -490,6 +534,7 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
         areas.push(Area { z, xml: format!(
             r#"<area areatype="imagebackgroundarea">{}<decoration{alpha}/><imagebackground backgroundPosition="{pos}" filename="safecontainer:/{}" useABK="0"><cutout left="{}" scale="{}" top="{}"/></imagebackground></area>"#,
             position_xml(a, y0, b - a, y1 - y0, 0.0, z), esc(&name), num(cl), num(cs), num(ct)) });
+        page.push(PagePiece::Photo { x: (a, b), name, cutout: (cl, ct, cs), opacity: bg.opacity });
     }
 
     // Frames, lowest z first (as the PDF paints them).
@@ -499,41 +544,123 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
         .filter_map(|(id, r)| Some((spread.layout.faces.get(&id)?.z_index, id, Rect::new(r.x + pl.layout_x, r.y, r.w, r.h))))
         .collect();
     frames.sort_by_key(|(z, id, _)| (*z, *id));
+    let n_frames = frames.len() as u32;
     for (i, (_, face_id, r)) in frames.into_iter().enumerate() {
         let face = &spread.layout.faces[&face_id];
+        let bm = &face.box_model;
         if r.x + r.w <= pl.printed.0 + SNAP_MM || r.x >= pl.printed.1 - SNAP_MM { continue }
-        let (x0, x1) = pl.x.span(r.x, r.x + r.w);
-        let (x0, x1) = (x0.max(pl.clip.0), x1.min(pl.clip.1));
-        let (fy0, fy1) = pl.y.span(r.y, r.y + r.h);
-        let (w, h) = (x1 - x0, fy1 - fy0);
-        if w <= 0.0 || h <= 0.0 { continue }
-        let scale = pl.x.slope_at(r.x + r.w / 2.0).min(pl.y.slope_at(r.y + r.h / 2.0));
-        let z = 100 + i as u32;
-        let image = match face.image.image_id.as_deref() {
-            Some(id) => match ctx.cutout(&face.image, w, h) {
-                Some((cl, ct, cs)) => {
-                    let name = ctx.file_for(id);
-                    format!(r#"<image filename="safecontainer:/{}" useABK="0"><cutout left="{}" scale="{}" top="{}"/></image>"#,
-                        esc(&name), num(cl), num(cs), num(ct))
-                }
-                None => String::new(),
-            },
-            None => String::new(),
+        // Our rect (mm) → CEWE x0, y0, x1, y1, clipped at an endpaper's fold.
+        let map = |q: Rect| -> Option<Span4> {
+            let (x0, x1) = pl.x.span(q.x, q.x + q.w);
+            let (x0, x1) = (x0.max(pl.clip.0), x1.min(pl.clip.1));
+            let (y0, y1) = pl.y.span(q.y, q.y + q.h);
+            (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
         };
-        // CEWE borders can't show the page: a background border takes the
-        // colour of the page under the frame's centre (white without one).
-        let mut bm = std::borrow::Cow::Borrowed(&face.box_model);
-        if bm.border.background && bm.border.any_nonzero() {
-            let cx = r.x + r.w / 2.0;
-            let page = doc.bg_fills_mm(spread_idx, 0.0).into_iter()
-                .find(|f| f.printed && cx >= f.rect.x && cx <= f.rect.x + f.rect.w)
-                .map_or_else(|| "#ffffff".to_string(), |f| f.color);
-            ctx.warn.add("Background borders use the page colour in CEWE");
-            bm.to_mut().border.color = page;
+        let Some(frame) = map(r) else { continue };
+        let (x0, fy0, w, h) = (frame.0, frame.1, frame.2 - frame.0, frame.3 - frame.1);
+        let scale = pl.x.slope_at(r.x + r.w / 2.0).min(pl.y.slope_at(r.y + r.h / 2.0));
+        // Ten z slots per frame: its pieces when it is split (see below).
+        let z = 100 + 10 * i as u32;
+        let rot_cw = -bm.face_rotation_deg;
+        let photo = match face.image.image_id.as_deref() {
+            Some(id) => ctx.cutout(&face.image, w, h).map(|c| (ctx.file_for(id), c)),
+            None => None,
+        };
+
+        // CEWE borders have one width and one colour. A border that shows the
+        // page, or an uneven one round a photo, is built from pieces instead:
+        // an underlay over the ring's outer shape (the border colour, or what
+        // the page shows there), with the photo above it, borderless, over
+        // the part of the frame the ring leaves.
+        let b = &bm.border;
+        let shapes = bm.shapes(r, 1.0);
+        let (wt, wr, wb, wl) = b.side_widths();
+        let uneven = [wr, wb, wl].iter().any(|s| (s - wt).abs() > 0.01);
+        let split = shapes.border.filter(|_| b.background
+            || (uneven && photo.is_some() && face.image.object_fit != ObjectFit::Contain && bm.opacity >= 0.999));
+        let Some(ring) = split else {
+            let image = photo.map_or_else(String::new, |(name, (cl, ct, cs))| format!(
+                r#"<image filename="safecontainer:/{}" useABK="0"><cutout left="{}" scale="{}" top="{}"/></image>"#,
+                esc(&name), num(cl), num(cs), num(ct)));
+            let deco = decoration_xml(bm, scale, &mut ctx.warn);
+            areas.push(Area { z, xml: format!(r#"<area areatype="imagearea">{}{deco}{image}</area>"#,
+                position_xml(x0, fy0, w, h, rot_cw, z)) });
+            continue;
+        };
+
+        // A piece's position: CEWE turns each area about its own centre, so
+        // the piece's centre is turned about the frame's (as ours turns).
+        let (fcx, fcy) = (x0 + w / 2.0, fy0 + h / 2.0);
+        let (sin, cos) = rot_cw.to_radians().sin_cos();
+        let place = |q: Span4, z: u32| {
+            let (dx, dy) = ((q.0 + q.2) / 2.0 - fcx, (q.1 + q.3) / 2.0 - fcy);
+            let (cx, cy) = (fcx + dx * cos - dy * sin, fcy + dx * sin + dy * cos);
+            let (qw, qh) = (q.2 - q.0, q.3 - q.1);
+            position_xml(cx - qw / 2.0, cy - qh / 2.0, qw, qh, rot_cw, z)
+        };
+        let Some(under) = map(ring.outer.rect()) else { continue };
+        // A piece's rounded corners: those it shares with the underlay.
+        let corners = |q: Span4| -> [f32; 4] {
+            let at = |a: f32, b: f32| (a - b).abs() < 1e-3;
+            let [tl, tr, br, bl] = ring.outer.radii;
+            [(at(q.0, under.0) && at(q.1, under.1), tl), (at(q.2, under.2) && at(q.1, under.1), tr),
+             (at(q.2, under.2) && at(q.3, under.3), br), (at(q.0, under.0) && at(q.3, under.3), bl)]
+                .map(|(on, r)| if on { r } else { 0.0 })
+        };
+        let shadow = Some(&bm.shadow);
+        // Each piece takes the next of the frame's z slots.
+        let mut k = 0;
+        let mut next_z = || { k += 1; z + k - 1 };
+        let rotated = rot_cw.rem_euclid(360.0).min(360.0 - rot_cw.rem_euclid(360.0)) > 0.01;
+        if !b.background {
+            let deco = piece_decoration(ring.outer.radii, shadow, bm.opacity, scale, &mut ctx.warn);
+            let zk = next_z();
+            areas.push(Area { z: zk, xml: colour_area_xml(&b.color, &place(under, zk), &deco) });
+        } else if rotated {
+            // A turned piece would turn the page's photo with it: one
+            // colour, the page's under the frame's centre.
+            let colour = page.iter().find_map(|p| match p {
+                PagePiece::Colour { x, color } if fcx >= x.0 && fcx <= x.1 => Some(color.clone()),
+                _ => None,
+            }).unwrap_or_else(|| "#ffffff".to_string());
+            let exact = page.iter().all(|p| match p {
+                PagePiece::Colour { x, color } => *color == colour || intersect4(under, (x.0, y0, x.1, y1)).is_none(),
+                PagePiece::Photo { x, .. } => intersect4(under, (x.0, y0, x.1, y1)).is_none(),
+            });
+            if !exact { ctx.warn.add("A rotated frame's background border shows the page colour only in CEWE"); }
+            let deco = piece_decoration(ring.outer.radii, shadow, bm.opacity, scale, &mut ctx.warn);
+            let zk = next_z();
+            areas.push(Area { z: zk, xml: colour_area_xml(&colour, &place(under, zk), &deco) });
+        } else {
+            // What the page shows under the ring: its colours (with the
+            // shadow), then its background photo over the same rect.
+            for p in &page {
+                let x = match p { PagePiece::Colour { x, .. } | PagePiece::Photo { x, .. } => *x };
+                let Some(q) = intersect4(under, (x.0, y0, x.1, y1)) else { continue };
+                let zk = next_z();
+                let xml = match p {
+                    PagePiece::Colour { color, .. } => {
+                        let deco = piece_decoration(corners(q), shadow, bm.opacity, scale, &mut ctx.warn);
+                        colour_area_xml(color, &place(q, zk), &deco)
+                    }
+                    PagePiece::Photo { name, cutout: (cl, ct, cs), opacity, .. } => {
+                        // The background's pixels stay put: shift the cutout
+                        // by the piece's offset in the background's area.
+                        let deco = piece_decoration(corners(q), None, opacity * bm.opacity, scale, &mut ctx.warn);
+                        image_area_xml(&place(q, zk), &deco, name, (cl - u(q.0 - x.0), ct - u(q.1 - y0), *cs))
+                    }
+                };
+                areas.push(Area { z: zk, xml });
+            }
         }
-        let deco = decoration_xml(&bm, scale, &mut ctx.warn);
-        areas.push(Area { z, xml: format!(r#"<area areatype="imagearea">{}{deco}{image}</area>"#,
-            position_xml(x0, fy0, w, h, -face.box_model.face_rotation_deg, z)) });
+        // The photo over what the ring leaves of the frame: the frame for an
+        // outer ring, else the ring's inside. Its pixels stay where they were.
+        let inside = if b.position == BorderPosition::Outer { shapes.clip } else { ring.inner };
+        if let (Some((name, (cl, ct, cs))), Some(q)) = (photo, map(inside.rect()).filter(|_| !inside.is_empty())) {
+            let deco = piece_decoration(inside.radii, None, bm.opacity, scale, &mut ctx.warn);
+            let zk = next_z();
+            areas.push(Area { z: zk, xml: image_area_xml(&place(q, zk), &deco, &name, (cl - u(q.0 - x0), ct - u(q.1 - fy0), cs)) });
+        }
     }
 
     // Text, above everything (as in the editor).
@@ -542,7 +669,7 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
         let cx = t.x_mm + l.w_mm / 2.0;
         if cx < pl.printed.0 || cx > pl.printed.1 { continue }
         if t.content.trim().is_empty() { continue }
-        let z = 1000 + i as u32;
+        let z = (100 + 10 * n_frames).max(1000) + i as u32;
         let xml = text_area(t, pl, ctx, z);
         areas.push(Area { z, xml });
     }
@@ -823,6 +950,148 @@ mod tests {
         // The last spread's left page is the book's last page (pagenr 26).
         let last = out.mcf.find("pagenr=\"26\"").unwrap();
         assert!(out.mcf[last..].find("imagearea").unwrap() < out.mcf[last..].find("</page>").unwrap());
+    }
+
+    /// One `<area>` of an export, read back: type, position (left, top,
+    /// width, height) and cutout (left, top, scale) in 0.1 mm, photo file,
+    /// colour (CEWE's ARGB integer).
+    #[derive(Debug)]
+    struct ReadArea { kind: String, pos: [f32; 4], cut: Option<[f32; 3]>, file: Option<String>, color: Option<u32> }
+
+    fn attr(s: &str, key: &str) -> Option<String> {
+        let k = format!(" {key}=\"");
+        let i = s.find(&k)? + k.len();
+        Some(s[i..i + s[i..].find('"')?].to_string())
+    }
+
+    /// The areas of normal page `nr`, in paint order.
+    fn page_areas(mcf: &str, nr: u32) -> Vec<ReadArea> {
+        let start = mcf.find(&format!(r#"pagenr="{nr}" "#)).unwrap();
+        let end = start + mcf[start..].find("</page>").unwrap();
+        let f = |s: &str, k: &str| attr(s, k).unwrap().parse::<f32>().unwrap();
+        mcf[start..end].split("<area ").skip(1).map(|a| {
+            let a = format!(" {a}");
+            let p = &a[a.find("<position").unwrap()..];
+            ReadArea {
+                kind: attr(&a, "areatype").unwrap(),
+                pos: [f(p, "left"), f(p, "top"), f(p, "width"), f(p, "height")],
+                cut: a.find("<cutout").map(|i| { let c = &a[i..]; [f(c, "left"), f(c, "top"), f(c, "scale")] }),
+                file: attr(&a, "filename").map(|s| s.trim_start_matches("safecontainer:/").to_string()),
+                color: attr(&a, "backgroundcolor").map(|s| s.parse().unwrap()),
+            }
+        }).collect()
+    }
+
+    fn close4(a: [f32; 4], b: [f32; 4]) -> bool { a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05) }
+
+    /// A book of the test product's page size (so CEWE positions equal
+    /// ours) whose content spread holds two frames side by side, the left
+    /// one 10 mm from the page edges and showing `p.jpg`. Returns the
+    /// editor, the spread index and the left frame.
+    fn two_frames() -> (PhotobookEditor, usize, crate::grid_layout::FaceId) {
+        let mut ed = PhotobookEditor::new(270.0, 205.0, 3.0);
+        let si = ed.doc.spreads.iter().position(|s| s.kind == SpreadKind::Content).unwrap();
+        ed.doc.current_spread = si;
+        ed.doc.current_spread_mut().layout = crate::grid_layout::GridLayout::new();
+        let root = *ed.doc.current_spread().layout.faces.keys().next().unwrap();
+        assert!(ed.split_face_at(root, "v", 0.5));
+        let layout = &ed.doc.current_spread().layout;
+        let left = *layout.faces.keys()
+            .min_by(|a, b| layout.face_rect(**a).unwrap().0.total_cmp(&layout.face_rect(**b).unwrap().0)).unwrap();
+        ed.select_face(left);
+        ed.set_selection_outer_margins(r#"{"top":10,"right":null,"bottom":10,"left":10}"#);
+        ed.doc.current_spread_mut().layout.faces.get_mut(&left).unwrap().image.place("p.jpg");
+        (ed, si, left)
+    }
+
+    /// The left frame's rect (mm) and the export's areas on its page (2).
+    fn export_left(ed: &PhotobookEditor, si: usize, left: crate::grid_layout::FaceId) -> (Rect, Vec<ReadArea>, Vec<String>) {
+        let r = resolve_frames_mm(&ed.doc.spreads[si].layout, 540.0, 205.0, 3.0)
+            .into_iter().find(|(id, _)| *id == left).unwrap().1;
+        assert!(r.x > 5.0 && r.y > 5.0, "frame away from the page edges: {r:?}");
+        let sizes: HashMap<String, (u32, u32)> = [("p.jpg".to_string(), (4000, 3000)), ("bg.jpg".to_string(), (6000, 4000))].into();
+        let out = build_mcf(&ed.doc, &sizes, &FontRegistry::new(), &request());
+        assert!(!out.mcf[out.mcf.find(r#"pagenr="2" "#).unwrap()..].split("</page>").next().unwrap().contains("<border "),
+            "no native CEWE border on a split frame");
+        (r, page_areas(&out.mcf, 2), out.warnings)
+    }
+
+    fn border(ed: &mut PhotobookEditor, si: usize, id: crate::grid_layout::FaceId, w: [f32; 4], pos: BorderPosition, background: bool) {
+        let b = &mut ed.doc.spreads[si].layout.faces.get_mut(&id).unwrap().box_model.border;
+        [b.width_top, b.width_right, b.width_bottom, b.width_left] = w;
+        b.position = pos;
+        b.color = "#ff0000".into();
+        b.background = background;
+    }
+
+    /// An uneven coloured border (the margin tool's 4 / 2 / 2 / 4 mm) is an
+    /// underlay of exactly the ring's outer rect under the borderless photo.
+    #[test]
+    fn uneven_border_is_an_underlay_under_the_photo() {
+        let (mut ed, si, left) = two_frames();
+        let (_, plain, _) = export_left(&ed, si, left);
+        let plain_photo = plain.iter().find(|a| a.file.as_deref() == Some("p.jpg")).unwrap();
+        border(&mut ed, si, left, [4.0, 2.0, 2.0, 4.0], BorderPosition::Outer, false);
+        let (r, areas, warnings) = export_left(&ed, si, left);
+        let under = areas.iter().position(|a| a.color == Some(0xFFFF_0000)).expect("red underlay");
+        assert!(close4(areas[under].pos, [u(r.x - 4.0), u(r.y - 4.0), u(r.w + 6.0), u(r.h + 6.0)]), "{:?}", areas[under]);
+        let photo = areas.iter().position(|a| a.file.as_deref() == Some("p.jpg")).unwrap();
+        assert!(under < photo, "underlay below the photo");
+        assert!(close4(areas[photo].pos, plain_photo.pos) && areas[photo].cut == plain_photo.cut, "photo unchanged");
+        assert!(!warnings.iter().any(|w| w.contains("widest side")), "{warnings:?}");
+    }
+
+    /// An inner border shrinks the photo's area; its pixels stay in place.
+    #[test]
+    fn inner_border_keeps_the_photo_in_place() {
+        let (mut ed, si, left) = two_frames();
+        let (_, plain, _) = export_left(&ed, si, left);
+        let p0 = plain.iter().find(|a| a.file.as_deref() == Some("p.jpg")).unwrap();
+        border(&mut ed, si, left, [3.0, 1.0, 1.0, 1.0], BorderPosition::Inner, false);
+        let (r, areas, _) = export_left(&ed, si, left);
+        let p = areas.iter().find(|a| a.file.as_deref() == Some("p.jpg")).unwrap();
+        assert!(close4(p.pos, [u(r.x + 1.0), u(r.y + 3.0), u(r.w - 2.0), u(r.h - 4.0)]), "{p:?}");
+        let (c, c0) = (p.cut.unwrap(), p0.cut.unwrap());
+        assert!((p.pos[0] + c[0] - (p0.pos[0] + c0[0])).abs() < 0.05 && (p.pos[1] + c[1] - (p0.pos[1] + c0[1])).abs() < 0.05);
+        assert_eq!(c[2], c0[2]);
+    }
+
+    /// A background border is rebuilt from what the page shows under its
+    /// ring: the page colours (split at the fold) and the background photo,
+    /// whose pixels line up with the page's background area.
+    #[test]
+    fn background_border_shows_page_colour_and_background_photo() {
+        let (mut ed, si, left) = two_frames();
+        {
+            use crate::page::BackgroundImage;
+            let sp = &mut ed.doc.spreads[si];
+            sp.left_bg = "#00ff00".into();
+            let mut im = ImageContent::default();
+            im.place("bg.jpg");
+            sp.set_bg_image(BackgroundImage { span: BgSpan::Spread, image: im, opacity: 1.0 });
+        }
+        // 2 mm short of the fold, then a 6 mm ring to the right: over the
+        // fold onto the (white) right page.
+        ed.set_selection_outer_margins(r#"{"top":null,"right":2,"bottom":null,"left":null}"#);
+        border(&mut ed, si, left, [0.0, 6.0, 0.0, 0.0], BorderPosition::Outer, true);
+        let (r, areas, warnings) = export_left(&ed, si, left);
+        assert!(r.x + r.w < 270.0 && r.x + r.w + 6.0 > 270.0, "ring crosses the fold: {r:?}");
+        let (x0, x1, y, h) = (u(r.x), u(r.x + r.w + 6.0), u(r.y), u(r.h));
+        let green = areas.iter().position(|a| a.color == Some(0xFF00_FF00) && a.pos[1] > 0.0).expect("green piece, not the page fill");
+        assert!(close4(areas[green].pos, [x0, y, 2700.0 - x0, h]), "{:?}", areas[green]);
+        let white = areas.iter().position(|a| a.color == Some(0xFFFF_FFFF)).expect("white piece");
+        assert!(close4(areas[white].pos, [2700.0, y, x1 - 2700.0, h]), "{:?}", areas[white]);
+        let bg = areas.iter().find(|a| a.kind == "imagebackgroundarea").unwrap();
+        let piece = areas.iter().position(|a| a.kind == "imagearea" && a.file.as_deref() == Some("bg.jpg")).expect("photo piece");
+        let (pp, pc, bc) = (areas[piece].pos, areas[piece].cut.unwrap(), bg.cut.unwrap());
+        assert!(close4(pp, [x0, y, x1 - x0, h]), "{pp:?}");
+        assert!((pp[0] + pc[0] - (bg.pos[0] + bc[0])).abs() < 0.05 && (pp[1] + pc[1] - (bg.pos[1] + bc[1])).abs() < 0.05,
+            "background pixels line up");
+        assert_eq!(pc[2], bc[2]);
+        let photo = areas.iter().position(|a| a.file.as_deref() == Some("p.jpg")).unwrap();
+        assert!(close4(areas[photo].pos, [x0, y, u(r.w), h]));
+        assert!(green < piece && white < piece && piece < photo, "colours, background photo, then the photo");
+        assert!(!warnings.iter().any(|w| w.contains("page colour")), "{warnings:?}");
     }
     /// Export a project file to a CEWE project folder, for checking the
     /// result in CEWE or with cewe2pdf. Env: `CEWE_PROJECT` (.photobook),
