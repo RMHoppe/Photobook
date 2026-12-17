@@ -10,8 +10,9 @@
 // blown up. A browser that rejects or ignores the resize options still ends up
 // within bounds via the same fit step.
 //
-// A HEIC is decoded by libheif (heic.ts) at full size and fitted the same way.
-// When it has a colour profile (iPhones: Display P3) the proxy is re-encoded
+// A HEIC is decoded by the platform's HEVC decoder where there is one
+// (heic-webcodecs.ts, already fitted), else by libheif (heic.ts) at full size
+// and fitted the same way. When it has a colour profile (iPhones: Display P3) the proxy is re-encoded
 // as a JPEG carrying it, so the browser converts its colours as it does for
 // any tagged photo.
 //
@@ -21,7 +22,7 @@
 // the one place where a format chooses its small-proxy source.
 
 import { PROXY_QUALITY } from './constants.js';
-import { decodeHeic, encodeJpeg, heicThumbnailFile, isHeicBlob } from './heic.js';
+import { decodeHeic, encodeJpeg, heicThumbnailFile, isHeicBlob, type HeicDecodeOptions } from './heic.js';
 
 /** Decode `blob` to a bitmap no larger than `maxSide` × `maxSide`. */
 export async function decodeProxy(blob: Blob, maxSide: number): Promise<ImageBitmap> {
@@ -58,13 +59,15 @@ export async function decodeSmallProxy(blob: Blob, maxSide: number): Promise<Ima
 export async function decodeEmbeddedThumbnail(blob: Blob, maxSide: number): Promise<ImageBitmap | null> {
   const thumb = await heicThumbnailFile(blob).catch(() => null);
   if (!thumb) return null;
-  const bitmap = await decodeHeicBytes(thumb, maxSide).catch(() => null);
+  // libheif takes 10–40 ms for it; the hardware decoder's queue may be busy.
+  const bitmap = await decodeHeicBytes(thumb, maxSide, { hardware: false }).catch(() => null);
   if (bitmap && Math.max(bitmap.width, bitmap.height) * 2 < maxSide) { bitmap.close(); return null; }
   return bitmap;
 }
 
-async function decodeHeicBytes(bytes: Uint8Array, maxSide: number): Promise<ImageBitmap> {
-  const { image, icc } = await decodeHeic(bytes);
+/** Decode the HEIC `bytes` to a proxy (see `decodeHeic` for the options). */
+export async function decodeHeicBytes(bytes: Uint8Array, maxSide: number, options?: HeicDecodeOptions): Promise<ImageBitmap> {
+  const { image, icc } = await decodeHeic(bytes, maxSide, options);
   const fitted = await fitWithin(await createImageBitmap(image), maxSide);
   if (!icc) return fitted;
   const jpeg = await encodeJpeg(fitted, PROXY_QUALITY, icc);

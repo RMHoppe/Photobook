@@ -1,21 +1,29 @@
 // heic.ts — HEIC/HEIF photos (iPhones, many Android phones).
 //
 // Only Safari decodes HEIC natively, and the Rust export reads JPEG and PNG,
-// so HEIC photos are decoded here with libheif: the LGPL Emscripten build from
+// so HEIC photos are decoded here: by the platform's HEVC decoder where it can
+// (heic-webcodecs.ts, ~0.1 s), else by libheif, the LGPL Emscripten build from
 // the libheif-js package, copied to web/lib/ by tools/vendor-libs.mjs and
-// loaded on the first HEIC photo (~1.5 MB). Nothing is written to disk:
+// loaded on the first HEIC photo that needs it (~1.5 MB, ~0.8 s per photo; the
+// decode worker shares a photo's tiles across workers, `decodeHeicTiles`).
+// Nothing is written to disk:
 //   - proxies (proxy-decode.ts) are decoded to bitmaps;
 //   - the export (`readPhotoBytes`) gets an in-memory JPEG of the full photo
 //     that carries the photo's ICC profile (iPhones shoot Display P3), so the
 //     Rust pipeline converts its colours like any other JPEG's.
-// libheif applies the HEIF transforms (rotation, mirror, crop), so decoded
+// Both decoders apply the HEIF transforms (rotation, mirror, crop), so decoded
 // pixels are upright and the HEIC's EXIF orientation must be ignored; the
 // transcoded JPEG carries no EXIF.
 //
 // The size, colour profile and EXIF block are read from the file's boxes
-// (`heifInfo`), so dimensions and capture dates need no decode.
+// (`heifInfo`, heif-boxes.ts), so dimensions and capture dates need no decode.
 
 import { readImageSource, type ImageSource } from './types.js';
+import {
+  ascii, boxes, displaySize, itemExtents, itemProperties, itemReferences, itemTypes, readMeta,
+  type Box, type Extent, type ItemProperty,
+} from './heif-boxes.js';
+import { decodeHeicHardware } from './heic-webcodecs.js';
 
 /** Brands of HEIF files with HEVC images. AVIF (also HEIF) is left to the
  *  browser, which decodes it natively. */
@@ -59,64 +67,23 @@ export interface HeifInfo {
  *  after `ftyp`); null when it doesn't or the file isn't a HEIF. */
 export function heifInfo(dv: DataView): HeifInfo | null {
   try {
-    const meta = boxes(dv, 0, dv.byteLength).find(b => b.type === 'meta');
-    if (!meta || meta.end > dv.byteLength) return null;
-    const children = boxes(dv, meta.body + 4, meta.end);   // meta is a FullBox
-    const find = (type: string) => children.find(b => b.type === type);
-
-    const pitm = find('pitm');
-    const primary = pitm ? (dv.getUint8(pitm.body) === 0 ? dv.getUint16(pitm.body + 4) : dv.getUint32(pitm.body + 4)) : 1;
-
-    // Properties of the primary item, in association order.
-    const iprp = find('iprp');
-    const iprpKids = iprp ? boxes(dv, iprp.body, iprp.end) : [];
-    const ipco = iprpKids.find(b => b.type === 'ipco');
-    const props = ipco ? boxes(dv, ipco.body, ipco.end) : [];
-    const own: Box[] = [];
-    for (const ipma of iprpKids.filter(b => b.type === 'ipma')) {
-      const version = dv.getUint8(ipma.body), wide = (dv.getUint32(ipma.body) & 1) !== 0;
-      let p = ipma.body + 4;
-      const count = dv.getUint32(p); p += 4;
-      for (let i = 0; i < count; i++) {
-        const id = version < 1 ? dv.getUint16(p) : dv.getUint32(p);
-        p += version < 1 ? 2 : 4;
-        const n = dv.getUint8(p++);
-        for (let k = 0; k < n; k++) {
-          const index = wide ? dv.getUint16(p) & 0x7FFF : dv.getUint8(p) & 0x7F;
-          p += wide ? 2 : 1;
-          if (id === primary && index > 0 && props[index - 1]) own.push(props[index - 1]);
-        }
-      }
-    }
+    const meta = readMeta(dv);
+    if (!meta) return null;
+    const iprp = meta.find('iprp');
+    const all = iprp ? itemProperties(dv, iprp) : new Map<number, ItemProperty[]>();
+    const own = (all.get(meta.primary) ?? []).map(p => p.box);
 
     const [width, height] = displaySize(dv, own);
 
     // The primary's colour profile, else any ICC profile in the file.
     const isIcc = (b: Box) => b.type === 'colr' && ['prof', 'rICC'].includes(ascii(dv, b.body, 4));
-    const colr = own.find(isIcc) ?? props.find(isIcc);
+    const colr = own.find(isIcc) ?? [...all.values()].flat().map(p => p.box).find(isIcc);
     const icc = colr ? new Uint8Array(dv.buffer.slice(dv.byteOffset + colr.body + 4, dv.byteOffset + colr.end)) : null;
 
-    return { width, height, icc, exif: exifRange(dv, find('iinf'), find('iloc')) };
+    return { width, height, icc, exif: exifRange(dv, meta.find('iinf'), meta.find('iloc')) };
   } catch {
     return null;   // truncated or malformed boxes
   }
-}
-
-/** An item's size as displayed, from its properties (`ispe`, then `clap`
- *  and `irot` in association order); 0 × 0 when not recorded. */
-function displaySize(dv: DataView, own: Box[]): [number, number] {
-  let width = 0, height = 0;
-  const ispe = own.find(b => b.type === 'ispe');
-  if (ispe) { width = dv.getUint32(ispe.body + 4); height = dv.getUint32(ispe.body + 8); }
-  for (const b of own) {
-    if (b.type === 'clap') {
-      const frac = (off: number) => { const d = dv.getUint32(off + 4); return d ? dv.getUint32(off) / d : 0; };
-      width = Math.round(frac(b.body)); height = Math.round(frac(b.body + 8));
-    } else if (b.type === 'irot' && (dv.getUint8(b.body) & 1) === 1) {
-      [width, height] = [height, width];
-    }
-  }
-  return [width, height];
 }
 
 /** File range of the first `Exif` item, from `iinf` (item types) and `iloc`
@@ -129,53 +96,6 @@ function exifRange(dv: DataView, iinf: Box | undefined, iloc: Box | undefined): 
   return extents?.length === 1 ? extents[0] : null;
 }
 
-/** Item id → item type (`hvc1`, `grid`, `Exif`, …) from `iinf`. */
-function itemTypes(dv: DataView, iinf: Box): Map<number, string> {
-  const out = new Map<number, string>();
-  const v = dv.getUint8(iinf.body);
-  for (const infe of boxes(dv, iinf.body + 4 + (v === 0 ? 2 : 4), iinf.end)) {
-    const iv = dv.getUint8(infe.body);
-    if (infe.type !== 'infe' || iv < 2) continue;
-    const id = iv === 2 ? dv.getUint16(infe.body + 4) : dv.getUint32(infe.body + 4);
-    const typeAt = infe.body + 4 + (iv === 2 ? 2 : 4) + 2;
-    out.set(id, ascii(dv, typeAt, 4));
-  }
-  return out;
-}
-
-/** File ranges of item `itemId`'s bytes, in order, from `iloc`; null when the
- *  item isn't listed or isn't stored at file offsets (construction 0). */
-function itemExtents(dv: DataView, iloc: Box, itemId: number): { offset: number; length: number }[] | null {
-  const version = dv.getUint8(iloc.body);
-  let p = iloc.body + 4;
-  const sizes = dv.getUint8(p), sizes2 = dv.getUint8(p + 1);
-  p += 2;
-  const offSize = sizes >> 4, lenSize = sizes & 15, baseSize = sizes2 >> 4;
-  const indexSize = version >= 1 ? sizes2 & 15 : 0;
-  const uint = (n: number): number => {
-    let x = 0;
-    for (let i = 0; i < n; i++) x = x * 256 + dv.getUint8(p + i);
-    p += n;
-    return x;
-  };
-  const count = uint(version < 2 ? 2 : 4);
-  for (let i = 0; i < count; i++) {
-    const id = uint(version < 2 ? 2 : 4);
-    const method = version >= 1 ? uint(2) & 15 : 0;
-    uint(2);                                  // data_reference_index
-    const base = uint(baseSize);
-    const extentCount = uint(2);
-    const extents: { offset: number; length: number }[] = [];
-    for (let e = 0; e < extentCount; e++) {
-      uint(indexSize);
-      const offset = base + uint(offSize), length = uint(lenSize);
-      extents.push({ offset, length });
-    }
-    if (id === itemId) return method === 0 && extentCount > 0 && extents.every(x => x.length > 0) ? extents : null;
-  }
-  return null;
-}
-
 /** File head read for the thumbnail's boxes; a longer `meta` box is read whole. */
 const THUMB_HEAD_BYTES = 64 * 1024;
 /** Largest thumbnail item taken (bytes): a bigger one is no quick preview. */
@@ -185,7 +105,7 @@ const MAX_THUMB_BYTES = 512 * 1024;
  * The primary image's embedded thumbnail (iPhones: 320 × 240 HEVC) as a
  * stand-alone HEIC holding only that item, with the item's own properties
  * (rotation, colour profile), so libheif decodes it upright in a few ms
- * instead of the full photo's ~1 s. Reads only the file's boxes and the
+ * instead of the full photo's ~0.8 s. Reads only the file's boxes and the
  * thumbnail's bytes; null when the file has no HEVC thumbnail.
  */
 export async function heicThumbnailFile(blob: Blob): Promise<Uint8Array | null> {
@@ -207,62 +127,27 @@ export async function heicThumbnailFile(blob: Blob): Promise<Uint8Array | null> 
 
 /** The largest HEVC thumbnail (`thmb` reference) of the primary item: its
  *  property boxes (raw, with their essential flags) and its file extents. */
-export function thumbnailItem(dv: DataView): { properties: { box: Uint8Array; essential: boolean }[]; extents: { offset: number; length: number }[] } | null {
+export function thumbnailItem(dv: DataView): { properties: { box: Uint8Array; essential: boolean }[]; extents: Extent[] } | null {
   try {
-    const meta = boxes(dv, 0, dv.byteLength).find(b => b.type === 'meta');
-    if (!meta || meta.end > dv.byteLength) return null;
-    const children = boxes(dv, meta.body + 4, meta.end);
-    const find = (type: string) => children.find(b => b.type === type);
-    const pitm = find('pitm'), iref = find('iref'), iinf = find('iinf'), iloc = find('iloc'), iprp = find('iprp');
-    if (!pitm || !iref || !iinf || !iloc || !iprp) return null;
-    const primary = dv.getUint8(pitm.body) === 0 ? dv.getUint16(pitm.body + 4) : dv.getUint32(pitm.body + 4);
+    const meta = readMeta(dv);
+    const iref = meta?.find('iref'), iinf = meta?.find('iinf'), iloc = meta?.find('iloc'), iprp = meta?.find('iprp');
+    if (!meta || !iref || !iinf || !iloc || !iprp) return null;
 
     // Thumbnails: `thmb` references from the thumbnail to the primary.
-    const wideIds = dv.getUint8(iref.body) !== 0;
-    const id = (p: number) => wideIds ? dv.getUint32(p) : dv.getUint16(p);
-    const idSize = wideIds ? 4 : 2;
     const types = itemTypes(dv, iinf);
-    const candidates: number[] = [];
-    for (const ref of boxes(dv, iref.body + 4, iref.end)) {
-      if (ref.type !== 'thmb') continue;
-      const from = id(ref.body);
-      const count = dv.getUint16(ref.body + idSize);
-      for (let i = 0; i < count; i++) {
-        if (id(ref.body + idSize + 2 + i * idSize) === primary && types.get(from) === 'hvc1') candidates.push(from);
-      }
-    }
-
-    // Each candidate's properties, from ipco + ipma.
-    const iprpKids = boxes(dv, iprp.body, iprp.end);
-    const ipco = iprpKids.find(b => b.type === 'ipco');
-    const props = ipco ? boxes(dv, ipco.body, ipco.end) : [];
-    const own = new Map<number, { box: Box; essential: boolean }[]>(candidates.map(c => [c, []]));
-    for (const ipma of iprpKids.filter(b => b.type === 'ipma')) {
-      const version = dv.getUint8(ipma.body), wide = (dv.getUint32(ipma.body) & 1) !== 0;
-      let p = ipma.body + 4;
-      const count = dv.getUint32(p); p += 4;
-      for (let i = 0; i < count; i++) {
-        const item = version < 1 ? dv.getUint16(p) : dv.getUint32(p);
-        p += version < 1 ? 2 : 4;
-        const n = dv.getUint8(p++);
-        for (let k = 0; k < n; k++) {
-          const raw = wide ? dv.getUint16(p) : dv.getUint8(p);
-          p += wide ? 2 : 1;
-          const index = raw & (wide ? 0x7FFF : 0x7F);
-          const essential = (raw & (wide ? 0x8000 : 0x80)) !== 0;
-          if (index > 0 && props[index - 1]) own.get(item)?.push({ box: props[index - 1], essential });
-        }
-      }
-    }
+    const candidates = itemReferences(dv, iref, 'thmb')
+      .filter(r => r.to.includes(meta.primary) && types.get(r.from) === 'hvc1')
+      .map(r => r.from);
+    const own = itemProperties(dv, iprp, candidates);
 
     // The canvas fits a photo by its bitmap's aspect, so a thumbnail must
     // have the photo's (a cropped primary may not).
     const info = heifInfo(dv);
     const aspect = info && info.width > 0 && info.height > 0 ? info.width / info.height : 0;
-    let best: { properties: { box: Uint8Array; essential: boolean }[]; extents: { offset: number; length: number }[] } | null = null;
+    let best: { properties: { box: Uint8Array; essential: boolean }[]; extents: Extent[] } | null = null;
     let bestPx = 0;
     for (const c of candidates) {
-      const list = own.get(c)!;
+      const list = own.get(c) ?? [];
       const [w, h] = displaySize(dv, list.map(x => x.box));
       const extents = itemExtents(dv, iloc, c);
       if (!w || !h || !aspect || Math.abs(w / h / aspect - 1) > 0.01) continue;
@@ -325,38 +210,30 @@ export function thumbnailHeic(properties: { box: Uint8Array; essential: boolean 
   return out;
 }
 
-interface Box { type: string; body: number; end: number }
-
-/** The boxes in [start, end): type, payload start, end. */
-function boxes(dv: DataView, start: number, end: number): Box[] {
-  const out: Box[] = [];
-  let p = start;
-  while (p + 8 <= end) {
-    let size = dv.getUint32(p);
-    let body = p + 8;
-    if (size === 1) { size = Number(dv.getBigUint64(p + 8)); body += 8; }
-    else if (size === 0) size = end - p;
-    if (size < body - p) break;
-    out.push({ type: ascii(dv, p + 4, 4), body, end: p + size });
-    p += size;
-  }
-  return out;
-}
-
-function ascii(dv: DataView, off: number, n: number): string {
-  let s = '';
-  for (let i = 0; i < n && off + i < dv.byteLength; i++) s += String.fromCharCode(dv.getUint8(off + i));
-  return s;
-}
-
 // ---------------------------------------------------------------------------
 // Decoding
 // ---------------------------------------------------------------------------
 
-/** The parts of libheif-js's API used here. */
+/** The parts of libheif-js's API used here: the embind wrapper, and for the
+ *  tile decode a few functions of libheif's C API (`heif_error` results come
+ *  back through a pointer, the first argument). */
 interface LibHeif {
   HeifDecoder: new () => HeifDecoder;
   heif_context_free(context: unknown): void;
+  HEAPU8: Uint8Array;
+  _malloc(n: number): number;
+  _free(p: number): void;
+  _heif_context_alloc(): number;
+  _heif_context_free(ctx: number): void;
+  _heif_context_read_from_memory_without_copy(err: number, ctx: number, data: number, size: number, options: number): void;
+  _heif_context_get_primary_image_handle(err: number, ctx: number, out: number): void;
+  _heif_image_handle_release(handle: number): void;
+  _heif_image_handle_get_image_tiling(err: number, handle: number, transformed: number, out: number): void;
+  _heif_image_handle_decode_image_tile(err: number, handle: number, out: number, colorspace: number, chroma: number, options: number, x: number, y: number): void;
+  _heif_image_get_width(image: number, channel: number): number;
+  _heif_image_get_height(image: number, channel: number): number;
+  _heif_image_get_plane_readonly2(image: number, channel: number, stride: number): number;
+  _heif_image_release(image: number): void;
 }
 interface HeifDecoder { decoder: unknown; decode(bytes: Uint8Array): HeifImage[] }
 interface HeifImage {
@@ -389,10 +266,30 @@ function loadLibheif(): Promise<LibHeif> {
 /** A decoded HEIC: upright RGBA pixels, and the profile they are in. */
 export interface DecodedHeic { image: ImageData; icc: Uint8Array | null }
 
-/** Decode the primary image of a HEIC at full size. */
-export async function decodeHeic(bytes: Uint8Array): Promise<DecodedHeic> {
-  const lib = await loadLibheif();
+/** How `decodeHeic` decodes. */
+export interface HeicDecodeOptions {
+  /** Try the platform's HEVC decoder first (default true). */
+  hardware?: boolean;
+  /** Full-size decode otherwise (default: libheif in this thread). */
+  fallback?: (bytes: Uint8Array) => Promise<ImageData>;
+}
+
+/**
+ * Decode the primary image of a HEIC, upright. The platform's HEVC decoder
+ * (heic-webcodecs.ts) is tried first and returns the image fitted within
+ * `maxSide`; otherwise the fallback (libheif) returns it at full size, and
+ * the caller fits it.
+ */
+export async function decodeHeic(bytes: Uint8Array, maxSide = Infinity, options: HeicDecodeOptions = {}): Promise<DecodedHeic> {
   const icc = heifInfo(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength))?.icc ?? null;
+  const hardware = options.hardware === false ? null : await decodeHeicHardware(bytes, maxSide);
+  const image = hardware ?? await (options.fallback ?? decodeHeicLibheif)(bytes);
+  return { image, icc };
+}
+
+/** Decode the primary image of a HEIC at full size with libheif. */
+export async function decodeHeicLibheif(bytes: Uint8Array): Promise<ImageData> {
+  const lib = await loadLibheif();
   const decoder = new lib.HeifDecoder();
   let images: HeifImage[] = [];
   try {
@@ -403,11 +300,83 @@ export async function decodeHeic(bytes: Uint8Array): Promise<DecodedHeic> {
     const data = new Uint8ClampedArray(width * height * 4);
     await new Promise<void>((resolve, reject) => primary.display({ data, width, height },
       ok => ok ? resolve() : reject(new Error('HEIC decoding failed'))));
-    return { image: new ImageData(data, width, height), icc };
+    return new ImageData(data, width, height);
   } finally {
     for (const im of images) im.free();
     if (decoder.decoder) lib.heif_context_free(decoder.decoder);
   }
+}
+
+/** A decoded tile of a HEIC's primary image: RGBA pixels and where they go
+ *  in the upright image (`x`/`y` may be negative: the part outside is cut). */
+export interface HeicTile { x: number; y: number; width: number; height: number; data: Uint8ClampedArray }
+
+/**
+ * Decode share `part` of `parts` of the tiles of a HEIC's primary image with
+ * libheif (tiles part, part + parts, …), in upright coordinates. Workers that
+ * each decode a share make one photo several times faster; the pixels equal
+ * a whole decode's. Also returns the upright size.
+ */
+export async function decodeHeicTiles(bytes: Uint8Array, part: number, parts: number): Promise<{ width: number; height: number; tiles: HeicTile[] }> {
+  const lib = await loadLibheif();
+  const HEIF_COLORSPACE_RGB = 1, HEIF_CHROMA_RGBA = 11, HEIF_CHANNEL_INTERLEAVED = 10;
+  const err = lib._malloc(16), out = lib._malloc(8), tiling = lib._malloc(128), data = lib._malloc(bytes.length);
+  const view = () => new DataView(lib.HEAPU8.buffer);   // the heap may grow
+  const check = (what: string) => {
+    const code = view().getInt32(err, true);
+    if (code) throw new Error(`HEIC ${what} failed (${code})`);
+  };
+  let ctx = 0, handle = 0;
+  try {
+    lib.HEAPU8.set(bytes, data);
+    ctx = lib._heif_context_alloc();
+    lib._heif_context_read_from_memory_without_copy(err, ctx, data, bytes.length, 0); check('reading');
+    lib._heif_context_get_primary_image_handle(err, ctx, out); check('reading');
+    handle = view().getUint32(out, true);
+    view().setInt32(tiling, 1, true);   // struct version
+    lib._heif_image_handle_get_image_tiling(err, handle, 1, tiling); check('tiling');
+    const v = view(), u32 = (o: number) => v.getUint32(tiling + o, true);
+    const cols = u32(4), rows = u32(8), tileW = u32(12), tileH = u32(16);
+    const width = u32(20), height = u32(24), top = u32(28), left = u32(32);
+    // After a crop or rotation the first column/row may be partly cut off.
+    const x0 = (tileW - left) % tileW, y0 = (tileH - top) % tileH;
+    const tiles: HeicTile[] = [];
+    for (let i = part; i < cols * rows; i += parts) {
+      const tx = i % cols, ty = Math.floor(i / cols);
+      lib._heif_image_handle_decode_image_tile(err, handle, out, HEIF_COLORSPACE_RGB, HEIF_CHROMA_RGBA, 0, tx, ty); check('decoding');
+      const image = view().getUint32(out, true);
+      try {
+        const w = lib._heif_image_get_width(image, HEIF_CHANNEL_INTERLEAVED);
+        const h = lib._heif_image_get_height(image, HEIF_CHANNEL_INTERLEAVED);
+        const plane = lib._heif_image_get_plane_readonly2(image, HEIF_CHANNEL_INTERLEAVED, out);
+        const stride = view().getUint32(out, true);
+        const pixels = new Uint8ClampedArray(w * h * 4);
+        for (let y = 0; y < h; y++) pixels.set(lib.HEAPU8.subarray(plane + y * stride, plane + y * stride + w * 4), y * w * 4);
+        tiles.push({ x: tx * tileW - x0, y: ty * tileH - y0, width: w, height: h, data: pixels });
+      } finally {
+        lib._heif_image_release(image);
+      }
+    }
+    return { width, height, tiles };
+  } finally {
+    if (handle) lib._heif_image_handle_release(handle);
+    if (ctx) lib._heif_context_free(ctx);
+    for (const p of [err, out, tiling, data]) lib._free(p);
+  }
+}
+
+/** The upright image from all tiles of `decodeHeicTiles` shares. */
+export function assembleHeicTiles(width: number, height: number, tiles: HeicTile[]): ImageData {
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (const t of tiles) {
+    const xa = Math.max(0, t.x), xb = Math.min(width, t.x + t.width);
+    if (xb <= xa) continue;
+    for (let y = Math.max(0, -t.y); y < t.height && t.y + y < height; y++) {
+      const row = (y * t.width + xa - t.x) * 4;
+      out.set(t.data.subarray(row, row + (xb - xa) * 4), ((t.y + y) * width + xa) * 4);
+    }
+  }
+  return new ImageData(out, width, height);
 }
 
 /** JPEG bytes of `src`, tagged with `icc` when given so that readers

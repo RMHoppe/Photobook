@@ -32,9 +32,10 @@ export const PROXY_QUALITY = 0.85;
 /** Maximum concurrent image decodes (createImageBitmap calls). */
 export const DECODE_CONCURRENCY = 4;
 
-/** Nested workers decode-worker.ts runs for HEIC proxies (libheif: ~1 s and
- *  ~100 MB of WASM memory each for a 12 MP photo). */
-export const HEIC_DECODE_WORKERS = 2;
+/** Most nested workers decode-worker.ts shares a HEIC's tiles across when
+ *  libheif decodes it (hardware threads − 2, at least 2): ~0.8 s for a 12 MP
+ *  photo in one worker, ~0.25 s in four. */
+export const HEIC_TILE_WORKERS_MAX = 4;
 
 /** Image file extensions recognised by the sidebar and image-loader modal.
  *  HEIC/HEIF are decoded by libheif (heic.ts), the rest by the browser. */
