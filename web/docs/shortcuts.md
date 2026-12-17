@@ -9,7 +9,7 @@
 | `Ctrl/Cmd+A` | Select all frames and text on current spread |
 | `Ctrl/Cmd+C` | Copy the selected rectangular frame region |
 | `Ctrl/Cmd+V` | Replace the selected rectangular frame region with the copied layout |
-| `Delete` / `Backspace` | Delete selected element(s) |
+| `Delete` / `Backspace` | Remove the photos from the selected frames; on empty frames, delete them. Deletes selected text |
 | `Escape` | Deselect all / exit current tool / exit inline text edit |
 
 ## Spreads

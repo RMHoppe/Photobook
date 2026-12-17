@@ -2088,8 +2088,9 @@ document.addEventListener('keydown', (e) => {
         editor.delete_selected_segment();
         commit();
       } else {
+        // Filled frames are emptied first; a second press deletes them.
         undoManager.snapshot();
-        editor.delete_selected();
+        if (!editor.clear_selected_images()) editor.delete_selected();
         commit();
       }
       break;

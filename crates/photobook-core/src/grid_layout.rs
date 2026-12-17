@@ -76,6 +76,12 @@ impl ImageContent {
         self.rotation_deg = 0.0;
     }
 
+    /// Take the photo out: the frame is empty again, with the default
+    /// placement and no flips. Object fit is kept, as in `place`.
+    pub fn clear(&mut self) {
+        *self = ImageContent { object_fit: self.object_fit.clone(), ..ImageContent::default() };
+    }
+
     /// Set pan/zoom/rotation/flips, clamped to the valid range (pan 0..1,
     /// zoom ≥ 1 so the photo always covers its rect).
     pub fn set_transform(&mut self, pan_x: f32, pan_y: f32, scale: f32, rotation_deg: f32, flip_h: bool, flip_v: bool) {

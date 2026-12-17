@@ -198,6 +198,23 @@ impl PhotobookEditor {
         true
     }
 
+    /// Take the photos out of the selected frames, keeping the frames and
+    /// their styling. Returns false (and changes nothing) when no selected
+    /// frame holds a photo, so Delete can fall back to `delete_selected`.
+    pub fn clear_selected_images(&mut self) -> bool {
+        let selection = self.selection.clone();
+        let mut cleared = Vec::new();
+        let layout = &mut self.doc.current_spread_mut().layout;
+        for id in selection {
+            let Some(face) = layout.faces.get_mut(&id) else { continue };
+            if face.image.image_id.is_none() { continue; }
+            face.image.clear();
+            cleared.push(id);
+        }
+        for &id in &cleared { self.mark_leaf_dirty(id); }
+        !cleared.is_empty()
+    }
+
     /// Delete all currently selected faces.
     /// Pinwheel centre faces are dissolved (restoring the X-junction) rather than deleted.
     pub fn delete_selected(&mut self) -> bool {

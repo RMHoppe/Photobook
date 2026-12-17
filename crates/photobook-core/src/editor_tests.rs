@@ -430,6 +430,30 @@ pub(crate) mod test_impls {
         assert_eq!(face_count(&ed), 1);
     }
 
+    /// Delete empties filled frames first: `clear_selected_images` takes the
+    /// photos out and keeps the frames; with no photo left it does nothing,
+    /// so the next Delete removes the frames.
+    pub fn clear_selected_images_empties_frames() {
+        let mut ed = ed();
+        let f0 = first_face(&ed);
+        ed.split_face_at(f0, "h", 0.5);
+        let f1 = *ed.doc.current_spread().layout.faces.keys()
+            .find(|&&id| id != f0).unwrap();
+        ed.assign_image(f0, "a.jpg");
+        ed.set_image_transform(f0, 0.2, 0.8, 2.0, 90.0, true, false);
+
+        ed.selection = vec![f0, f1];
+        assert!(ed.clear_selected_images());
+        assert_eq!(face_count(&ed), 2, "frames are kept");
+        let image = &ed.doc.current_spread().layout.faces[&f0].image;
+        assert_eq!(*image, crate::grid_layout::ImageContent::default());
+        assert_eq!(ed.selection, vec![f0, f1], "selection is kept");
+
+        assert!(!ed.clear_selected_images(), "nothing left to clear");
+        assert!(ed.delete_selected());
+        assert_eq!(face_count(&ed), 1);
+    }
+
     /// Left page whole; right page split into a top frame over two bottom
     /// frames. Returns the editor and the faces (left, top-right,
     /// bottom-middle, bottom-right), found by position.
@@ -1304,6 +1328,7 @@ mod tests {
     #[test] fn snap_excludes_the_dragged_chain() { t::snap_excludes_the_dragged_chain(); }
     #[test] fn boundary_edge_cannot_be_deleted() { t::boundary_edge_cannot_be_deleted(); }
     #[test] fn delete_selected_face() { t::delete_selected_face(); }
+    #[test] fn clear_selected_images_empties_frames() { t::clear_selected_images_empties_frames(); }
     #[test] fn delete_face_skips_t_junction_edge() { t::delete_face_skips_t_junction_edge(); }
     #[test] fn delete_face_grows_neighbours_over_it() { t::delete_face_grows_neighbours_over_it(); }
     #[test] fn delete_pinwheel_spoke_unregisters_centre() { t::delete_pinwheel_spoke_unregisters_centre(); }

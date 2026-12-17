@@ -57,9 +57,14 @@ Both the copied selection and the target selection must form one complete
 rectangle, without holes or protruding frames. Incompatible selections are
 left unchanged.
 
-## Deleting frames
+## Removing photos and deleting frames
 
-Select one or more frames and press **Delete** or **Backspace**. The frame and any image it contains are removed; adjacent frames expand to fill the gap.
+Select one or more frames and press **Delete** or **Backspace**:
+
+- If any selected frame holds a photo, the photos are taken out and the frames stay, empty, with their margins, borders and other styling.
+- If the selected frames are empty, the frames are removed and adjacent frames expand to fill the gap.
+
+So a filled frame is deleted with two presses: the first empties it, the second removes it.
 
 ## Working with dividers
 
