@@ -8,7 +8,7 @@
 // Imports only the generated bindings and types, so the workers (which own
 // their own WASM instance) can import these wrappers too.
 import {
-  PhotobookEditor, FaceDetector, compute_image_cover, cut_tool_ratios, detect_subject_rgba, group_similar_photos,
+  PhotobookEditor, FaceDetector, cewe_render_photo, compute_image_cover, cut_tool_ratios, image_pan_after_drag, detect_subject_rgba, group_similar_photos,
   image_fingerprint_rgba, image_quality_rgba, page_layout_preview, tiling_from_steps, tiling_to_steps,
 } from './pkg/photobook_core.js';
 import type {
@@ -26,7 +26,7 @@ import type {
   ImportSpreadsRequest, ImportSpreadsResult,
   LayoutCell, LayoutDropPreview, LayoutPageSide, ApplyPageLayoutResult, PageLayoutReadResult, LayoutOp, LayoutPreviewResult, TilingStep, TilingFromStepsResult, TilingToStepsResult,
   GroupSimilarRequest, SimilarGroup,
-  CeweExportRequest, CeweExportResult,
+  CeweExportRequest, CeweExportResult, CeweRender,
   PrepTask, SpreadPhases, AutoLayoutFaceBox, DetectedFace, PhotoFingerprint, PhotoQuality,
 } from './types.js';
 
@@ -434,6 +434,17 @@ export function computeImageCover(
   ) as ImageCoverResult | null;
 }
 
+/** A photo's pan after dragging it by (dx, dy) in page axes (frame units):
+ *  the drag follows the photo's turned, mirrored axes (utils.rs `pan_after_drag`). */
+export function imagePanAfterDrag(
+  frameW: number, frameH: number, imgW: number, imgH: number,
+  t: FrameTransform, frameRotationDeg: number, dx: number, dy: number,
+): { pan_x: number; pan_y: number } {
+  const [pan_x, pan_y] = image_pan_after_drag(frameW, frameH, imgW, imgH, t.pan_x, t.pan_y, t.scale,
+    t.rotation_deg, t.flip_h, t.flip_v, frameRotationDeg, dx, dy);
+  return { pan_x, pan_y };
+}
+
 // ---------------------------------------------------------------------------
 // Page layouts (editor_page_layouts.rs)
 // ---------------------------------------------------------------------------
@@ -535,4 +546,10 @@ export function exportCeweMcf(editor: PhotobookEditor, req: CeweExportRequest): 
   const res = JSON.parse(editor.export_cewe_mcf(JSON.stringify(req))) as CeweExportResult | { error: string };
   if ('error' in res) throw new Error(res.error);
   return res;
+}
+
+/** The JPEG of a baked CEWE photo from the photo's bytes (a HEIC already as
+ *  a JPEG); empty when the photo can't be decoded. */
+export function renderCewePhoto(render: CeweRender, bytes: Uint8Array): Uint8Array {
+  return cewe_render_photo(JSON.stringify(render), bytes);
 }

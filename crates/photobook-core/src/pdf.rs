@@ -1,5 +1,5 @@
 use printpdf::{
-    Color, IccProfile, IccProfileType, Image, ImageFilter, ImageRotation,
+    Color, IccProfile, IccProfileType, Image, ImageFilter,
     ImageXObject, IndirectFontRef, Line, Mm, OutputIntentDescription, PdfConformance,
     Px, PdfDocument, PdfDocumentReference, PdfLayerReference, Point, Rgb,
     ColorBits, ColorSpace, CurTransMat, Pt, XObjectRef,
@@ -55,11 +55,11 @@ pub(crate) struct SpreadTimes {
 /// scale-factor decode was used. All geometry computation uses these values
 /// so that placement and crop math is independent of the chosen scale.
 pub(crate) struct DecodedImage {
-    img: image::DynamicImage,
+    pub(crate) img: image::DynamicImage,
     is_jpeg: bool,
     orig_w: u32,
     orig_h: u32,
-    icc_profile: Option<Vec<u8>>,
+    pub(crate) icc_profile: Option<Vec<u8>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -657,13 +657,14 @@ pub(crate) fn pdf_export_spread_one(state: &mut PdfExportState, doc: &PhotobookD
         }
     }
 
-    type CropKey = (String, u32, u32, u32, u32);
+    type CropKey = (String, u32, u32, u32, u32, bool, bool);
     let mut xobj_cache: HashMap<CropKey, XObjectRef> = HashMap::new();
     let mut prepared: HashMap<u32, Prepared> = HashMap::new();
     let mut bg_prepared: HashMap<usize, Prepared> = HashMap::new();
     for ((slot, task), prep) in tasks.iter().zip(ready) {
         let Some(mut prep) = prep else { continue };
-        let key: CropKey = (task.image_id.clone(), prep.crop.left, prep.crop.top, prep.crop.width, prep.crop.height);
+        let key: CropKey = (task.image_id.clone(), prep.crop.left, prep.crop.top, prep.crop.width, prep.crop.height,
+                            task.flip_h, task.flip_v);
         // The PDF takes the pixels; `prep` keeps only the size `paint_image` reads.
         let xobj_ref = xobj_cache.entry(key).or_insert_with(|| {
             let image_data = std::mem::take(&mut prep.xobj.image_data);
@@ -902,7 +903,7 @@ fn need_px(dims: Option<(u32, u32)>, frame: &Rect, user_scale: f32, rotation_deg
 
 /// Decode `bytes` upright (EXIF orientation applied) at the coarsest scale
 /// that still covers `need_w × need_h` displayed pixels.
-fn decode_for(bytes: &[u8], need_w: u32, need_h: u32) -> Option<DecodedImage> {
+pub(crate) fn decode_for(bytes: &[u8], need_w: u32, need_h: u32) -> Option<DecodedImage> {
     // The need is in displayed orientation; a quarter turn swaps the axes of
     // the stored pixels.
     let orientation = exif_orientation(bytes);
@@ -948,8 +949,8 @@ struct PreparedHeader {
     new_y_mm: f32,
     final_scale_x: f32,
     final_scale_y: f32,
-    /// Rotation angle (CCW degrees) and centre in source pixels.
-    rotate: Option<(f32, usize, usize)>,
+    /// Turn: CCW degrees about a page point (mm), see `Turn`.
+    rotate: Option<(f32, f32, f32)>,
     dpi: f32,
     times: [f64; 5],
 }
@@ -970,7 +971,7 @@ fn encode_prepared(p: &Prepared, t: &SpreadTimes) -> Option<Vec<u8>> {
         new_y_mm: p.new_y_mm,
         final_scale_x: p.final_scale_x,
         final_scale_y: p.final_scale_y,
-        rotate: p.rotate.as_ref().map(|r| (r.angle_ccw_degrees, r.rotation_center_x.0, r.rotation_center_y.0)),
+        rotate: p.rotate.map(|t| (t.angle_ccw, t.cx_mm, t.cy_mm)),
         dpi: p.dpi,
         times: [t.decode_ms, t.crop_ms, t.resample_ms, t.color_ms, t.encode_ms],
     }).ok()?;
@@ -1006,9 +1007,7 @@ fn decode_prepared(mut bytes: Vec<u8>) -> Option<(Prepared, SpreadTimes)> {
         new_y_mm: h.new_y_mm,
         final_scale_x: h.final_scale_x,
         final_scale_y: h.final_scale_y,
-        rotate: h.rotate.map(|(a, cx, cy)| ImageRotation {
-            angle_ccw_degrees: a, rotation_center_x: Px(cx), rotation_center_y: Px(cy),
-        }),
+        rotate: h.rotate.map(|(angle_ccw, cx_mm, cy_mm)| Turn { angle_ccw, cx_mm, cy_mm }),
         dpi: h.dpi,
     };
     let t = h.times;
@@ -1018,7 +1017,7 @@ fn decode_prepared(mut bytes: Vec<u8>) -> Option<(Prepared, SpreadTimes)> {
 
 /// Full-size pixel dimensions as displayed (EXIF orientation applied), read
 /// from the header only.
-fn source_dims(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn source_dims(bytes: &[u8]) -> Option<(u32, u32)> {
     let (w, h) = if image::guess_format(bytes).ok()? == image::ImageFormat::Jpeg {
         let mut dec = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
         dec.read_info().ok()?;
@@ -1034,7 +1033,7 @@ fn source_dims(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// EXIF orientation (1–8) of a JPEG, 1 when it has none.
-fn exif_orientation(bytes: &[u8]) -> u8 {
+pub(crate) fn exif_orientation(bytes: &[u8]) -> u8 {
     jpeg_exif(bytes).and_then(tiff_orientation).unwrap_or(1)
 }
 
@@ -1085,7 +1084,7 @@ fn tiff_orientation(t: &[u8]) -> Option<u8> {
 /// Convert only the final print-sized pixels. Untagged images keep the existing
 /// sRGB assumption; malformed/unsupported profiles retain the decoder's output.
 /// In particular, do not apply a CMYK profile to pixels already decoded as RGB.
-fn convert_to_srgb(img: image::DynamicImage, icc: Option<&[u8]>) -> image::DynamicImage {
+pub(crate) fn convert_to_srgb(img: image::DynamicImage, icc: Option<&[u8]>) -> image::DynamicImage {
     use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
     let converted = (|| {
         let source = ColorProfile::new_from_slice(icc?).ok()?;
@@ -1143,7 +1142,7 @@ struct Prepared {
     new_y_mm: f32,
     final_scale_x: f32,
     final_scale_y: f32,
-    rotate: Option<ImageRotation>,
+    rotate: Option<Turn>,
     dpi: f32,
 }
 
@@ -1183,59 +1182,57 @@ struct CropRect {
     height: u32,
 }
 
-/// Compute the axis-aligned bounding box of frame corners inverse-rotated into image pixel space.
-/// Returns a `CropRect` clamped to the image bounds.
+/// A placed photo's turn: `angle_ccw` degrees counter-clockwise about a point
+/// in PDF page coordinates (mm, bottom-left origin, bleed included), the
+/// frame's centre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Turn {
+    angle_ccw: f32,
+    cx_mm: f32,
+    cy_mm: f32,
+}
+
+/// The pixels of a placed photo (`img_w × img_h` px drawn `sw × sh` mm with
+/// its bottom-left corner at `x_mm, y_mm` before `turn`) that `visible` shows:
+/// the bounding box of its corners turned back into the photo, clamped to it.
+#[allow(clippy::too_many_arguments)]
 fn compute_crop(
-    frame_rect: &Rect,
+    visible: &Rect,
     bleed: f32,
     page_h_mm: f32,
     img_w: u32,
     img_h: u32,
-    sw: f32,   // rendered image width in mm
-    sh: f32,   // rendered image height in mm
-    x_mm: f32, // image left edge in PDF coords (mm, bottom-left origin)
-    y_mm: f32, // image bottom edge in PDF coords
-    rotation_deg: f32,
+    sw: f32,
+    sh: f32,
+    x_mm: f32,
+    y_mm: f32,
+    turn: Option<Turn>,
 ) -> CropRect {
     let px_per_mm_x = img_w as f32 / sw;
     let px_per_mm_y = img_h as f32 / sh;
 
-    // Frame rectangle in PDF coords (mm, bottom-left origin).
-    let frame_x = frame_rect.x + bleed;
-    let frame_y = page_h_mm + bleed - frame_rect.y - frame_rect.h;
-    let frame_w = frame_rect.w;
-    let frame_h = frame_rect.h;
+    // Visible rectangle in PDF coords (mm, bottom-left origin).
+    let frame_x = visible.x + bleed;
+    let frame_y = page_h_mm + bleed - visible.y - visible.h;
 
-    // Image centre in PDF coords.
-    let cx_pdf = x_mm + sw / 2.0;
-    let cy_pdf = y_mm + sh / 2.0;
-
-    let rad = rotation_deg.to_radians();
-    let cos_t = rad.cos();
-    let sin_t = rad.sin();
-
-    // Helper: map a PDF-space point to image pixel coords via inverse rotation.
+    // A page point → photo pixel (top-left origin), undoing the turn.
     let to_px = |fx: f32, fy: f32| -> (f32, f32) {
-        let dx = fx - cx_pdf;
-        let dy = fy - cy_pdf;
-        // CW rotation by theta (inverse of the CCW rotation applied to the image).
-        let dx_rot = dx * cos_t + dy * sin_t;
-        let dy_rot = -dx * sin_t + dy * cos_t;
-        // Translate to image-space mm (origin at image bottom-left).
-        let img_x_mm = dx_rot + sw / 2.0;
-        let img_y_mm = dy_rot + sh / 2.0;
-        // Convert to pixel coords (top-left origin: flip y).
-        let px_x = img_x_mm * px_per_mm_x;
-        let px_y = img_h as f32 - img_y_mm * px_per_mm_y;
-        (px_x, px_y)
+        let (px, py) = match turn {
+            Some(t) => {
+                let (sin, cos) = t.angle_ccw.to_radians().sin_cos();
+                let (dx, dy) = (fx - t.cx_mm, fy - t.cy_mm);
+                (t.cx_mm + dx * cos + dy * sin, t.cy_mm - dx * sin + dy * cos)
+            }
+            None => (fx, fy),
+        };
+        ((px - x_mm) * px_per_mm_x, img_h as f32 - (py - y_mm) * px_per_mm_y)
     };
 
-    // Inverse-rotate all four frame corners into image pixel space.
     let corners = [
-        to_px(frame_x,          frame_y),
-        to_px(frame_x + frame_w, frame_y),
-        to_px(frame_x + frame_w, frame_y + frame_h),
-        to_px(frame_x,          frame_y + frame_h),
+        to_px(frame_x, frame_y),
+        to_px(frame_x + visible.w, frame_y),
+        to_px(frame_x + visible.w, frame_y + visible.h),
+        to_px(frame_x, frame_y + visible.h),
     ];
 
     let min_x = corners.iter().map(|c| c.0).fold(f32::INFINITY,  f32::min);
@@ -1260,6 +1257,13 @@ fn compute_crop(
 /// itself, or the part of it inside the page — bounds the crop.
 /// Returns `None` if the image is degenerate. The caller embeds the
 /// `ImageXObject` once and may reuse it across frames with the same crop.
+///
+/// The photo is placed as the canvas draws it (canvas.ts `_drawImageCover`):
+/// cover-fitted and panned in the frame's turned axes, then turned
+/// counter-clockwise and mirrored about the frame's centre. A single mirror
+/// reverses the turn (F·R(θ) = R(−θ)·F), so the PDF mirrors the pixels, places
+/// the mirrored photo at the mirrored pan offset and turns it by ∓θ about the
+/// frame's centre.
 #[allow(clippy::too_many_arguments)]
 fn prepare_image(
     decoded: &DecodedImage,
@@ -1296,21 +1300,29 @@ fn prepare_image(
     let sw = nat_w_mm * total_scale; // rendered width in mm
     let sh = nat_h_mm * total_scale; // rendered height in mm
 
-    // 4. Pan-offset placement of the original image in PDF coords.
-    let overflow_x = sw - frame_rect.w;
-    let overflow_y = sh - frame_rect.h;
-    let x_mm = frame_rect.x + bleed - overflow_x * pan_x;
-    let frame_cy_pdf = page_h_mm + bleed - frame_rect.y - frame_rect.h / 2.0;
-    let y_img_center = frame_cy_pdf + (pan_y - 0.5) * overflow_y;
-    let y_mm = y_img_center - sh / 2.0;
+    // 4. The photo's centre before the turn: the frame's centre plus the pan
+    //    offset (`image_pan`: in the turned axes, so it turns with the
+    //    photo), mirrored with the photo. PDF coords, y up.
+    let fcx = frame_rect.x + bleed + frame_rect.w / 2.0;
+    let fcy = page_h_mm + bleed - frame_rect.y - frame_rect.h / 2.0;
+    let pan = crate::utils::image_pan(frame_rect.w, frame_rect.h, sw, sh, rotation_deg, pan_x, pan_y);
+    let (mut off_x, mut off_y) = (pan.off_x, pan.off_y); // off_y downwards
+    if flip_h { off_x = -off_x; }
+    if flip_v { off_y = -off_y; }
+    let x_mm = fcx + off_x - sw / 2.0;
+    let y_mm = fcy - off_y - sh / 2.0;
+    let angle = if flip_h != flip_v { -rotation_deg } else { rotation_deg };
+    let turn = (angle.abs() > 0.001).then_some(Turn { angle_ccw: angle, cx_mm: fcx, cy_mm: fcy });
 
-    // 5. Compute the crop rectangle in original-image pixel coords — only the
-    //    part of the frame that is visible (a page background on a single-page
-    //    job keeps just that page's share).
-    let crop = compute_crop(
-        visible, bleed, page_h_mm,
-        orig_w, orig_h, sw, sh, x_mm, y_mm, rotation_deg,
-    );
+    // 5. The visible part, in the placed (mirrored) photo's pixels, and the
+    //    same pixels of the photo as stored.
+    let placed = compute_crop(visible, bleed, page_h_mm, orig_w, orig_h, sw, sh, x_mm, y_mm, turn);
+    let crop = CropRect {
+        left: if flip_h { orig_w - placed.left - placed.width } else { placed.left },
+        top: if flip_v { orig_h - placed.top - placed.height } else { placed.top },
+        width: placed.width,
+        height: placed.height,
+    };
 
     // 6. Map the original-coord crop into decoded-image pixel coords, then crop.
     //    When scale_factor == 1 (full decode) these are identical.
@@ -1357,23 +1369,10 @@ fn prepare_image(
     times.encode_ms += now_ms() - t;
 
     // 9. Adjust placement — all in original-coord space so scaling is transparent.
-    let new_x_mm = x_mm + crop.left as f32 * sw / orig_w as f32;
-    let new_y_mm = y_mm + (orig_h - crop.top - crop.height) as f32 * sh / orig_h as f32;
+    let new_x_mm = x_mm + placed.left as f32 * sw / orig_w as f32;
+    let new_y_mm = y_mm + (orig_h - placed.top - placed.height) as f32 * sh / orig_h as f32;
     let final_scale_x = crop.width  as f32 * total_scale / final_img.width()  as f32;
     let final_scale_y = crop.height as f32 * total_scale / final_img.height() as f32;
-
-    // Rotation centre in original-image pixel space (relative to crop origin).
-    let rot_cx_px = (orig_w / 2).saturating_sub(crop.left);
-    let rot_cy_px = (orig_h / 2).saturating_sub(crop.top);
-    let rotate = if rotation_deg.abs() > 0.001 {
-        Some(ImageRotation {
-            angle_ccw_degrees: rotation_deg,
-            rotation_center_x: Px(rot_cx_px as usize),
-            rotation_center_y: Px(rot_cy_px as usize),
-        })
-    } else {
-        None
-    };
 
     Some(Prepared {
         xobj,
@@ -1383,7 +1382,7 @@ fn prepare_image(
         new_y_mm,
         final_scale_x,
         final_scale_y,
-        rotate,
+        rotate: turn,
         dpi: crate::utils::NAT_DPI,
     })
 }
@@ -1434,20 +1433,17 @@ fn paint_image(
     let image_w_pt = img_w / prep.dpi * 72.0 * prep.final_scale_x;
     let image_h_pt = img_h / prep.dpi * 72.0 * prep.final_scale_y;
 
-    let mut transforms: Vec<CurTransMat> = Vec::new();
-    transforms.push(CurTransMat::Scale(image_w_pt, image_h_pt));
-
-    if let Some(ref rot) = prep.rotate {
-        let cx = rot.rotation_center_x.0 as f32 / prep.dpi * 72.0 * prep.final_scale_x;
-        let cy = rot.rotation_center_y.0 as f32 / prep.dpi * 72.0 * prep.final_scale_y;
+    // Applied in order: size, place, then turn about the frame's centre.
+    let mut transforms = vec![
+        CurTransMat::Scale(image_w_pt, image_h_pt),
+        CurTransMat::Translate(Pt(mm_to_pt(prep.new_x_mm)), Pt(mm_to_pt(prep.new_y_mm))),
+    ];
+    if let Some(t) = prep.rotate {
+        let (cx, cy) = (mm_to_pt(t.cx_mm), mm_to_pt(t.cy_mm));
         transforms.push(CurTransMat::Translate(Pt(-cx), Pt(-cy)));
-        transforms.push(CurTransMat::Rotate(rot.angle_ccw_degrees));
+        transforms.push(CurTransMat::Rotate(t.angle_ccw));
         transforms.push(CurTransMat::Translate(Pt(cx), Pt(cy)));
     }
-
-    let tx = prep.new_x_mm * 72.0 / 25.4;
-    let ty = prep.new_y_mm * 72.0 / 25.4;
-    transforms.push(CurTransMat::Translate(Pt(tx), Pt(ty)));
 
     use printpdf::lopdf::content::Operation;
 
@@ -2164,7 +2160,7 @@ mod tests {
                        (local.crop.left, local.crop.top, local.crop.width, local.crop.height));
             assert_eq!((remote.new_x_mm, remote.new_y_mm, remote.final_scale_x, remote.final_scale_y),
                        (local.new_x_mm, local.new_y_mm, local.final_scale_x, local.final_scale_y));
-            assert_eq!(remote.rotate.map(|r| r.rotation_center_x.0), local.rotate.map(|r| r.rotation_center_x.0));
+            assert_eq!(remote.rotate, local.rotate);
         }
 
         // A page whose photos all arrived prepared needs no source bytes.
@@ -2180,6 +2176,106 @@ mod tests {
         }
         assert_eq!(drawn as usize, faces.len());
         assert_valid_pdf(&pdf_export_finish(state));
+    }
+
+    /// The colour the PDF paints at a page point (PDF coords, mm) for a
+    /// prepared photo: the turn undone, then the bitmap read; None outside it.
+    fn painted_at(prep: &Prepared, x: f32, y: f32) -> Option<[u8; 3]> {
+        let (x, y) = match prep.rotate {
+            Some(t) => {
+                let (sin, cos) = t.angle_ccw.to_radians().sin_cos();
+                let (dx, dy) = (x - t.cx_mm, y - t.cy_mm);
+                (t.cx_mm + dx * cos + dy * sin, t.cy_mm - dx * sin + dy * cos)
+            }
+            None => (x, y),
+        };
+        let img = image::load_from_memory(&prep.xobj.image_data).unwrap().to_rgb8();
+        let mm = |px: u32, scale: f32| px as f32 / prep.dpi * 25.4 * scale;
+        let (w, h) = (mm(img.width(), prep.final_scale_x), mm(img.height(), prep.final_scale_y));
+        let (u, v) = ((x - prep.new_x_mm) / w, 1.0 - (y - prep.new_y_mm) / h);
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) { return None; }
+        let px = |f: f32, n: u32| ((f * n as f32) as u32).min(n - 1);
+        Some(img.get_pixel(px(u, img.width()), px(v, img.height())).0)
+    }
+
+    /// A 400 × 400 px JPEG in quadrants: red, green / blue, white.
+    fn quadrant_jpeg() -> Vec<u8> {
+        let img = image::RgbImage::from_fn(400, 400, |x, y| image::Rgb(match (x < 200, y < 200) {
+            (true, true) => [255, 0, 0], (false, true) => [0, 255, 0],
+            (true, false) => [0, 0, 255], (false, false) => [255, 255, 255],
+        }));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95).encode_image(&img).unwrap();
+        jpeg
+    }
+
+    #[test]
+    fn turned_and_mirrored_photos_are_placed_like_the_canvas() {
+        // The same expectations as the CEWE export's baked photos
+        // (cewe_export.rs baked_photo_turns_and_mirrors_like_the_canvas).
+        let jpeg = quadrant_jpeg();
+        let (bleed, ph) = (3.0, 100.0);
+        let frame = Rect::new(10.0, 20.0, 50.0, 50.0);
+        let quadrants = |rotation_deg: f32, flip_h: bool, flip_v: bool| -> String {
+            let decoded = decode_for(&jpeg, 400, 400).unwrap();
+            let prep = prepare_image(&decoded, &frame, &frame, bleed, ph, 0.5, 0.5, 1.0, rotation_deg,
+                                     flip_h, flip_v, 300.0, &mut SpreadTimes::default()).unwrap();
+            // Quadrant centres of the frame, TL TR BL BR, in PDF coords.
+            let at = |fx: f32, fy: f32| (frame.x + bleed + fx * frame.w, ph + bleed - frame.y - fy * frame.h);
+            [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)].map(|(fx, fy)| {
+                let (x, y) = at(fx, fy);
+                match painted_at(&prep, x, y).expect("covered").map(|c| c > 128) {
+                    [true, false, false] => 'r', [false, true, false] => 'g',
+                    [false, false, true] => 'b', [true, true, true] => 'w', _ => '?',
+                }
+            }).iter().collect()
+        };
+        assert_eq!(quadrants(0.0, false, false), "rgbw");
+        assert_eq!(quadrants(0.0, true, false), "grwb");
+        assert_eq!(quadrants(0.0, false, true), "bwrg");
+        assert_eq!(quadrants(90.0, false, false), "gwrb");
+        assert_eq!(quadrants(180.0, false, false), "wbgr");
+        assert_eq!(quadrants(90.0, true, false), "wgbr");
+    }
+
+    #[test]
+    fn a_turned_photo_pans_along_its_own_axes() {
+        // A 2:1 photo, red left and blue right, in a square frame turned a
+        // quarter: the canvas pans along the photo's long side, now upright,
+        // so a pan to the start fills the frame red and to the end blue.
+        let img = image::RgbImage::from_fn(800, 400, |x, _| image::Rgb(if x < 400 { [255, 0, 0] } else { [0, 0, 255] }));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95).encode_image(&img).unwrap();
+        let (bleed, ph) = (3.0, 100.0);
+        let frame = Rect::new(10.0, 20.0, 50.0, 50.0);
+        for (pan_x, want) in [(0.0, [true, false]), (1.0, [false, true])] {
+            let decoded = decode_for(&jpeg, 800, 400).unwrap();
+            let prep = prepare_image(&decoded, &frame, &frame, bleed, ph, pan_x, 0.5, 1.0, 90.0,
+                                     false, false, 300.0, &mut SpreadTimes::default()).unwrap();
+            for (fx, fy) in [(0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9), (0.5, 0.5)] {
+                let (x, y) = (frame.x + bleed + fx * frame.w, ph + bleed - frame.y - fy * frame.h);
+                let c = painted_at(&prep, x, y).expect("covered");
+                assert_eq!([c[0] > 128, c[2] > 128], want, "pan {pan_x} at ({fx}, {fy}): {c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn turned_photo_panned_to_its_edge_still_covers_the_frame() {
+        let img = image::RgbImage::from_pixel(1200, 400, image::Rgb([200, 100, 50]));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&img).unwrap();
+        let (bleed, ph) = (3.0, 100.0);
+        let frame = Rect::new(10.0, 20.0, 60.0, 40.0);
+        for (pan_x, pan_y, rot, flip_h) in [(0.0, 0.42, 11.0, false), (1.0, 0.0, -25.0, false), (0.0, 1.0, 40.0, true)] {
+            let decoded = decode_for(&jpeg, 1200, 400).unwrap();
+            let prep = prepare_image(&decoded, &frame, &frame, bleed, ph, pan_x, pan_y, 1.2, rot,
+                                     flip_h, false, 300.0, &mut SpreadTimes::default()).unwrap();
+            for (fx, fy) in [(0.01, 0.01), (0.99, 0.01), (0.01, 0.99), (0.99, 0.99), (0.5, 0.5)] {
+                let (x, y) = (frame.x + bleed + fx * frame.w, ph + bleed - frame.y - fy * frame.h);
+                assert!(painted_at(&prep, x, y).is_some(), "pan {pan_x},{pan_y} turn {rot}: ({fx}, {fy}) uncovered");
+            }
+        }
     }
 
     #[test]

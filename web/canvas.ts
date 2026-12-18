@@ -1202,7 +1202,7 @@ export class CanvasRenderer {
       rotationDeg ?? 0,
     );
     if (!cov) return;
-    const { sw, sh, pan_off_x: panOffX, pan_off_y: panOffY } = cov;
+    const { sw, sh, off_x: offX, off_y: offY } = cov;
 
     const rad = ((rotationDeg ?? 0) * Math.PI) / 180;
     const cx = rx + rw / 2;
@@ -1212,10 +1212,7 @@ export class CanvasRenderer {
     ctx.translate(cx, cy);
     if (flipH || flipV) ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
     ctx.rotate(-rad);
-    ctx.drawImage(img as CanvasImageSource,
-      -rw / 2 - panOffX,
-      -rh / 2 - panOffY,
-      sw, sh);
+    ctx.drawImage(img as CanvasImageSource, offX - sw / 2, offY - sh / 2, sw, sh);
     ctx.restore();
   }
 

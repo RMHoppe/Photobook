@@ -349,14 +349,14 @@ export interface FrameTransform {
 }
 
 /** Transform handle pair for the selected node (margin-drag UI). */
-/** Result of compute_image_cover() — geometry for rendering a covered image. */
+/** Result of compute_image_cover() — geometry for rendering a covered image:
+ *  the photo's drawn size and its centre's offset from the frame's centre in
+ *  the photo's own turned axes (utils.rs `ImagePan`). */
 export interface ImageCoverResult {
   sw: number;
   sh: number;
-  overflow_x: number;
-  overflow_y: number;
-  pan_off_x: number;
-  pan_off_y: number;
+  off_x: number;
+  off_y: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -928,11 +928,29 @@ export interface CeweExportRequest {
   epochSecs: number;
 }
 
+/** A photo as one frame shows it, for a frame a CEWE cutout can't reproduce
+ *  (turned or mirrored inside it, or stretched): rendered by
+ *  `renderCewePhoto` (cewe_export.rs `CeweRender`). Opaque to the frontend. */
+export interface CeweRender {
+  wMm: number;
+  hMm: number;
+  panX: number;
+  panY: number;
+  scale: number;
+  rotationDeg: number;
+  flipH: boolean;
+  flipV: boolean;
+  fill: boolean;
+  pxW: number;
+  pxH: number;
+}
+
 export interface CeweExportResult {
   mcf: string;
   folderIdXml: string;
-  /** Photos to copy into imageDir, under these names. */
-  files: { imageId: string; name: string }[];
+  /** Photos to copy into imageDir, under these names; with `render`, a JPEG
+   *  rendered from the photo instead of the photo itself. */
+  files: { imageId: string; name: string; render?: CeweRender }[];
   warnings: string[];
   normalPages: number;
 }

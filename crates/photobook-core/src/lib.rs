@@ -350,14 +350,32 @@ pub fn compute_image_cover(
     if cover_scale <= 0.0 { return "null".into(); }
     let sw = img_w * total_scale;
     let sh = img_h * total_scale;
-    let overflow_x = (sw - frame_w).max(0.0);
-    let overflow_y = (sh - frame_h).max(0.0);
+    let pan = utils::image_pan(frame_w, frame_h, sw, sh, rotation_deg, pan_x, pan_y);
     serde_json::json!({
         "sw": sw,
         "sh": sh,
-        "overflow_x": overflow_x,
-        "overflow_y": overflow_y,
-        "pan_off_x": overflow_x * pan_x,
-        "pan_off_y": overflow_y * pan_y,
+        "off_x": pan.off_x,
+        "off_y": pan.off_y,
     }).to_string()
+}
+
+/// The pan (`[pan_x, pan_y]`) after dragging a cover-fitted photo by
+/// (`dx`, `dy`) in page axes from (`pan_x`, `pan_y`): `utils::pan_after_drag`.
+/// Frame and photo sizes in any one unit, the drag in the frame's unit.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn image_pan_after_drag(
+    frame_w: f32, frame_h: f32,
+    img_w: f32, img_h: f32,
+    pan_x: f32, pan_y: f32,
+    user_scale: f32,
+    rotation_deg: f32,
+    flip_h: bool, flip_v: bool,
+    frame_rotation_deg: f32,
+    dx: f32, dy: f32,
+) -> Vec<f32> {
+    let total = utils::image_cover_factors(frame_w, frame_h, img_w, img_h, rotation_deg, user_scale).2;
+    let (x, y) = utils::pan_after_drag(frame_w, frame_h, img_w * total, img_h * total, rotation_deg,
+        flip_h, flip_v, frame_rotation_deg, (pan_x, pan_y), (dx, dy));
+    vec![x, y]
 }

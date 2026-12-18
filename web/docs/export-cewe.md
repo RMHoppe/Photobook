@@ -48,4 +48,6 @@ CEWE books have at least 26 pages and grow in steps of 4. The export fills any s
 | Background photos | Background photos |
 | Wraparound cover, or front and back cover pages | Cover. CEWE sets the spine width. |
 
-Not carried over: photos rotated or mirrored inside their frame (placed upright and unmirrored), page numbers (turn them on in CEWE) and the colour of shadows. The export dialog lists anything that applies to your book.
+A photo that is rotated or mirrored inside its frame, or stretched to it, can't be set up that way in CEWE. It goes into the ZIP as a new photo of exactly what the frame shows (named like the original with `_edit`), so it prints as in the editor; in CEWE you can no longer move or zoom it within the frame.
+
+Not carried over: page numbers (turn them on in CEWE) and the colour of shadows. The export dialog lists anything that applies to your book.

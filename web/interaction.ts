@@ -14,12 +14,12 @@
 //   { sr, relX, relY }
 
 import { NULL_ID } from './constants.js';
-import { computeImageCover, getRenderList, getDividers, getFrameTransform, getSpreadInfo,
+import { imagePanAfterDrag, getRenderList, getDividers, getFrameTransform, getSpreadInfo,
          addTextElement, moveTextElement, updateTextElement, getTextElements, resizeTextWidth,
          getImageTransform, setImageTransform, fitSelectionOuterMargins, setSelectionOuterMargins,
          applyAutoBackgroundBorders, cutRatios } from './wasm-bridge.js';
 import type { PhotobookEditor } from './pkg/photobook_core.js';
-import type { SpreadRect, Overlays, TextElement, ResolvedTextElement, TwinHandle, XJunction, SpreadInfo, ImageTarget, MarginInsets, Rect, SplitPreview } from './types.js';
+import type { SpreadRect, Overlays, TextElement, ResolvedTextElement, TwinHandle, XJunction, SpreadInfo, ImageTarget, FrameTransform, MarginInsets, Rect, SplitPreview } from './types.js';
 import type { CanvasRenderer, MarginHandle } from './canvas.js';
 
 // ---------------------------------------------------------------------------
@@ -134,8 +134,11 @@ interface ImagePanState {
   /** A frame's photo, or a page background in "Adjust background" mode. */
   target: ImageTarget;
   startX: number; startY: number;
-  startPanX: number; startPanY: number;
-  overflowX: number; overflowY: number;
+  /** The transform when the drag started. */
+  start: FrameTransform;
+  /** Frame (or background rect) and photo size, canvas px; the frame's turn. */
+  frameW: number; frameH: number; imgW: number; imgH: number;
+  frameRotationDeg: number;
   hasMoved: boolean;
 }
 interface ImageSwapState      { sourceId: number; targetId: number | null; }
@@ -389,15 +392,10 @@ function idleHandleLeafHit(e: MouseEvent, ctx: InteractionContext, geo: IdleGeo)
         const iw = img instanceof ImageBitmap ? img.width  : img.naturalWidth;
         const ih = img instanceof ImageBitmap ? img.height : img.naturalHeight;
         if (img && iw) {
-          const cov = computeImageCover(
-            frame.rect.w, frame.rect.h, iw, ih,
-            t.pan_x, t.pan_y, t.scale ?? 1.0, t.rotation_deg ?? 0,
-          );
-          if (!cov) return;
           setMode(imagePanMode, {
-            target: { kind: 'face', id: hitId }, startX: relX, startY: relY,
-            startPanX: t.pan_x, startPanY: t.pan_y,
-            overflowX: cov.overflow_x, overflowY: cov.overflow_y, hasMoved: false,
+            target: { kind: 'face', id: hitId }, startX: relX, startY: relY, start: t,
+            frameW: frame.rect.w, frameH: frame.rect.h, imgW: iw, imgH: ih,
+            frameRotationDeg: frame.face_rotation_deg ?? 0, hasMoved: false,
           } as ImagePanState);
           e.preventDefault();
         }
@@ -426,12 +424,9 @@ function idleHandleBackgroundHit(e: MouseEvent, ctx: InteractionContext, geo: Id
   const target: ImageTarget = { kind: 'bg', span: bg.span };
   const t = getImageTransform(editor, target);
   if (!t || !iw) return;
-  const cov = computeImageCover(bg.rect.w, bg.rect.h, iw, ih, t.pan_x, t.pan_y, t.scale, t.rotation_deg);
-  if (!cov) return;
   setMode(imagePanMode, {
-    target, startX: geo.relX, startY: geo.relY,
-    startPanX: t.pan_x, startPanY: t.pan_y,
-    overflowX: cov.overflow_x, overflowY: cov.overflow_y, hasMoved: false,
+    target, startX: geo.relX, startY: geo.relY, start: t,
+    frameW: bg.rect.w, frameH: bg.rect.h, imgW: iw, imgH: ih, frameRotationDeg: 0, hasMoved: false,
   } as ImagePanState);
 }
 
@@ -827,16 +822,12 @@ export const imagePanMode: InteractionMode = {
       state.hasMoved = true;
     }
 
-    const newPanX = state.overflowX > 0
-      ? Math.max(0, Math.min(1, state.startPanX - dx / state.overflowX))
-      : 0.5;
-    const newPanY = state.overflowY > 0
-      ? Math.max(0, Math.min(1, state.startPanY - dy / state.overflowY))
-      : 0.5;
+    const pan = imagePanAfterDrag(state.frameW, state.frameH, state.imgW, state.imgH,
+      state.start, state.frameRotationDeg, dx, dy);
 
     const t = getImageTransform(editor, state.target);
     if (!t) return;
-    setImageTransform(editor, state.target, { ...t, pan_x: newPanX, pan_y: newPanY });
+    setImageTransform(editor, state.target, { ...t, ...pan });
     canvasEl.style.cursor = 'grabbing';
     redraw();
   },

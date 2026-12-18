@@ -9,14 +9,19 @@
 //                     product's pages, cover and spine. The download is a ZIP of
 //                     `<name>.mcf` and the photo folder `<name>_mcf-Dateien/`
 //                     (original files, renamed flat) — the classic MCF project
-//                     layout CEWE opens and cewe2pdf reads.
+//                     layout CEWE opens and cewe2pdf reads. A photo turned or
+//                     mirrored inside its frame, or stretched to it, goes in
+//                     as a JPEG of what the frame shows, rendered in
+//                     cewe-photo-worker.ts.
 //   Project package — the project with its used photos, all JPEG, as a new
 //                     folder or a ZIP (package-export.ts).
 
 import type { PhotobookEditor } from './pkg/photobook_core.js';
-import { readImageSource, type CeweProduct } from './types.js';
+import { readImageSource, type CeweExportResult, type CeweProduct, type CeweRender } from './types.js';
 import { isHeicBlob, readPhotoBytes } from './heic.js';
-import { exportCeweMcf, getPageSizeMm, getUsedImageIds, saveStateWithImageIds } from './wasm-bridge.js';
+import { exportCeweMcf, getPageSizeMm, getUsedImageIds, renderCewePhoto, saveStateWithImageIds } from './wasm-bridge.js';
+import type { CewePhotoReply, CewePhotoRequest } from './cewe-photo-worker.js';
+import { workerClient } from './worker-client.js';
 import {
   canWritePackageFolder, createPackageFolder, eachLimited, packagePhoto, packagePhotoNames, packageProjectFile,
   type PackageFolder,
@@ -33,6 +38,19 @@ import { showToast } from './toast.js';
 import { CancelledError, downloadBlob, isCancelled } from './utils.js';
 
 type ExportKind = 'pdf' | 'cewe' | 'package';
+
+const cewePhotoClient = workerClient<CewePhotoRequest, CewePhotoReply>(
+  new URL('./cewe-photo-worker.js', import.meta.url), 'CEWE photo');
+
+/** A baked CEWE photo's JPEG (empty when the photo can't be decoded), in the
+ *  worker, else here. */
+async function renderBaked(render: CeweRender, bytes: Uint8Array): Promise<Uint8Array> {
+  const call = cewePhotoClient.call({ render, bytes });
+  if (call) {
+    try { return (await call).bytes; } catch { /* worker crashed: render here */ }
+  }
+  return renderCewePhoto(render, bytes);
+}
 
 const KIND_PREF = 'photobook-export-kind';
 const PRODUCT_PREF = 'photobook-cewe-product';
@@ -384,18 +402,37 @@ export class ExportDialog {
         const blob = typeof f.source === 'string' ? new Blob([await readImageSource(f.source)]) : f.source;
         return [f.id, await isHeicBlob(blob) ? new Blob([await readPhotoBytes(blob) as BlobPart]) : blob] as const;
       })));
+      // Baked photos (turned, mirrored or stretched in their frame): a JPEG
+      // of what the frame shows, rendered from the photo one at a time.
+      const baked = new Map<string, Blob>();
+      const toBake = res.files.filter(f => f.render && blobs.has(f.imageId));
+      let failed = 0;
+      for (const [i, f] of toBake.entries()) {
+        if (signal.aborted) throw new CancelledError();
+        const jpeg = await renderBaked(f.render!, new Uint8Array(await blobs.get(f.imageId)!.arrayBuffer()));
+        if (jpeg.length > 0) baked.set(f.name, new Blob([jpeg as BlobPart], { type: 'image/jpeg' }));
+        else failed++;
+        setProgress(0.1 + 0.3 * ((i + 1) / toBake.length));
+      }
+      const data = (f: CeweExportResult['files'][number]) => f.render ? baked.get(f.name) : blobs.get(f.imageId);
       const missing = res.files.filter(f => !blobs.has(f.imageId));
       const entries: ZipEntry[] = [
         { name: `${name}.mcf`, data: new Blob([res.mcf], { type: 'application/xml' }) },
         { name: `${imageDir}/folderid.xml`, data: new Blob([res.folderIdXml], { type: 'application/xml' }) },
-        ...res.files.filter(f => blobs.has(f.imageId))
-          .map(f => ({ name: `${imageDir}/${f.name}`, data: blobs.get(f.imageId)! })),
+        ...res.files.flatMap(f => {
+          const d = data(f);
+          return d ? [{ name: `${imageDir}/${f.name}`, data: d }] : [];
+        }),
       ];
-      const zip = await buildZip(entries, f => setProgress(0.1 + 0.9 * f), signal);
+      const zip = await buildZip(entries, f => setProgress(0.4 + 0.6 * f), signal);
 
       downloadBlob(zip, `${name} (CEWE).zip`);
 
       const warnings = [...res.warnings];
+      if (failed > 0) {
+        warnings.unshift(`${failed} turned, mirrored or stretched photo${failed === 1 ? '' : 's'} could not be read `
+          + 'and could not be rendered for CEWE, so CEWE will ask for the missing files.');
+      }
       if (missing.length > 0) {
         warnings.unshift(`${missing.length} photo${missing.length === 1 ? ' is' : 's are'} not loaded and missing from the ZIP — `
           + 'CEWE will ask for them. Open their folder in the image browser and export again.');

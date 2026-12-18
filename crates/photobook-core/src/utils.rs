@@ -57,6 +57,52 @@ pub fn image_cover_factors(
 }
 
 
+/// Where a cover-fitted photo sits in its frame. Every renderer (canvas.ts
+/// `_drawImageCover`, the PDF, the CEWE export) draws the photo, `sw × sh`,
+/// centred on the frame's centre plus (`off_x`, `off_y`) in the photo's own
+/// turned axes (y down), then turns it counter-clockwise by `rotation_deg` and
+/// mirrors it about the frame's centre. The pan (0..1 per axis) moves the photo
+/// across `range_x`/`range_y`: its size less the turned frame's extent along
+/// that axis, so even a turned photo panned to its edge covers the frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImagePan {
+    pub range_x: f32,
+    pub range_y: f32,
+    pub off_x: f32,
+    pub off_y: f32,
+}
+
+/// The pan of a photo drawn `sw × sh` in a `frame_w × frame_h` frame (see `ImagePan`).
+pub fn image_pan(frame_w: f32, frame_h: f32, sw: f32, sh: f32, rotation_deg: f32, pan_x: f32, pan_y: f32) -> ImagePan {
+    let (sin, cos) = rotation_deg.to_radians().sin_cos();
+    let (sin, cos) = (sin.abs(), cos.abs());
+    let range_x = (sw - (frame_w * cos + frame_h * sin)).max(0.0);
+    let range_y = (sh - (frame_w * sin + frame_h * cos)).max(0.0);
+    ImagePan { range_x, range_y, off_x: (0.5 - pan_x) * range_x, off_y: (0.5 - pan_y) * range_y }
+}
+
+/// The pan after dragging a photo by (`dx`, `dy`) in page axes (y down, the
+/// frame's units) from `pan`: the drag is taken into the photo's own axes (the
+/// frame's turn `frame_rotation_deg`, the mirror and the photo's turn undone),
+/// so the photo follows the pointer. Clamped to 0..1; 0.5 on an axis without
+/// room to pan.
+#[allow(clippy::too_many_arguments)]
+pub fn pan_after_drag(frame_w: f32, frame_h: f32, sw: f32, sh: f32, rotation_deg: f32,
+                      flip_h: bool, flip_v: bool, frame_rotation_deg: f32,
+                      (pan_x, pan_y): (f32, f32), (dx, dy): (f32, f32)) -> (f32, f32) {
+    // A counter-clockwise turn by `deg` on screen (y down), undone.
+    let unturn = |(x, y): (f32, f32), deg: f32| {
+        let (sin, cos) = deg.to_radians().sin_cos();
+        (x * cos - y * sin, x * sin + y * cos)
+    };
+    let (x, y) = unturn((dx, dy), frame_rotation_deg);
+    let (x, y) = (if flip_h { -x } else { x }, if flip_v { -y } else { y });
+    let (qx, qy) = unturn((x, y), rotation_deg);
+    let p = image_pan(frame_w, frame_h, sw, sh, rotation_deg, pan_x, pan_y);
+    let step = |pan: f32, d: f32, range: f32| if range > 0.0 { (pan - d / range).clamp(0.0, 1.0) } else { 0.5 };
+    (step(pan_x, qx, p.range_x), step(pan_y, qy, p.range_y))
+}
+
 /// White: the fallback for an invalid page colour (bare paper).
 pub const WHITE: (u8, u8, u8) = (255, 255, 255);
 /// Black: the fallback for an invalid ink colour (text, border, shadow), the
@@ -84,6 +130,59 @@ pub fn parse_hex_color(s: &str) -> Option<(u8, u8, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The photo point drawn at frame point (x, y) (from the frame's centre,
+    /// y down), from its top-left corner — the canvas's transform undone.
+    fn photo_point(p: ImagePan, sw: f32, sh: f32, rot: f32, (x, y): (f32, f32)) -> (f32, f32) {
+        let (sin, cos) = rot.to_radians().sin_cos();
+        let (qx, qy) = (x * cos - y * sin, x * sin + y * cos);
+        (qx - p.off_x + sw / 2.0, qy - p.off_y + sh / 2.0)
+    }
+
+    #[test]
+    fn a_turned_photo_panned_to_its_edge_covers_the_frame() {
+        let (fw, fh) = (60.0, 40.0);
+        for rot in [0.0, 11.0, -25.0, 40.0, 90.0, 137.0] {
+            let total = image_cover_factors(fw, fh, 120.0, 40.0, rot, 1.2).2;
+            let (sw, sh) = (120.0 * total, 40.0 * total);
+            for pan in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.42)] {
+                let p = image_pan(fw, fh, sw, sh, rot, pan.0, pan.1);
+                for c in [(-fw / 2.0, -fh / 2.0), (fw / 2.0, -fh / 2.0), (-fw / 2.0, fh / 2.0), (fw / 2.0, fh / 2.0)] {
+                    let (u, v) = photo_point(p, sw, sh, rot, c);
+                    assert!((-1e-3..=sw + 1e-3).contains(&u) && (-1e-3..=sh + 1e-3).contains(&v),
+                        "turn {rot} pan {pan:?}: corner {c:?} at ({u}, {v}) outside {sw} × {sh}");
+                }
+            }
+        }
+        // Unturned, the range is the plain overflow, as before.
+        let p = image_pan(60.0, 40.0, 120.0, 40.0, 0.0, 0.0, 0.5);
+        assert_eq!((p.range_x, p.range_y, p.off_x, p.off_y), (60.0, 0.0, 30.0, 0.0));
+    }
+
+    #[test]
+    fn a_dragged_photo_follows_the_pointer() {
+        // The photo point under the frame's centre moves with the drag: after
+        // dragging by d, the point now at centre + d was at the centre.
+        let (fw, fh, sw, sh) = (60.0, 40.0, 200.0, 150.0);
+        for (rot, flip_h, flip_v, frame_rot) in [(0.0, false, false, 0.0), (30.0, false, false, 0.0),
+                                                 (90.0, true, false, 0.0), (-20.0, false, true, 15.0),
+                                                 (0.0, true, true, 45.0)] {
+            let start = (0.5, 0.5);
+            let d = (4.0, -3.0);
+            let (px, py) = pan_after_drag(fw, fh, sw, sh, rot, flip_h, flip_v, frame_rot, start, d);
+            // Page → frame (undo the frame's turn) → mirror → photo axes.
+            let to_photo = |pan: (f32, f32), (x, y): (f32, f32)| {
+                let (s, c) = frame_rot.to_radians().sin_cos();
+                let (x, y) = (x * c - y * s, x * s + y * c);
+                let (x, y) = (if flip_h { -x } else { x }, if flip_v { -y } else { y });
+                photo_point(image_pan(fw, fh, sw, sh, rot, pan.0, pan.1), sw, sh, rot, (x, y))
+            };
+            let before = to_photo(start, (0.0, 0.0));
+            let after = to_photo((px, py), d);
+            assert!((before.0 - after.0).abs() < 1e-3 && (before.1 - after.1).abs() < 1e-3,
+                "turn {rot} flips {flip_h}/{flip_v} frame {frame_rot}: {before:?} vs {after:?}");
+        }
+    }
 
     #[test]
     fn parses_hex_colours() {

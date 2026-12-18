@@ -21,6 +21,12 @@
 //! piecewise onto the product: trim to trim (the spine to the product's
 //! spine), and anything reaching the trim edge into the product's bleed.
 //! Photos are re-fitted (cover + pan + zoom) to their mapped frames.
+//!
+//! A cutout can only place and scale a photo. One that is rotated or mirrored
+//! inside its frame, or stretched to it (fill), is *baked* instead: the file
+//! list asks for a new JPEG of exactly what the frame shows (`CeweRender`,
+//! made by `render_photo` from the photo's bytes), and the area shows that
+//! file 1:1.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -98,6 +104,30 @@ pub struct CeweFile {
     pub image_id: String,
     /// File name inside `image_dir`.
     pub name: String,
+    /// Set when the file is not the photo itself but a JPEG rendered from it
+    /// (`render_photo`); the photo is copied as it is otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render: Option<CeweRender>,
+}
+
+/// A photo as one frame shows it, for a frame CEWE can't reproduce with a
+/// cutout: the photo fitted into a `w_mm × h_mm` box as the canvas draws it
+/// (cover + pan + zoom, then rotation and mirroring about the box's centre, or
+/// stretched for fill), rendered at `px_w × px_h`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CeweRender {
+    pub w_mm: f32,
+    pub h_mm: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub scale: f32,
+    pub rotation_deg: f32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub fill: bool,
+    pub px_w: u32,
+    pub px_h: u32,
 }
 
 #[derive(Serialize, Debug)]
@@ -254,6 +284,9 @@ struct Area { z: u32, xml: String }
 struct Ctx<'a> {
     sizes: &'a HashMap<String, (u32, u32)>,
     fonts: &'a FontRegistry,
+    /// Resolution of baked photos (the document's print resolution).
+    dpi: f32,
+    /// File names by photo id, and by photo id + `CeweRender` for baked ones.
     names: HashMap<String, String>,
     taken: HashSet<String>,
     files: Vec<CeweFile>,
@@ -283,41 +316,149 @@ impl Ctx<'_> {
         if let Some(n) = self.names.get(id) { return n.clone(); }
         let name = file_name_for(id, &mut self.taken);
         self.names.insert(id.to_string(), name.clone());
-        self.files.push(CeweFile { image_id: id.to_string(), name: name.clone() });
+        self.files.push(CeweFile { image_id: id.to_string(), name: name.clone(), render: None });
         name
     }
 
-    /// `<image>`/`<imagebackground>` cutout for `im` fitted into a w × h mm
-    /// box, or None when the photo's size is unknown.
-    fn cutout(&mut self, im: &ImageContent, w: f32, h: f32) -> Option<(f32, f32, f32)> {
+    /// The file name of a baked photo; one file per distinct rendering.
+    fn baked_file_for(&mut self, id: &str, render: CeweRender) -> String {
+        let key = format!("{id}\n{}", serde_json::to_string(&render).unwrap_or_default());
+        if let Some(n) = self.names.get(&key) { return n.clone(); }
+        let base = id.rsplit(['/', '\\']).next().unwrap_or(id);
+        let stem = match base.rfind('.') { Some(i) if i > 0 => &base[..i], _ => base };
+        let name = file_name_for(&format!("{stem}_edit.jpg"), &mut self.taken);
+        self.names.insert(key, name.clone());
+        self.files.push(CeweFile { image_id: id.to_string(), name: name.clone(), render: Some(render) });
+        name
+    }
+
+    /// The file and `<image>`/`<imagebackground>` cutout for `im` fitted
+    /// into a w × h mm box, or None when the photo's size is unknown. A photo
+    /// a cutout can't show is baked (see `CeweRender`).
+    fn photo(&mut self, im: &ImageContent, w: f32, h: f32) -> Option<(String, (f32, f32, f32))> {
         let id = im.image_id.as_deref()?;
         let Some(&(pw, ph)) = self.sizes.get(id).filter(|s| s.0 > 0 && s.1 > 0) else {
             self.warn.add("A photo's size is unknown, so its frame was left empty");
             return None;
         };
-        if im.rotation_deg.rem_euclid(360.0).abs() > 0.01 && (im.rotation_deg.rem_euclid(360.0) - 360.0).abs() > 0.01 {
-            self.warn.add("CEWE cannot rotate a photo inside its frame: rotated photos were placed upright");
-        }
-        if im.flip_h || im.flip_v {
-            self.warn.add("CEWE cannot mirror a photo inside its frame: mirrored photos were placed unmirrored");
+        if let Some(render) = bake(im, w, h, (pw, ph), self.dpi) {
+            let px_w = render.px_w;
+            return Some((self.baked_file_for(id, render), (0.0, 0.0, u(w) / px_w as f32)));
         }
         // Same placement maths as the PDF export (pdf.rs prepare_image), in mm.
         let (nat_w, nat_h) = crate::utils::natural_size_mm(pw, ph);
         let total = match im.object_fit {
-            ObjectFit::Cover => image_cover_factors(w, h, nat_w, nat_h, 0.0, im.scale).2,
             ObjectFit::Contain => (w / nat_w).min(h / nat_h),
-            ObjectFit::Fill => {
-                self.warn.add("Stretched (fill) photos were placed proportionally");
-                image_cover_factors(w, h, nat_w, nat_h, 0.0, 1.0).2
-            }
+            _ => image_cover_factors(w, h, nat_w, nat_h, 0.0, im.scale).2,
         };
         let (sw, sh) = (nat_w * total, nat_h * total);
         let (left, top) = match im.object_fit {
             ObjectFit::Contain => ((w - sw) / 2.0, (h - sh) / 2.0),
             _ => (-(sw - w) * im.pan_x, -(sh - h) * im.pan_y),
         };
-        Some((u(left), u(top), u(sw) / pw as f32))
+        Some((self.file_for(id), (u(left), u(top), u(sw) / pw as f32)))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Baked photos
+// ---------------------------------------------------------------------------
+
+/// Whether a cutout can't show `im` (rotated or mirrored inside its frame, or
+/// stretched), and then how to render it for a w × h mm box: at `dpi`, but
+/// never finer than the photo's own pixels there.
+fn bake(im: &ImageContent, w: f32, h: f32, (pw, ph): (u32, u32), dpi: f32) -> Option<CeweRender> {
+    let turn = im.rotation_deg.rem_euclid(360.0);
+    let rotated = turn.min(360.0 - turn) > 0.01;
+    let fill = im.object_fit == ObjectFit::Fill;
+    // The canvas draws a contained photo upright and unmirrored.
+    let turned = im.object_fit == ObjectFit::Cover && (rotated || im.flip_h || im.flip_v);
+    if !(fill || turned) || w <= 0.0 || h <= 0.0 { return None; }
+    // Photo pixels per mm in the box.
+    let photo_ppmm = if fill { (pw as f32 / w).min(ph as f32 / h) } else {
+        let (nat_w, nat_h) = crate::utils::natural_size_mm(pw, ph);
+        pw as f32 / (nat_w * image_cover_factors(w, h, nat_w, nat_h, im.rotation_deg, im.scale).2)
+    };
+    let ppmm = (dpi / 25.4).min(photo_ppmm).max(1.0 / 25.4);
+    Some(CeweRender {
+        w_mm: w, h_mm: h, pan_x: im.pan_x, pan_y: im.pan_y, scale: im.scale,
+        rotation_deg: if fill { 0.0 } else { im.rotation_deg },
+        flip_h: !fill && im.flip_h, flip_v: !fill && im.flip_v, fill,
+        px_w: ((w * ppmm).round() as u32).max(1),
+        px_h: ((h * ppmm).round() as u32).max(1),
+    })
+}
+
+/// Render a baked photo (`CeweRender`) from the photo's encoded bytes as an
+/// sRGB JPEG, drawn as the canvas draws the frame (canvas.ts
+/// `_drawImageCover`): the photo cover-fitted and panned in the frame's turned
+/// axes, turned counter-clockwise and mirrored about the frame's centre.
+/// None when the photo can't be decoded.
+pub fn render_photo(r: &CeweRender, bytes: &[u8]) -> Option<Vec<u8>> {
+    let (pw, ph) = crate::pdf::source_dims(bytes)?;
+    let (w, h) = (r.w_mm, r.h_mm);
+    // The photo's drawn size (mm) and its pan (`image_pan`).
+    let (sw, sh) = if r.fill { (w, h) } else {
+        let (nat_w, nat_h) = crate::utils::natural_size_mm(pw, ph);
+        let total = image_cover_factors(w, h, nat_w, nat_h, r.rotation_deg, r.scale).2;
+        (nat_w * total, nat_h * total)
+    };
+    let pan = crate::utils::image_pan(w, h, sw, sh, r.rotation_deg, r.pan_x, r.pan_y);
+    // Decode no finer than the output needs, then sample bilinearly.
+    let need = |s: f32, px: u32, box_mm: f32| ((s / box_mm * px as f32).ceil() as u32).max(1);
+    let (need_w, need_h) = (need(sw, r.px_w, w), need(sh, r.px_h, h));
+    let decoded = crate::pdf::decode_for(bytes, need_w, need_h)?;
+    let mut img = decoded.img.to_rgb8();
+    if img.width() > need_w * 5 / 4 && img.height() > need_h * 5 / 4 {
+        img = image::imageops::resize(&img, need_w, need_h, image::imageops::FilterType::Triangle);
+    }
+    let (iw, ih) = (img.width() as f32, img.height() as f32);
+    let (sin, cos) = r.rotation_deg.to_radians().sin_cos();
+    let mut out = image::RgbImage::new(r.px_w, r.px_h);
+    for (ox, oy, px) in out.enumerate_pixels_mut() {
+        // Output pixel centre → frame mm about the centre (y down); undo the
+        // mirror, then the counter-clockwise turn (the canvas draws with
+        // scale(flip) · rotate(−θ)).
+        let mut x = (ox as f32 + 0.5) / r.px_w as f32 * w - w / 2.0;
+        let mut y = (oy as f32 + 0.5) / r.px_h as f32 * h - h / 2.0;
+        if r.flip_h { x = -x; }
+        if r.flip_v { y = -y; }
+        let (qx, qy) = (x * cos - y * sin, x * sin + y * cos);
+        // Photo mm (from its top-left corner) → photo pixels.
+        let u_ = (qx - pan.off_x + sw / 2.0) / sw * iw - 0.5;
+        let v_ = (qy - pan.off_y + sh / 2.0) / sh * ih - 0.5;
+        *px = bilinear(&img, u_, v_);
+    }
+    let out = crate::pdf::convert_to_srgb(image::DynamicImage::ImageRgb8(out), decoded.icc_profile.as_deref());
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92).encode_image(&out.to_rgb8()).ok()?;
+    Some(jpeg)
+}
+
+/// Bilinear sample at pixel coordinates (centres at integers), clamped to the edge.
+fn bilinear(img: &image::RgbImage, x: f32, y: f32) -> image::Rgb<u8> {
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    let (x, y) = (x.clamp(0.0, (w - 1) as f32), y.clamp(0.0, (h - 1) as f32));
+    let (x0, y0) = (x.floor() as i64, y.floor() as i64);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+    let p = |x: i64, y: i64| img.get_pixel(x as u32, y as u32).0;
+    let (a, b, c, d) = (p(x0, y0), p(x1, y0), p(x0, y1), p(x1, y1));
+    image::Rgb(std::array::from_fn(|k| {
+        let top = a[k] as f32 * (1.0 - fx) + b[k] as f32 * fx;
+        let bot = c[k] as f32 * (1.0 - fx) + d[k] as f32 * fx;
+        (top * (1.0 - fy) + bot * fy).round() as u8
+    }))
+}
+
+/// Render a baked CEWE photo: `render_json` is a file's `render` from
+/// `export_cewe_mcf`, `bytes` the photo (a HEIC already as a JPEG). Returns
+/// the JPEG, empty when the photo can't be decoded.
+#[wasm_bindgen]
+pub fn cewe_render_photo(render_json: &str, bytes: &[u8]) -> Vec<u8> {
+    serde_json::from_str::<CeweRender>(render_json).ok()
+        .and_then(|r| render_photo(&r, bytes))
+        .unwrap_or_default()
 }
 
 fn position_xml(x: f32, y: f32, w: f32, h: f32, rotation_cw: f32, z: u32) -> String {
@@ -518,8 +659,7 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
 
     // Background photos.
     for bg in &spread.bg_images {
-        let Some(id) = bg.image.image_id.as_deref() else { continue };
-        if bg.opacity <= 0.0 || doc.bg_on_endpaper(spread_idx, bg.span) { continue }
+        if bg.image.image_id.is_none() || bg.opacity <= 0.0 || doc.bg_on_endpaper(spread_idx, bg.span) { continue }
         let span = spread.normalize_bg_span(bg.span);
         let ((a, b), pos) = match span {
             _ if single => ((halves[0].0, halves[1].1), "BUNDLE"),
@@ -527,8 +667,7 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
             BgSpan::Right => (halves[1], "RIGHT_OR_BOTTOM"),
             BgSpan::Spread => ((halves[0].0, halves[1].1), "BUNDLE"),
         };
-        let Some((cl, ct, cs)) = ctx.cutout(&bg.image, b - a, y1 - y0) else { continue };
-        let name = ctx.file_for(id);
+        let Some((name, (cl, ct, cs))) = ctx.photo(&bg.image, b - a, y1 - y0) else { continue };
         let z = 10 + areas.len() as u32;
         let alpha = if bg.opacity < 0.999 { format!(r#" alpha="{}""#, num(bg.opacity)) } else { String::new() };
         areas.push(Area { z, xml: format!(
@@ -562,10 +701,7 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
         // Ten z slots per frame: its pieces when it is split (see below).
         let z = 100 + 10 * i as u32;
         let rot_cw = -bm.face_rotation_deg;
-        let photo = match face.image.image_id.as_deref() {
-            Some(id) => ctx.cutout(&face.image, w, h).map(|c| (ctx.file_for(id), c)),
-            None => None,
-        };
+        let photo = ctx.photo(&face.image, w, h);
 
         // CEWE borders have one width and one colour. A border that shows the
         // page, or an uneven one round a photo, is built from pieces instead:
@@ -684,7 +820,7 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
 pub fn build_mcf(doc: &PhotobookDocument, sizes: &HashMap<String, (u32, u32)>, fonts: &FontRegistry,
                  req: &CeweRequest) -> CeweExport {
     let p = &req.product;
-    let mut ctx = Ctx { sizes, fonts, names: HashMap::new(), taken: HashSet::new(), files: Vec::new(), warn: Warnings::default() };
+    let mut ctx = Ctx { sizes, fonts, dpi: doc.print_dpi, names: HashMap::new(), taken: HashSet::new(), files: Vec::new(), warn: Warnings::default() };
 
     let (pw, ph) = (doc.page_size.width_mm, doc.page_size.height_mm);
     let content: Vec<usize> = (0..doc.spreads.len()).filter(|&i| doc.spreads[i].kind == SpreadKind::Content).collect();
@@ -907,17 +1043,92 @@ mod tests {
     fn cutout_covers_the_frame_like_the_pdf() {
         let sizes: HashMap<String, (u32, u32)> = [("p.jpg".to_string(), (4000, 3000))].into();
         let fonts = FontRegistry::new();
-        let mut ctx = Ctx { sizes: &sizes, fonts: &fonts, names: HashMap::new(), taken: HashSet::new(), files: vec![], warn: Warnings::default() };
+        let mut ctx = Ctx { sizes: &sizes, fonts: &fonts, dpi: 300.0, names: HashMap::new(), taken: HashSet::new(), files: vec![], warn: Warnings::default() };
         let mut im = ImageContent { image_id: Some("p.jpg".into()), ..ImageContent::default() };
         // A square frame: the 4:3 photo covers it by height, centred.
-        let (l, t, s) = ctx.cutout(&im, 100.0, 100.0).unwrap();
+        let (name, (l, t, s)) = ctx.photo(&im, 100.0, 100.0).unwrap();
+        assert_eq!(name, "p.jpg");
         assert!((s * 3000.0 - 1000.0).abs() < 0.01);       // height fills 1000 units
         assert!((l - -(s * 4000.0 - 1000.0) / 2.0).abs() < 0.01);
         assert!(t.abs() < 0.01);
         // Pan right edge.
         im.pan_x = 1.0;
-        let (l2, _, _) = ctx.cutout(&im, 100.0, 100.0).unwrap();
+        let (_, (l2, _, _)) = ctx.photo(&im, 100.0, 100.0).unwrap();
         assert!((l2 - -(s * 4000.0 - 1000.0)).abs() < 0.01);
+        assert_eq!(ctx.files.len(), 1, "one file per photo");
+        assert!(ctx.files[0].render.is_none());
+    }
+
+    #[test]
+    fn turned_mirrored_and_stretched_photos_are_baked() {
+        let sizes: HashMap<String, (u32, u32)> = [("a/p.jpg".to_string(), (4000, 3000)), ("s.jpg".to_string(), (400, 300))].into();
+        let fonts = FontRegistry::new();
+        let mut ctx = Ctx { sizes: &sizes, fonts: &fonts, dpi: 300.0, names: HashMap::new(), taken: HashSet::new(), files: vec![], warn: Warnings::default() };
+        let turned = ImageContent { image_id: Some("a/p.jpg".into()), rotation_deg: 11.0, pan_x: 0.0, ..ImageContent::default() };
+        let (name, (l, t, s)) = ctx.photo(&turned, 100.0, 50.0).unwrap();
+        assert_eq!(name, "p_edit.jpg");
+        let r = ctx.files[0].render.clone().expect("baked");
+        // At 300 dpi, covering the frame 1:1.
+        assert_eq!((r.px_w, r.px_h), (1181, 591));
+        assert_eq!((l, t), (0.0, 0.0));
+        assert!((s * r.px_w as f32 - 1000.0).abs() < 0.01);
+        assert_eq!((r.rotation_deg, r.pan_x, r.w_mm, r.h_mm), (11.0, 0.0, 100.0, 50.0));
+        // The same rendering again is the same file; another one is a new file.
+        assert_eq!(ctx.photo(&turned, 100.0, 50.0).unwrap().0, "p_edit.jpg");
+        let mirrored = ImageContent { flip_h: true, rotation_deg: 0.0, ..turned.clone() };
+        assert_eq!(ctx.photo(&mirrored, 100.0, 50.0).unwrap().0, "p_edit_2.jpg");
+        assert_eq!(ctx.files.len(), 2);
+        // A small photo is rendered no finer than its own pixels.
+        let small = ImageContent { image_id: Some("s.jpg".into()), flip_v: true, ..ImageContent::default() };
+        ctx.photo(&small, 100.0, 75.0).unwrap();
+        let r = ctx.files[2].render.clone().unwrap();
+        assert_eq!((r.px_w, r.px_h), (400, 300));
+        // Stretched: baked unturned; contained: the canvas ignores turns.
+        let fill = ImageContent { object_fit: ObjectFit::Fill, rotation_deg: 30.0, ..small.clone() };
+        ctx.photo(&fill, 100.0, 50.0).unwrap();
+        let r = ctx.files[3].render.clone().unwrap();
+        assert!(r.fill && r.rotation_deg == 0.0 && !r.flip_v);
+        let contain = ImageContent { object_fit: ObjectFit::Contain, ..turned.clone() };
+        assert_eq!(ctx.photo(&contain, 100.0, 50.0).unwrap().0, "p.jpg");
+        assert!(ctx.warn.into_vec().is_empty(), "nothing left to warn about");
+    }
+
+    /// A 100 × 100 px PNG in quadrants: red, green / blue, white.
+    fn quadrants() -> Vec<u8> {
+        let img = image::RgbImage::from_fn(100, 100, |x, y| image::Rgb(match (x < 50, y < 50) {
+            (true, true) => [255, 0, 0], (false, true) => [0, 255, 0],
+            (true, false) => [0, 0, 255], (false, false) => [255, 255, 255],
+        }));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        png
+    }
+
+    #[test]
+    fn baked_photo_turns_and_mirrors_like_the_canvas() {
+        let png = quadrants();
+        let render = |rotation_deg: f32, flip_h: bool, flip_v: bool| {
+            let r = CeweRender { w_mm: 50.0, h_mm: 50.0, pan_x: 0.5, pan_y: 0.5, scale: 1.0, rotation_deg,
+                                 flip_h, flip_v, fill: false, px_w: 40, px_h: 40 };
+            let img = image::load_from_memory(&render_photo(&r, &png).unwrap()).unwrap().to_rgb8();
+            assert_eq!((img.width(), img.height()), (40, 40));
+            // Colours at the quadrant centres: TL, TR, BL, BR.
+            [(10, 10), (30, 10), (10, 30), (30, 30)].map(|(x, y)| {
+                let p = img.get_pixel(x, y).0;
+                match p.map(|c| c > 128) {
+                    [true, false, false] => 'r', [false, true, false] => 'g',
+                    [false, false, true] => 'b', [true, true, true] => 'w', _ => '?',
+                }
+            }).iter().collect::<String>()
+        };
+        assert_eq!(render(0.0, false, false), "rgbw");
+        assert_eq!(render(0.0, true, false), "grwb");
+        assert_eq!(render(0.0, false, true), "bwrg");
+        // Counter-clockwise: the top right comes to the top left.
+        assert_eq!(render(90.0, false, false), "gwrb");
+        assert_eq!(render(180.0, false, false), "wbgr");
+        // Turned, then mirrored about the frame (canvas: scale(flip) · rotate).
+        assert_eq!(render(90.0, true, false), "wgbr");
     }
 
     #[test]
@@ -1095,7 +1306,8 @@ mod tests {
     }
     /// Export a project file to a CEWE project folder, for checking the
     /// result in CEWE or with cewe2pdf. Env: `CEWE_PROJECT` (.photobook),
-    /// `CEWE_PHOTOS` (folder the project's image ids are relative to),
+    /// `CEWE_PHOTOS` (folder the project's relative image ids are relative to;
+    /// absolute ids, as the desktop app writes them, are read as they are),
     /// `CEWE_OUT` (output folder), optional `CEWE_ENRICH=1` (adds text,
     /// decorations, colours and background/cover photos to exercise them;
     /// needs `cover_back.jpg`, `cover_front.jpg` and `background.jpg` in
@@ -1107,6 +1319,7 @@ mod tests {
         use crate::page::{BackgroundImage, TextStyle};
         let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
         let (project, photos, out) = (var("CEWE_PROJECT"), var("CEWE_PHOTOS"), var("CEWE_OUT"));
+        let path = |id: &str| if std::path::Path::new(id).is_absolute() { id.to_string() } else { format!("{photos}/{id}") };
         let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
         let mut ed = PhotobookEditor::new(297.0, 210.0, 3.0);
         assert!(ed.load_state(&file["document"].to_string()));
@@ -1163,13 +1376,27 @@ mod tests {
             sp.set_bg_image(BackgroundImage { span: BgSpan::Right, image: im, opacity: 1.0 });
             sp.text_elements.push(text(9004, 330.0, 90.0, "Background photo", 30.0, "center", "#000000"));
         }
+        // Photos whose file is missing export as empty frames, in both outputs.
+        let exists = |id: &Option<String>| id.as_deref().map_or(true, |id| std::path::Path::new(&path(id)).exists());
+        let mut missing = 0;
+        for s in &mut ed.doc.spreads {
+            for f in s.layout.faces.values_mut() {
+                if !exists(&f.image.image_id) { f.image.clear(); missing += 1; }
+            }
+            let before = s.bg_images.len();
+            s.bg_images.retain(|b| exists(&b.image.image_id));
+            missing += before - s.bg_images.len();
+        }
+        if missing > 0 { println!("{missing} photos missing, left empty"); }
         let mut sizes = HashMap::new();
         for s in &ed.doc.spreads {
             let ids = s.layout.faces.values().filter_map(|f| f.image.image_id.clone())
                 .chain(s.bg_images.iter().filter_map(|b| b.image.image_id.clone()));
             for id in ids {
-                let (w, h) = image::image_dimensions(format!("{photos}/{id}")).unwrap();
-                sizes.insert(id, (w, h));
+                // The oriented size, as the app registers it.
+                let (w, h) = image::image_dimensions(path(&id)).unwrap();
+                let turned = crate::pdf::exif_orientation(&std::fs::read(path(&id)).unwrap()) >= 5;
+                sizes.insert(id, if turned { (h, w) } else { (w, h) });
             }
         }
         let name = std::path::Path::new(&project).file_stem().unwrap().to_string_lossy().to_string();
@@ -1179,7 +1406,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(std::path::Path::new(&out).join(format!("{name}.mcf")), &res.mcf).unwrap();
         std::fs::write(dir.join("folderid.xml"), &res.folder_id_xml).unwrap();
-        for f in &res.files { std::fs::copy(format!("{photos}/{}", f.image_id), dir.join(&f.name)).unwrap(); }
+        for f in &res.files {
+            match &f.render {
+                Some(r) => std::fs::write(dir.join(&f.name), render_photo(r, &std::fs::read(path(&f.image_id)).unwrap()).unwrap()).unwrap(),
+                None => { std::fs::copy(path(&f.image_id), dir.join(&f.name)).unwrap(); }
+            }
+        }
         println!("{} pages, {} photos, warnings: {:#?}", res.normal_pages, res.files.len(), res.warnings);
         // Our own PDF of the same document, to compare positions against.
         if let Ok(ref_pdf) = std::env::var("CEWE_REF_PDF") {
@@ -1188,7 +1420,7 @@ mod tests {
             for (f, b, i) in [("Regular", false, false), ("Bold", true, false), ("Italic", false, true), ("BoldItalic", true, true)] {
                 reg.register("Noto Sans", b, i, std::fs::read(format!("{fonts}NotoSans-{f}.ttf")).unwrap());
             }
-            let src = sizes.keys().map(|id| (id.clone(), std::fs::read(format!("{photos}/{id}")).unwrap())).collect();
+            let src = sizes.keys().map(|id| (id.clone(), std::fs::read(path(id)).unwrap())).collect();
             let mut state = pdf_export_begin_with_bytes(&ed.doc, src, reg, ExportTarget::All).unwrap();
             while state.next_job < state.jobs.len() { pdf_export_spread_one(&mut state, &ed.doc); }
             std::fs::write(ref_pdf, pdf_export_finish(state)).unwrap();
