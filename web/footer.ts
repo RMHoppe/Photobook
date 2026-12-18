@@ -3,7 +3,7 @@
 import type { PhotobookEditor } from './pkg/photobook_core.js';
 import type { SpreadSummary } from './types.js';
 import { isSinglePageKind } from './types.js';
-import { getSpreadsInfo, getThumbnailData, getThumbnailBackgrounds, getDirtySpreadIndices } from './wasm-bridge.js';
+import { getSpreadsInfo, getThumbnailData, getThumbnailBackgrounds, getDirtySpreadIndices, getInteriorPageCount } from './wasm-bridge.js';
 import type { CanvasRenderer } from './canvas.js';
 import { isImageDrag, readImageDrop, type ImageDropPayload, type ImageDropTarget } from './image-drop.js';
 
@@ -14,6 +14,7 @@ export class Footer {
   private addSpreadBtn: HTMLButtonElement;
   private removeSpreadBtn: HTMLButtonElement;
   private spreadCountLabel: HTMLElement;
+  private pageCountLabel: HTMLElement;
   private onSwitch: (idx: number) => void;
   private onReorder: ((from: number, to: number) => void) | null;
   private onImageDrop: ((target: ImageDropTarget, payload: ImageDropPayload) => void) | null;
@@ -62,6 +63,7 @@ export class Footer {
     addSpreadBtn: HTMLButtonElement,
     removeSpreadBtn: HTMLButtonElement,
     spreadCountLabel: HTMLElement,
+    pageCountLabel: HTMLElement,
     onSwitch: (idx: number) => void,
     onReorder?: (from: number, to: number) => void,
     onImageDrop?: (target: ImageDropTarget, payload: ImageDropPayload) => void,
@@ -72,6 +74,7 @@ export class Footer {
     this.addSpreadBtn    = addSpreadBtn;
     this.removeSpreadBtn = removeSpreadBtn;
     this.spreadCountLabel = spreadCountLabel;
+    this.pageCountLabel = pageCountLabel;
     this.onSwitch  = onSwitch;
     this.onReorder = onReorder ?? null;
     this.onImageDrop = onImageDrop ?? null;
@@ -159,6 +162,8 @@ export class Footer {
     // nothing. The click handler in main.ts routes to the appropriate dialog.
     this.removeSpreadBtn.disabled = this._spreads[this.currentIdx]?.kind !== 'content';
     this.spreadCountLabel.textContent = `${count} spread${count === 1 ? '' : 's'}`;
+    const pages = getInteriorPageCount(editor);
+    this.pageCountLabel.textContent = `${pages} page${pages === 1 ? '' : 's'}`;
   }
 
   /** Scrolls the strip just enough to show the current spread's thumbnail

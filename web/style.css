@@ -198,6 +198,10 @@ aside {
   margin-top: 1px;
 }
 
+.spread-count-label + .spread-count-label {
+  margin-top: -3px;
+}
+
 /* ---- Buttons ---- */
 button {
   background: var(--border);

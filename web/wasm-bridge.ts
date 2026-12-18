@@ -52,6 +52,12 @@ export function getPdfPageCount(editor: PhotobookEditor): number {
   return editor.pdf_page_count();
 }
 
+/** Interior page count as the page-count rules see it (two per content
+ *  spread, endpaper blanks included; covers not counted). */
+export function getInteriorPageCount(editor: PhotobookEditor): number {
+  return editor.interior_page_count();
+}
+
 export function getExportSettings(editor: PhotobookEditor): ExportSettings {
   return JSON.parse(editor.get_export_settings()) as ExportSettings;
 }

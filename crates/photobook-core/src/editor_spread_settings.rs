@@ -446,6 +446,12 @@ impl PhotobookEditor {
         crate::pdf::pdf_page_count(&self.doc)
     }
 
+    /// Interior page count as the page-count rules see it (two per content
+    /// spread, endpaper blanks included; covers not counted).
+    pub fn interior_page_count(&self) -> u32 {
+        self.doc.interior_page_count()
+    }
+
     /// Phase 1 of the staged export for one output file. `target` selects which
     /// spreads are included: "all" (single PDF), "cover", or "body". Consumes the
     /// staged images; `pdf_export_finish` hands them back so a second target

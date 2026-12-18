@@ -1317,6 +1317,7 @@ const footer = new Footer(
   document.getElementById('btn-add-spread') as HTMLButtonElement,
   document.getElementById('btn-remove-spread') as HTMLButtonElement,
   document.getElementById('spread-count-label')!,
+  document.getElementById('page-count-label')!,
   (idx) => {
     if (idx < 0 || idx >= editor.get_spread_count()) return;
     inlineEditor.stop();
