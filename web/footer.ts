@@ -126,6 +126,7 @@ export class Footer {
     this._editor = editor;
     this._renderer = renderer;
     const count = editor.get_spread_count();
+    const prevIdx = this.currentIdx;
     this.currentIdx = editor.get_current_spread_index();
 
     // Re-read the spread list only when it changed shape; new spreads (and
@@ -137,6 +138,7 @@ export class Footer {
     for (let i = 0; i < this._thumbDivs.length; i++) {
       this._thumbDivs[i].classList.toggle('active', i === this.currentIdx);
     }
+    if (this.currentIdx !== prevIdx || stripChanged) this._revealCurrent();
 
     // Spreads whose content changed. Right after a structural edit they are
     // painted with the new ones; otherwise through the throttled repaint.
@@ -157,6 +159,24 @@ export class Footer {
     // nothing. The click handler in main.ts routes to the appropriate dialog.
     this.removeSpreadBtn.disabled = this._spreads[this.currentIdx]?.kind !== 'content';
     this.spreadCountLabel.textContent = `${count} spread${count === 1 ? '' : 's'}`;
+  }
+
+  /** Scrolls the strip just enough to show the current spread's thumbnail
+   *  (with a neighbour's worth of margin when there is room), so keyboard and
+   *  button navigation keep it in view. Scrolls only the strip, never the
+   *  page around it. */
+  private _revealCurrent(): void {
+    const thumb = this._thumbDivs[this.currentIdx];
+    if (!thumb) return;
+    const strip = this.thumbsEl;
+    const s = strip.getBoundingClientRect();
+    const t = thumb.getBoundingClientRect();
+    const margin = Math.min(t.width / 2, Math.max(0, (s.width - t.width) / 2));
+    if (t.left < s.left + margin) {
+      strip.scrollLeft -= s.left + margin - t.left;
+    } else if (t.right > s.right - margin) {
+      strip.scrollLeft += t.right - (s.right - margin);
+    }
   }
 
   /** A photo a thumbnail was waiting for is cached now: repaint those thumbnails. */
