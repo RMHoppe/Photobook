@@ -44,6 +44,8 @@ When a project is opened and one or more images are not found, a dialog lists th
 
 You can continue with some images still missing — those frames will appear empty. Dismiss the dialog with **Continue**.
 
+The photo sidebar always shows what the folder you are browsing contains. Found photos that live elsewhere (another folder, or the folder of spreads you imported) are listed in **Other project photos** at the top of the opened folder; with no folder open, the sidebar shows them directly.
+
 The editor also remembers your most recently opened image folders. A **Reopen** button appears in the photo sidebar's empty state and in the missing-images banner, re-opening the last folder with one click (after the browser's permission confirmation).
 
 ## Project package (project + photos)

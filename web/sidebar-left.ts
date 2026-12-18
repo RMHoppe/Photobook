@@ -21,6 +21,12 @@
 //      Project photos the image-loader modal finds are linked (linkImages():
 //      handle or File, nothing read); their tiles load like folder tiles.
 //
+// Linked photos:
+//   - A level shows only what its folder holds. A linked photo inside the open
+//     folder tree shows at its own level, under the project's id; the ones
+//     outside it are listed in a pseudo-folder at the top level ("Other
+//     project photos"), which is the whole view when no folder is open.
+//
 // Navigation:
 //   - openFolder() picks a root directory and shows its immediate contents.
 //   - Subfolder tiles navigate into that directory (shallow scan on demand).
@@ -72,6 +78,9 @@ const SORT_READ_CONCURRENCY = 8;
 /** Concurrent photo signatures for "Group similar" (file heads; one worker signs). */
 const SIGN_CONCURRENCY = 4;
 
+/** The top-level pseudo-folder of linked photos outside the open folder. */
+const LINKED_FOLDER_NAME = 'Other project photos';
+
 const naturalCompare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
 
 export class ImageSidebar {
@@ -81,16 +90,32 @@ export class ImageSidebar {
   private onPhotoSelect: (ids: ReadonlySet<string>) => void;
   private onSmallProxyReady: (id: string) => void;
 
-  private _breadcrumb: Array<{ name: string; handle: FileSystemDirectoryHandle | null }> = [];
+  /** The levels from the open folder down to the one shown. `linked` marks
+   *  the pseudo-folder of linked photos outside the folder tree (the whole
+   *  breadcrumb when no folder is open). */
+  private _breadcrumb: Array<{ name: string; handle: FileSystemDirectoryHandle | null; linked?: true }> = [];
   private get _rootHandle(): FileSystemDirectoryHandle | null {
     return this._breadcrumb[0]?.handle ?? null;
   }
+  /** Shows each level once: a level being listed is dropped when another starts. */
+  private _levelSeq = 0;
+  /** Linked photos inside the open folder tree: the id the folder scan gives
+   *  the file → the project id it is linked under. Their tiles appear at their
+   *  own level, under the project id. */
+  private _linkedAt = new Map<string, string>();
+  /** Linked photos outside the open folder tree, shown in the pseudo-folder. */
+  private _linkedOutside: string[] = [];
+  /** Bumped when the links or the open folder change; the placement above is
+   *  current while `_placedVersion` matches it. */
+  private _linkVersion = 0;
+  private _placedVersion = -1;
   private _handles      = new Map<string, FileSystemFileHandle>();
   /** Desktop app: photos the book uses, by absolute-path id, wherever they
    *  are (registered on project load and on drops; kept across folders). */
   private _pathHandles  = new Map<string, FileSystemFileHandle>();
   /** Photos the image-loader dialog found for a project, by project id: a
-   *  file handle or a File, read only when needed (kept across folders). */
+   *  file handle or a File, read only when needed (kept across folders; their
+   *  tiles: `_linkedAt`, `_linkedOutside`). */
   private _linked = new Map<string, FileSystemFileHandle | File>();
   /** Called when photos become available (a folder level listed, photos
    *  linked or registered), so loads that failed before can be retried. */
@@ -165,7 +190,6 @@ export class ImageSidebar {
   private _sortKey: ImageSortKey = 'name';
   private _sortDesc = false;
   private _sortSeq = 0;
-  private _sortTimer: number | undefined;
   /** Called when the user changes the order (main.ts persists it). */
   onSortChange: ((key: ImageSortKey, desc: boolean) => void) | null = null;
 
@@ -298,6 +322,7 @@ export class ImageSidebar {
     this._fallbackFiles.clear();
     // _buffers kept intentionally: buffer-loaded entries stay for export.
     this._breadcrumb = [{ name: dirHandle.name, handle: dirHandle }];
+    this._linkVersion++;
     this.onFolderOpened?.(dirHandle);
     await this._loadCurrentDir();
   }
@@ -331,6 +356,7 @@ export class ImageSidebar {
 
     const rootName = files[0]?.webkitRelativePath.split('/')[0] || 'Folder';
     this._breadcrumb = [{ name: rootName, handle: null }];
+    this._linkVersion++;
     await this._loadCurrentDir();
   }
 
@@ -338,8 +364,8 @@ export class ImageSidebar {
   // Navigation
   // -------------------------------------------------------------------------
 
-  private async _navigateInto(name: string, handle: FileSystemDirectoryHandle | null): Promise<void> {
-    this._breadcrumb.push({ name, handle });
+  private async _navigateInto(name: string, handle: FileSystemDirectoryHandle | null, linked = false): Promise<void> {
+    this._breadcrumb.push(linked ? { name, handle, linked } : { name, handle });
     await this._loadCurrentDir();
   }
 
@@ -348,36 +374,99 @@ export class ImageSidebar {
     await this._loadCurrentDir();
   }
 
+  /** A folder is open (not only linked photos). */
+  private get _hasFolder(): boolean {
+    return this._breadcrumb.length > 0 && !this._breadcrumb[0].linked;
+  }
+
+  /** List the level at the end of the breadcrumb: only what that folder
+   *  holds, plus the pseudo-folder of outside photos at the top level. */
   private async _loadCurrentDir(): Promise<void> {
-    const { handle } = this._breadcrumb.at(-1)!;
+    const seq = ++this._levelSeq;
+    const level = this._breadcrumb.at(-1);
 
     // Drop queued decodes from the previous directory.
     this._cancelPendingDecodes();
 
-    // Tear down current display, preserving buffer-loaded images.
     this._observer.disconnect();
-    for (const el of this.gridEl.querySelectorAll<HTMLElement>('.folder-thumb, .image-thumb')) {
-      if (el.classList.contains('folder-thumb') || !this._loadedIds.has(el.dataset.id!)) el.remove();
-    }
-    this._ids = this._ids.filter(id => this._loadedIds.has(id));
-    this._selectedIds = new Set([...this._selectedIds].filter(id => this._loadedIds.has(id)));
+    for (const el of this.gridEl.querySelectorAll<HTMLElement>('.folder-thumb, .image-thumb')) el.remove();
+    this._ids = [];
     this._lastClickedIdx = null;
 
     this._renderBreadcrumb();
     this._renderFolderButton();
     this._sortSeq++; // a sort of the previous level must not reorder this one
-    if (handle) {
-      await this._scanCurrentLevel(handle);
+    while (this._placedVersion !== this._linkVersion) {
+      await this._placeLinked();
+      if (seq !== this._levelSeq) return;
+    }
+    // The pseudo-folder emptied (its photos turned up in the folder): go up.
+    if (level?.linked && this._hasFolder && this._linkedOutside.length === 0) {
+      this._breadcrumb = this._breadcrumb.slice(0, 1);
+      return this._loadCurrentDir();
+    }
+    if (!level) {
+      this._showEmptyState();
+    } else if (level.linked) {
+      for (const id of this._linkedOutside) this._appendTile(id, imageName(id));
     } else {
-      this._scanFallbackLevel();
+      if (this._breadcrumb.length === 1 && this._linkedOutside.length > 0) {
+        this.gridEl.appendChild(this._makeLinkedFolderItem());
+      }
+      if (level.handle) {
+        if (!(await this._scanCurrentLevel(level.handle, seq))) return;
+      } else {
+        this._scanFallbackLevel();
+      }
     }
-    // Kept tiles of linked photos still waiting for their thumbnail.
-    for (const el of this.gridEl.querySelectorAll<HTMLElement>('.image-thumb')) {
-      const id = el.dataset.id!;
-      if (this._loadedIds.has(id) && !this._tileImage(id)) this._observer.observe(el);
-    }
+    // A selection survives a re-listing of the same level (photos linked).
+    this._selectedIds = new Set([...this._selectedIds].filter(id => this._ids.includes(id)));
+    this._syncSelectedClass();
     void this._applySort();
     this.onImagesAdded?.();
+  }
+
+  /** Sort the linked photos into those the open folder tree holds (by the id
+   *  its scan gives the file) and the rest, for the pseudo-folder. */
+  private async _placeLinked(): Promise<void> {
+    const version = this._linkVersion;
+    const root = this._rootHandle;
+    const hasFolder = this._hasFolder;
+    const fallbackIdOf = new Map([...this._fallbackFiles].map(([id, { file }]) => [file, id]));
+    const entries = [...this._linked];
+    const treeIds = await Promise.all(entries.map(async ([, source]): Promise<string | null> => {
+      if (!hasFolder) return null;
+      if (source instanceof File) return root ? null : (fallbackIdOf.get(source) ?? null);
+      if (!root) return null;
+      const parts = await root.resolve(source).catch(() => null);
+      return parts ? (desktopImageId(source) ?? parts.join('/')) : null;
+    }));
+    if (version !== this._linkVersion) return; // the caller's level is stale too
+    this._linkedAt.clear();
+    this._linkedOutside = [];
+    entries.forEach(([id], i) => {
+      const treeId = treeIds[i];
+      if (treeId !== null) this._linkedAt.set(treeId, id);
+      else this._linkedOutside.push(id);
+    });
+    this._placedVersion = version;
+  }
+
+  /** The top-level tile that opens the linked photos outside the folder tree. */
+  private _makeLinkedFolderItem(): HTMLElement {
+    const n = this._linkedOutside.length;
+    const item = this._makeFolderItem(`${LINKED_FOLDER_NAME} (${n})`, () => {
+      void this._navigateInto(LINKED_FOLDER_NAME, null, true);
+    });
+    item.classList.add('linked-folder');
+    item.title = `${n} photo${n === 1 ? '' : 's'} this project uses from outside “${this._breadcrumb[0].name}”`;
+    return item;
+  }
+
+  /** The image grid with no folder open and nothing linked. */
+  private _showEmptyState(): void {
+    this._emptyStateEl?.classList.remove('hidden');
+    if (this._sortBarEl) this._sortBarEl.hidden = true;
   }
 
   /** The Photos tab's folder button names the open folder; it reopens the
@@ -385,7 +474,7 @@ export class ImageSidebar {
   private _renderFolderButton(): void {
     const btn = document.getElementById('btn-open-folder');
     const label = btn?.querySelector('.folder-name');
-    const root = this._breadcrumb[0]?.name;
+    const root = this._hasFolder ? this._breadcrumb[0].name : undefined;
     if (!btn || !label) return;
     label.textContent = root ?? 'Open folder';
     btn.title = root ? `${root} — click to open a different folder` : 'Open a folder of photos';
@@ -424,7 +513,9 @@ export class ImageSidebar {
     }
   }
 
-  private async _scanCurrentLevel(dirHandle: FileSystemDirectoryHandle): Promise<void> {
+  /** List a folder level (`seq`: the listing it belongs to); false when a
+   *  newer listing started meanwhile and nothing was added. */
+  private async _scanCurrentLevel(dirHandle: FileSystemDirectoryHandle, seq: number): Promise<boolean> {
     type DirEntries = AsyncIterable<[string, FileSystemHandle]>;
 
     const subDirs: Array<{ name: string; handle: FileSystemDirectoryHandle }> = [];
@@ -454,6 +545,7 @@ export class ImageSidebar {
       imageFiles.push({ name, id, fileHandle });
     }
 
+    if (seq !== this._levelSeq) return false;
     subDirs.sort((a, b) => a.name.localeCompare(b.name));
     imageFiles.sort((a, b) => a.name.localeCompare(b.name));
 
@@ -463,18 +555,20 @@ export class ImageSidebar {
 
     for (const { name, id, fileHandle } of imageFiles) {
       this._handles.set(id, fileHandle);
-      this._ids.push(id);
-      const item = this._makeItem(id, name);
-      this.gridEl.appendChild(item);
-      // Paint immediately if proxy already cached (re-visiting a directory);
-      // otherwise queue lazy decode via IntersectionObserver.
-      const tileImage = this._tileImage(id);
-      if (tileImage) {
-        this._paintThumbnail(item.querySelector('canvas'), tileImage);
-      } else {
-        this._observer.observe(item);
-      }
+      this._appendTile(this._linkedAt.get(id) ?? id, name);
     }
+    return true;
+  }
+
+  /** Add an image tile to the level: painted at once if its thumbnail is
+   *  cached (re-visiting a level), else decoded when it scrolls near view. */
+  private _appendTile(id: string, name: string): void {
+    this._ids.push(id);
+    const item = this._makeItem(id, name);
+    this.gridEl.appendChild(item);
+    const tileImage = this._tileImage(id);
+    if (tileImage) this._paintThumbnail(item.querySelector('canvas'), tileImage);
+    else this._observer.observe(item);
   }
 
   // -------------------------------------------------------------------------
@@ -505,17 +599,7 @@ export class ImageSidebar {
     });
 
     imageEntries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const { id, name } of imageEntries) {
-      this._ids.push(id);
-      const item = this._makeItem(id, name);
-      this.gridEl.appendChild(item);
-      const tileImage = this._tileImage(id);
-      if (tileImage) {
-        this._paintThumbnail(item.querySelector('canvas'), tileImage);
-      } else {
-        this._observer.observe(item);
-      }
-    }
+    for (const { id, name } of imageEntries) this._appendTile(this._linkedAt.get(id) ?? id, name);
   }
 
   // -------------------------------------------------------------------------
@@ -539,13 +623,6 @@ export class ImageSidebar {
   private _showBrowser(): void {
     this._emptyStateEl?.classList.add('hidden');
     if (this._sortBarEl) this._sortBarEl.hidden = false;
-  }
-
-  /** The tile set changed: drop any sort in flight and sort again shortly. */
-  private _scheduleSort(): void {
-    this._sortSeq++;
-    clearTimeout(this._sortTimer);
-    this._sortTimer = window.setTimeout(() => { void this._applySort(); }, 300);
   }
 
   /** Reorder the image tiles (folders stay first, by name) and `_ids`, which
@@ -1265,9 +1342,10 @@ export class ImageSidebar {
 
   /**
    * Makes project photos the image-loader dialog found available, without
-   * reading them: each gets a sidebar tile whose thumbnail loads when it
-   * scrolls into view, and the canvas, thumbnails and export read the file
-   * when they need it.
+   * reading them; the canvas, thumbnails and export read the file when they
+   * need it. A photo inside the open folder tree gets its tile at its own
+   * level; the others are listed in the "Other project photos" pseudo-folder
+   * (the whole view when no folder is open).
    */
   linkImages(found: ReadonlyMap<string, FileSystemFileHandle | File>): void {
     if (found.size === 0) return;
@@ -1275,16 +1353,11 @@ export class ImageSidebar {
     for (const [id, source] of found) {
       this._linked.set(id, source);
       if (source instanceof File) this._sizes.set(id, source.size);
-      if (this._loadedIds.has(id)) continue;
       this._loadedIds.add(id);
-      const item = this._makeItem(id, imageName(id));
-      this.gridEl.appendChild(item);
-      this._ids.push(id);
-      const tileImage = this._tileImage(id);
-      if (tileImage) this._paintThumbnail(item.querySelector('canvas'), tileImage);
-      else this._observer.observe(item);
     }
-    this._scheduleSort();
+    this._linkVersion++;
+    if (this._breadcrumb.length === 0) this._breadcrumb = [{ name: LINKED_FOLDER_NAME, handle: null, linked: true }];
+    void this._loadCurrentDir();
     this.onImagesAdded?.();
   }
 
@@ -1314,6 +1387,7 @@ export class ImageSidebar {
    * session don't remain in the sidebar.
    */
   clearLoadedImages(): void {
+    const hadLinks = this._linked.size > 0;
     for (const id of this._loadedIds) {
       if (this._handles.has(id)) continue; // keep if folder also has it
       this._proxies.delete(id);
@@ -1332,6 +1406,11 @@ export class ImageSidebar {
     this._pathHandles.clear();
     this._lastClickedIdx = null;
     this._sortSeq++; // a sort in flight still lists the removed tiles
+    if (!hadLinks) return;
+    // Re-list without them: tiles under project ids, the pseudo-folder.
+    this._linkVersion++;
+    this._breadcrumb = this._hasFolder ? this._breadcrumb.filter(level => !level.linked) : [];
+    void this._loadCurrentDir();
   }
 
   /**
