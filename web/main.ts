@@ -23,6 +23,7 @@ import type { InnerGaps } from './types.js';
 import type { Sides } from './margin-mode-controller.js';
 import { loadLocalFonts, localFontsSupported, tryLoadLocalFonts, loadBundledFonts, ensureDocumentFonts, DEFAULT_FONT_FAMILY } from './fonts.js';
 import { UndoManager } from './undo.js';
+import { trackFieldEdits, lastFieldEdit } from './ui-fields.js';
 import { InlineEditor } from './inline-editor.js';
 import { exportPdf } from './export.js';
 import { DocsPanel } from './docs-panel.js';
@@ -926,7 +927,7 @@ function wireRightSidebar() {
   const boxEditor = new BoxModelEditor(
     panelFace,
     editorCallback((json: string) => {
-      undoManager.snapshot();
+      snapshotFieldEdit(`frame:${getAllSelected(editor).join(',')}`);
       editor.set_face_box_model(json);
     }),
     (direction) => {
@@ -950,7 +951,7 @@ function wireRightSidebar() {
   const dividerPanel = new DividerPanel(
     panelDivider,
     (gaps) => {
-      undoManager.snapshot();
+      snapshotFieldEdit(`divider:${editor.get_selected_segment()}`);
       for (const axis of ['h', 'v'] as const) {
         const g = gaps[axis];
         if (g?.a != null) setSelectedSegmentHalfGapAAxis(editor, axis, g.a);
@@ -958,13 +959,18 @@ function wireRightSidebar() {
       }
       redraw();
     },
-    (v) => { undoManager.snapshot(); editor.set_boundary_chain_gap(editor.get_selected_segment(), v); redraw(); },
+    (v) => {
+      const seg = editor.get_selected_segment();
+      snapshotFieldEdit(`edge-gap:${seg}`);
+      editor.set_boundary_chain_gap(seg, v);
+      redraw();
+    },
   );
 
   const spreadPanel = new SpreadSettingsPanel(
     panelProject,
     (data: SpreadSettingsData) => {
-      undoManager.snapshot();
+      snapshotFieldEdit(`spread:${editor.get_current_spread_index()}`);
       editor.set_spread_left_bg(data.left_bg);
       editor.set_spread_right_bg(data.right_bg);
       redraw();
@@ -983,7 +989,11 @@ function wireRightSidebar() {
         });
       },
       onSpan: (from, to) => { undoManager.snapshot(); editor.set_bg_span(from, to); commit(); },
-      onOpacity: (span, v) => { undoManager.snapshot(); editor.set_bg_opacity(span, v); redraw(); },
+      onOpacity: (span, v) => {
+        snapshotFieldEdit(`bg-opacity:${editor.get_current_spread_index()}:${span}`);
+        editor.set_bg_opacity(span, v);
+        redraw();
+      },
       onFlip: (span, axis) => {
         const target: ImageTarget = { kind: 'bg', span };
         const t = getImageTransform(editor, target);
@@ -1001,7 +1011,7 @@ function wireRightSidebar() {
   const projectPanel = new ProjectSettingsPanel(
     psmContentEl,
     (data: ProjectSettingsData) => {
-      undoManager.snapshot();
+      snapshotFieldEdit('project');
       editor.set_page_settings(
         data.page_width_mm, data.page_height_mm,
         data.bleed_mm, data.safe_zone_mm,
@@ -1036,7 +1046,7 @@ function wireRightSidebar() {
     writePrefs({ showSafeZone: show });
   }));
   projectPanel.setPageNumbersHandler((pn) => {
-    undoManager.snapshot();
+    snapshotFieldEdit('page-numbers');
     setPageNumbers(editor, pn);
     redraw();
   });
@@ -1067,7 +1077,7 @@ function wireRightSidebar() {
   const textEditor = new TextElementEditor(
     panelText,
     editorCallback((updatedEl) => {
-      undoManager.snapshot();
+      snapshotFieldEdit(`text:${[...renderer.selectedTextIds].join(',') || updatedEl.id}`);
       const textElements = getTextElements(editor);
       updateTextElement(editor, updatedEl);
       if (renderer.selectedTextIds.size > 1) {
@@ -1413,6 +1423,18 @@ const undoManager = new UndoManager(
   document.getElementById('btn-redo') as HTMLButtonElement,
   commit,
 );
+
+trackFieldEdits();
+
+/** Undo snapshot for an edit from a panel field. A run of edits to the same
+ *  continuous field (spin clicks, typing, dragging a colour picker) of the
+ *  same `scope` (panel + what it edits) is one undo step; one-off choices
+ *  (checkboxes, selects, buttons) are a step each. */
+function snapshotFieldEdit(scope: string): void {
+  const field = lastFieldEdit();
+  if (field) undoManager.snapshotMerged(`field:${scope}:${field}`);
+  else undoManager.snapshot();
+}
 
 // Layout clipboard is deliberately app-local: image IDs refer to resources in
 // the currently open project and are not portable browser clipboard data.
@@ -2949,7 +2971,10 @@ canvasEl.addEventListener('wheel', (e) => {
   const t = getImageTransform(editor, target);
   if (!t) return;
 
-  undoManager.snapshot();
+  // A burst of wheel ticks on one photo is one undo step (zoom and rotate
+  // separately).
+  const targetKey = target.kind === 'bg' ? `bg:${target.span}` : `face:${target.id}`;
+  undoManager.snapshotMerged(`wheel-${e.shiftKey ? 'rotate' : 'zoom'}:${targetKey}`);
   if (e.shiftKey) {
     const delta = e.deltaY > 0 ? 0.5 : -0.5;
     setImageTransform(editor, target, { ...t, rotation_deg: t.rotation_deg + delta });

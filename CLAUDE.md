@@ -121,7 +121,7 @@ web/
   similarity.ts                 # Main-thread front end: signatures from EXIF preview or proxy (session cache), groupSimilar
   project-io.ts                 # Save/load project JSON (images stored as path refs)
   persist.ts                    # IndexedDB autosave + recent folder handles; localStorage view prefs
-  undo.ts                       # UndoManager — JSON snapshots via Rust serialisation
+  undo.ts                       # UndoManager — snapshots in Rust; snapshotMerged(key) makes a burst of one gesture (wheel zoom, a panel field: snapshotFieldEdit in main.ts) one step
   image-loader-modal.ts         # Missing-image re-link dialog
   docs-panel.ts                 # In-app documentation modal (fetches web/docs/*.md)
   fonts.ts                      # Bundled Noto Sans + local fonts: FontFace registration and font bytes into the Rust registry

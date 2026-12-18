@@ -28,18 +28,37 @@ export class UndoManager {
     btnRedo.addEventListener('click', () => this.redo());
   }
 
+  /** Key and time of the last `snapshotMerged` call, while its step is still
+   *  open for merging; any other snapshot, undo, redo or reset closes it. */
+  private _mergeKey: string | null = null;
+  private _mergeAt = 0;
+
   snapshot(): void {
+    this._mergeKey = null;
     this.editor.snapshot_undo();
     this._updateButtons();
   }
 
+  /** Snapshot for one tick of a continuous gesture (wheel zoom, …): ticks with
+   *  the same `key` less than `windowMs` apart share one undo step, so a burst
+   *  of changes undoes at once. The window restarts with every tick. */
+  snapshotMerged(key: string, windowMs = 1000): void {
+    const now = performance.now();
+    const merge = key === this._mergeKey && now - this._mergeAt < windowMs;
+    if (!merge) this.snapshot();
+    this._mergeKey = key;
+    this._mergeAt = now;
+  }
+
   undo(): boolean {
+    this._mergeKey = null;
     const ok = this.editor.undo();
     if (ok) { this._updateButtons(); this.afterChange(); }
     return ok;
   }
 
   redo(): boolean {
+    this._mergeKey = null;
     const ok = this.editor.redo();
     if (ok) { this._updateButtons(); this.afterChange(); }
     return ok;
@@ -47,6 +66,7 @@ export class UndoManager {
 
   /** Clear both stacks (called after loading a project file). */
   reset(): void {
+    this._mergeKey = null;
     this.editor.reset_undo();
     this._updateButtons();
   }

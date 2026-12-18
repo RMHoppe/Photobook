@@ -77,6 +77,51 @@ export function readNumField(container: HTMLElement, name: string): number | nul
   return isNaN(v) ? 0 : v;
 }
 
+// ---------------------------------------------------------------------------
+// Continuous field edits (for merging undo steps)
+// ---------------------------------------------------------------------------
+
+/** Field kinds whose edits come as a stream (spin clicks, typing, dragging a
+ *  colour picker), as opposed to one-off choices (checkboxes, selects, buttons). */
+const CONTINUOUS_INPUT_TYPES = new Set(['number', 'color', 'range', 'text']);
+
+let _lastFieldEdit: string | null = null;
+const _fieldIds = new WeakMap<Element, string>();
+let _nextFieldId = 0;
+
+function _fieldIdentity(el: HTMLElement): string {
+  const named = el.dataset.field ?? el.id;
+  if (named) return named;
+  let id = _fieldIds.get(el);
+  if (!id) { id = `#${_nextFieldId++}`; _fieldIds.set(el, id); }
+  return id;
+}
+
+/** Watches `root` for field edits so `lastFieldEdit` can say which continuous
+ *  field the user is editing. Any click outside a number field's spin buttons
+ *  (bold, align, mode buttons, checkboxes, …) ends the edit, as does an edit
+ *  of a field that isn't continuous. Install once, on the document. */
+export function trackFieldEdits(root: Document | HTMLElement = document): void {
+  const onEdit = (e: Event) => {
+    const el = e.target;
+    const continuous = (el instanceof HTMLInputElement && CONTINUOUS_INPUT_TYPES.has(el.type))
+      || el instanceof HTMLTextAreaElement;
+    _lastFieldEdit = continuous ? _fieldIdentity(el) : null;
+  };
+  root.addEventListener('input', onEdit, true);
+  root.addEventListener('change', onEdit, true);
+  root.addEventListener('click', (e) => {
+    const el = e.target as Element | null;
+    if (!el?.closest?.('num-input')) _lastFieldEdit = null;
+  }, true);
+}
+
+/** The continuous field edited last (its data-field or id), or null when the
+ *  last edit was a one-off choice: callers then take a plain undo snapshot. */
+export function lastFieldEdit(): string | null {
+  return _lastFieldEdit;
+}
+
 export function bindInputs(container: HTMLElement, handler: () => void, selector = 'input, select'): void {
   container.querySelectorAll<HTMLElement>(selector).forEach(el => {
     const onInput = () => { delete el.dataset.mixed; handler(); };
