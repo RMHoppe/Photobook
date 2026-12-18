@@ -104,6 +104,19 @@ fn spread_image_ids<'a>(spread: &'a Spread, seen: &mut HashSet<&'a str>, out: &m
 
 #[wasm_bindgen]
 impl PhotobookEditor {
+    /// The document as `save_state` writes it, with photo ids renamed
+    /// (`renames_json`: JSON object old → new; ids not listed stay) in frames
+    /// and background photos. The open document is unchanged. Used by the
+    /// project package export, whose copy names its photos `photos/<name>`.
+    pub fn save_state_with_image_ids(&self, renames_json: &str) -> String {
+        let renames: HashMap<String, String> = serde_json::from_str(renames_json).unwrap_or_default();
+        let mut doc = self.doc.clone();
+        for spread in &mut doc.spreads {
+            for image in spread.images_mut() { rename_image(image, &renames); }
+        }
+        serde_json::to_string(&doc).unwrap_or_default()
+    }
+
     /// Photo ids on the spreads with ids `spread_ids_json` (JSON `[u32]`):
     /// frames and background photos, each once. Used on a source project
     /// loaded for import, to resolve its photos before importing.
@@ -376,6 +389,20 @@ pub(crate) mod test_impls {
         assert_eq!(src.get_spreads_image_ids(&format!("[{id}]")), r#"["a.jpg","bg.jpg"]"#);
         assert_eq!(src.get_spreads_image_ids("[]"), "[]");
     }
+
+    pub fn save_state_with_image_ids_renames_a_copy() {
+        let mut src = source();
+        let idx = src.doc.spreads.iter().position(|s| s.kind == SpreadKind::Content).unwrap();
+        src.set_current_spread(idx as u32);
+        src.set_bg_image("left", "bg.heic");
+        let json = src.save_state_with_image_ids(r#"{"a.jpg":"photos/a.jpg","bg.heic":"photos/bg.jpg"}"#);
+        let mut copy = PhotobookEditor::new(210.0, 297.0, 3.0);
+        assert!(copy.load_state(&json));
+        let mut ids: Vec<String> = serde_json::from_str(&copy.get_used_image_ids()).unwrap();
+        ids.sort();
+        assert_eq!(ids, ["photos/a.jpg", "photos/bg.jpg"]);
+        assert!(src.get_used_image_ids().contains("\"a.jpg\""), "the open document keeps its ids");
+    }
 }
 
 #[cfg(test)]
@@ -389,4 +416,5 @@ mod tests {
     #[test] fn import_spreads_widens_endpaper_spreads() { t::import_spreads_widens_endpaper_spreads(); }
     #[test] fn import_spreads_keeps_pinwheel_centres() { t::import_spreads_keeps_pinwheel_centres(); }
     #[test] fn spreads_image_ids_lists_frames_and_backgrounds() { t::spreads_image_ids_lists_frames_and_backgrounds(); }
+    #[test] fn save_state_with_image_ids_renames_a_copy() { t::save_state_with_image_ids_renames_a_copy(); }
 }

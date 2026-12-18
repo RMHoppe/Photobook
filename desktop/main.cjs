@@ -223,6 +223,9 @@ function handle(channel, fn) {
 let lastProjectDir = '';
 /** The folder the last download was saved in. */
 let lastExportDir = '';
+/** Project package folders created by `dialog:package-folder` this session:
+ *  the only folders `fs:write-package-file` writes into. */
+const grantedPackageDirs = new Set();
 
 function registerIpc() {
   handle('dialog:open-project', async (event) => {
@@ -331,6 +334,45 @@ function registerIpc() {
       await fsp.rm(tmp, { force: true });
       throw e;
     }
+    return true;
+  });
+
+  // Project package: a save dialog for the folder, which is created here (a
+  // free name next to an existing folder or file of that name).
+  handle('dialog:package-folder', async (event, suggestedName) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const name = String(suggestedName || 'Photobook').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_');
+    /** @type {Electron.SaveDialogOptions} */
+    const opts = {
+      title: 'Export project package',
+      buttonLabel: 'Export',
+      defaultPath: path.join(lastExportDir || app.getPath('documents'), name),
+      properties: ['createDirectory'],
+    };
+    const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+    if (res.canceled || !res.filePath) return null;
+    const want = res.filePath;
+    let p = want;
+    for (let i = 2; await fsp.stat(p).then(() => true, () => false); i++) p = `${want} ${i}`;
+    await fsp.mkdir(p, { recursive: true });
+    grantedPackageDirs.add(p);
+    lastExportDir = path.dirname(p);
+    return webPath(p);
+  });
+
+  // One file of a project package: `<name>.photobook` or `photos/<name>.jpg`,
+  // never over an existing file.
+  handle('fs:write-package-file', async (_event, webDir, rel, bytes) => {
+    const dir = nativePath(String(webDir));
+    if (!grantedPackageDirs.has(dir)) throw new Error('Not a package folder');
+    const r = String(rel);
+    if (!/^(photos\/)?[^/\\]+$/.test(r)) throw new Error('Bad package path');
+    const p = path.join(dir, nativePath(r));
+    if (path.dirname(p) !== dir && path.dirname(p) !== path.join(dir, 'photos')) throw new Error('Bad package path');
+    if (ext(p) !== '.jpg' && ext(p) !== PROJECT_EXT) throw new Error('Only photos and the project file');
+    if (!(bytes instanceof Uint8Array)) throw new Error('Bytes expected');
+    await fsp.mkdir(path.dirname(p), { recursive: true });
+    await fsp.writeFile(p, bytes, { flag: 'wx' });
     return true;
   });
 

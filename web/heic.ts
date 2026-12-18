@@ -32,7 +32,7 @@ const AVIF_BRANDS = new Set(['avif', 'avis']);
 
 /** JPEG quality of the in-memory copy the export decodes (it re-encodes
  *  after cropping and resampling anyway). */
-const EXPORT_JPEG_QUALITY = 0.95;
+export const EXPORT_JPEG_QUALITY = 0.95;
 
 /** True when the file head `dv` is a HEIC (HEIF with HEVC, not AVIF). */
 export function isHeic(dv: DataView): boolean {

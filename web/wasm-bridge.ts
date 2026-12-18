@@ -363,6 +363,12 @@ export function getUsedImageIds(editor: PhotobookEditor): Set<string> {
   return new Set(JSON.parse(editor.get_used_image_ids()) as string[]);
 }
 
+/** The document JSON (as `save_state`) with photo ids renamed old → new;
+ *  the open document is unchanged. */
+export function saveStateWithImageIds(editor: PhotobookEditor, renames: ReadonlyMap<string, string>): string {
+  return editor.save_state_with_image_ids(JSON.stringify(Object.fromEntries(renames)));
+}
+
 // ---------------------------------------------------------------------------
 // Auto layout
 // ---------------------------------------------------------------------------

@@ -10,11 +10,18 @@
 //                     `<name>.mcf` and the photo folder `<name>_mcf-Dateien/`
 //                     (original files, renamed flat) — the classic MCF project
 //                     layout CEWE opens and cewe2pdf reads.
+//   Project package — the project with its used photos, all JPEG, as a new
+//                     folder or a ZIP (package-export.ts).
 
 import type { PhotobookEditor } from './pkg/photobook_core.js';
 import { readImageSource, type CeweProduct } from './types.js';
 import { isHeicBlob, readPhotoBytes } from './heic.js';
-import { exportCeweMcf, getPageSizeMm, getUsedImageIds } from './wasm-bridge.js';
+import { exportCeweMcf, getPageSizeMm, getUsedImageIds, saveStateWithImageIds } from './wasm-bridge.js';
+import {
+  canWritePackageFolder, createPackageFolder, eachLimited, packagePhoto, packagePhotoNames, packageProjectFile,
+  type PackageFolder,
+} from './package-export.js';
+import { imageName } from './constants.js';
 import {
   CEWE_FORMATS, CEWE_PRODUCTS, defaultCeweProduct, getCeweFormat, getCeweProduct, nearestCeweFormat,
 } from './cewe-catalog.js';
@@ -24,10 +31,13 @@ import type { ImageFileSource } from './export.js';
 import { showToast } from './toast.js';
 import { CancelledError, downloadBlob, isCancelled } from './utils.js';
 
-type ExportKind = 'pdf' | 'cewe';
+type ExportKind = 'pdf' | 'cewe' | 'package';
 
 const KIND_PREF = 'photobook-export-kind';
 const PRODUCT_PREF = 'photobook-cewe-product';
+const PACKAGE_AS_PREF = 'photobook-package-as';
+/** Photos converted at a time (HEIC decodes are heavy). */
+const PACKAGE_PARALLEL = 2;
 
 export interface ExportDialogDeps {
   editor: PhotobookEditor;
@@ -53,6 +63,8 @@ export class ExportDialog {
   private deps: ExportDialogDeps;
   private dialog: HTMLDialogElement;
   private ceweSection: HTMLElement;
+  private packageSection: HTMLElement;
+  private packageAs: HTMLSelectElement;
   private formatSel: HTMLSelectElement;
   private productSel: HTMLSelectElement;
   private info: HTMLElement;
@@ -82,6 +94,18 @@ export class ExportDialog {
             <small>A CEWE Fotowelt project with your photos, as a ZIP: unzip it and open the
               <code>.mcf</code> file in CEWE to review and order the book.</small></span>
         </label>
+        <label class="export-choice">
+          <input type="radio" name="export-kind" value="package">
+          <span><b>Project package</b>
+            <small>The project and every photo it uses, as JPEGs, in one folder: to archive the
+              book or carry it to another computer.</small></span>
+        </label>
+      </div>
+      <div class="export-package" hidden>
+        <label class="export-field">Save as <select id="package-as">
+          <option value="folder">A new folder</option>
+          <option value="zip">A ZIP file (download)</option>
+        </select></label>
       </div>
       <div class="export-cewe" hidden>
         <label class="export-field">Format <select id="cewe-format"></select></label>
@@ -97,6 +121,8 @@ export class ExportDialog {
     document.body.appendChild(d);
     this.dialog = d;
     this.ceweSection = d.querySelector('.export-cewe')!;
+    this.packageSection = d.querySelector('.export-package')!;
+    this.packageAs = d.querySelector('#package-as')!;
     this.formatSel = d.querySelector('#cewe-format')!;
     this.productSel = d.querySelector('#cewe-product')!;
     this.info = d.querySelector('#cewe-info')!;
@@ -127,9 +153,13 @@ export class ExportDialog {
     this.formatSel.value = format.id;
     this.fillProducts(last?.format === format.id ? last.product : defaultCeweProduct(format.id).product);
 
+    const lastKind = localStorage.getItem(KIND_PREF);
     const kind: ExportKind = spec?.cewe ? 'cewe'
       : spec ? 'pdf'
-      : localStorage.getItem(KIND_PREF) === 'cewe' ? 'cewe' : 'pdf';
+      : lastKind === 'cewe' || lastKind === 'package' ? lastKind : 'pdf';
+    const folder = canWritePackageFolder();
+    this.packageAs.options[0].disabled = !folder;
+    this.packageAs.value = folder && localStorage.getItem(PACKAGE_AS_PREF) !== 'zip' ? 'folder' : 'zip';
     for (const r of this.kindRadios()) r.checked = r.value === kind;
     this.result.hidden = true;
     this.result.replaceChildren();
@@ -158,9 +188,12 @@ export class ExportDialog {
   }
 
   private showKind(): void {
-    const cewe = this.kind() === 'cewe';
-    this.ceweSection.hidden = !cewe;
-    this.exportBtn.textContent = cewe ? 'Export ZIP' : 'Export PDF';
+    const kind = this.kind();
+    this.ceweSection.hidden = kind !== 'cewe';
+    this.packageSection.hidden = kind !== 'package';
+    this.exportBtn.textContent = kind === 'cewe' ? 'Export ZIP'
+      : kind === 'package' ? 'Export package…'
+      : 'Export PDF';
     this.result.hidden = true;
   }
 
@@ -194,6 +227,7 @@ export class ExportDialog {
     this.exportBtn.disabled = busy;
     this.formatSel.disabled = busy;
     this.productSel.disabled = busy;
+    this.packageAs.disabled = busy;
     for (const r of this.kindRadios()) r.inert = busy;
     this.closeBtn.textContent = busy ? 'Cancel' : 'Close';
   }
@@ -207,7 +241,103 @@ export class ExportDialog {
       this.deps.exportPdf();
       return;
     }
-    await this.runCewe();
+    if (kind === 'package') await this.runPackage();
+    else await this.runCewe();
+  }
+
+  /** Project package: the folder (asked for first, inside the click) or a ZIP. */
+  private async runPackage(): Promise<void> {
+    const { editor, getFiles } = this.deps;
+    localStorage.setItem(PACKAGE_AS_PREF, this.packageAs.value);
+    const name = safeName(this.deps.getProjectName());
+    let folder: PackageFolder | null = null;
+    if (this.packageAs.value === 'folder' && canWritePackageFolder()) {
+      try {
+        folder = await createPackageFolder(name);
+      } catch (err) {
+        showToast('Could not create the package folder: ' + (err as Error).message, 'error');
+        return;
+      }
+      if (!folder) return;
+    }
+    this.abort = new AbortController();
+    const signal = this.abort.signal;
+    const setProgress = (f: number) => { this.bar.style.width = `${Math.round(f * 100)}%`; };
+    this.result.hidden = true;
+    this.progress.hidden = false;
+    setProgress(0);
+    this.setBusy(true);
+    try {
+      const used = [...getUsedImageIds(editor)];
+      const sources = await getFiles(new Set(used));
+      const names = packagePhotoNames(sources.map(f => f.id));
+      const zipPhotos = new Map<string, Blob>();
+      const written = new Map<string, string>();
+      const failed: string[] = [];
+      let converted = 0;
+      let done = 0;
+      const photoShare = folder ? 1 : 0.5;
+      await eachLimited(sources, PACKAGE_PARALLEL, signal, async f => {
+        const rel = names.get(f.id)!;
+        try {
+          const photo = await packagePhoto(f.source);
+          if (signal.aborted) throw new CancelledError();
+          if (folder) await folder.write(rel, photo.data);
+          else zipPhotos.set(rel, photo.data);
+          written.set(f.id, rel);
+          if (photo.converted) converted++;
+        } catch (err) {
+          if (isCancelled(err)) throw err;
+          console.error(`Package: ${f.id} failed`, err);
+          failed.push(imageName(f.id));
+        }
+        setProgress(photoShare * (++done / Math.max(1, sources.length)));
+      });
+
+      // Photos that did not make it keep their ids, so a re-link can still find them.
+      const projectName = `${name}.photobook`;
+      const project = packageProjectFile(saveStateWithImageIds(editor, written));
+      let where: string;
+      if (folder) {
+        await folder.write(projectName, project);
+        await folder.finish(projectName).catch(err => console.warn('Package: folder not remembered', err));
+        where = `Saved the folder “${folder.name}”`;
+      } else {
+        const entries: ZipEntry[] = [
+          { name: `${name}/${projectName}`, data: project },
+          ...[...zipPhotos].sort(([a], [b]) => a.localeCompare(b)).map(([rel, data]) => ({ name: `${name}/${rel}`, data })),
+        ];
+        const zip = await buildZip(entries, f => setProgress(0.5 + 0.5 * f), signal);
+        downloadBlob(zip, `${name}.zip`);
+        where = `Downloaded “${name}.zip”`;
+      }
+
+      const head = `${where}: “${projectName}” and ${written.size} photo${written.size === 1 ? '' : 's'}`
+        + (converted > 0 ? ` (${converted} converted to JPEG)` : '') + '. '
+        + 'Open the project file from there; if asked for its photos, choose the package folder.';
+      const warnings: string[] = [];
+      const missing = used.length - sources.length;
+      if (missing > 0) {
+        warnings.push(`${missing} photo${missing === 1 ? ' is' : 's are'} not loaded and missing from the package. `
+          + 'Open their folder in the image browser and export again.');
+      }
+      if (failed.length > 0) {
+        warnings.push(`${failed.length} photo${failed.length === 1 ? '' : 's'} could not be read or converted: `
+          + `${failed.slice(0, 5).join(', ')}${failed.length > 5 ? ', …' : ''}.`);
+      }
+      this.showResult(head, warnings);
+    } catch (err) {
+      if (!isCancelled(err)) {
+        console.error('Package export failed', err);
+        showToast('Package export failed: ' + (err as Error).message, 'error');
+      } else if (folder) {
+        showToast(`Export cancelled: the folder “${folder.name}” holds only part of the package.`, 'info');
+      }
+    } finally {
+      this.abort = null;
+      this.progress.hidden = true;
+      this.setBusy(false);
+    }
   }
 
   private async runCewe(): Promise<void> {
@@ -267,7 +397,8 @@ export class ExportDialog {
         warnings.unshift(`${missing.length} photo${missing.length === 1 ? ' is' : 's are'} not loaded and missing from the ZIP — `
           + 'CEWE will ask for them. Open their folder in the image browser and export again.');
       }
-      this.showResult(name, product, res.normalPages, warnings);
+      this.showResult(`Downloaded “${name} (CEWE).zip”: ${product.name}, ${res.normalPages} pages. `
+        + `Unzip it and open “${name}.mcf” in CEWE Fotowelt (keep the ${name}_mcf-Dateien folder next to it).`, warnings);
     } catch (err) {
       if (!isCancelled(err)) {
         console.error('CEWE export failed', err);
@@ -280,10 +411,9 @@ export class ExportDialog {
     }
   }
 
-  private showResult(name: string, product: CeweProduct, pages: number, warnings: string[]): void {
+  private showResult(text: string, warnings: string[]): void {
     const head = document.createElement('p');
-    head.textContent = `Downloaded “${name} (CEWE).zip”: ${product.name}, ${pages} pages. `
-      + `Unzip it and open “${name}.mcf” in CEWE Fotowelt (keep the ${name}_mcf-Dateien folder next to it).`;
+    head.textContent = text;
     this.result.replaceChildren(head);
     if (warnings.length > 0) {
       const ul = document.createElement('ul');

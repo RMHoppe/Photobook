@@ -30,6 +30,9 @@ contextBridge.exposeInMainWorld('photobookDesktop', {
   stat: (paths) => ipcRenderer.invoke('fs:stat', Array.from(paths, String)),
   isDirectory: (path) => ipcRenderer.invoke('fs:is-dir', String(path)),
   writeProject: (path, text) => ipcRenderer.invoke('fs:write-project', String(path), String(text)),
+  packageFolderDialog: (suggestedName) => ipcRenderer.invoke('dialog:package-folder', String(suggestedName ?? '')),
+  writePackageFile: (dir, rel, bytes) =>
+    ipcRenderer.invoke('fs:write-package-file', String(dir), String(rel), new Uint8Array(bytes)),
 
   setDocument: (info) => ipcRenderer.invoke('window:set-document', {
     path: String(info?.path ?? ''),

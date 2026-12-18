@@ -67,6 +67,19 @@ export async function pickFolder(): Promise<PickedFolder | null> {
   });
 }
 
+/** Ask the user for a folder to write into (File System Access API only).
+ *  Null when they cancel or the browser has no such picker. */
+export async function pickWritableFolder(id: string): Promise<FileSystemDirectoryHandle | null> {
+  if (!('showDirectoryPicker' in window)) return null;
+  try {
+    return await (window as typeof window & {
+      showDirectoryPicker(opts?: object): Promise<FileSystemDirectoryHandle>;
+    }).showDirectoryPicker({ mode: 'readwrite', id, startIn: 'documents' });
+  } catch {
+    return null; // user cancelled
+  }
+}
+
 /** Save `blob` as a download named `name`. The desktop app turns the download
  *  into a native save dialog (`will-download`). The object URL is revoked a
  *  minute later, long after the download has read it. */

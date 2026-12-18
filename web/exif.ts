@@ -262,3 +262,41 @@ function parseExifDate(s: string | null): Date | null {
   const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
   return Number.isNaN(d.getTime()) || +m[1] < 1900 ? null : d;
 }
+
+/** Largest TIFF block an APP1 segment holds (length field, "Exif\0\0"). */
+const APP1_TIFF_MAX = 65535 - 2 - 6;
+
+/**
+ * A photo's EXIF (TIFF block) for a JPEG made from its upright pixels: a copy
+ * with Orientation set to 1 and the preview IFD dropped (it is stored
+ * unrotated). Null when the file has none or it does not fit one APP1 segment.
+ */
+export async function exifForUprightCopy(file: Blob): Promise<Uint8Array | null> {
+  try {
+    const head = new DataView(await file.slice(0, HEAD_BYTES).arrayBuffer());
+    const block = isHeic(head) ? await heicTiffBlock(file, head) : findTiffBlock(head);
+    if (!block || block.byteLength > APP1_TIFF_MAX) return null;
+    const out = new Uint8Array(block.buffer.slice(block.byteOffset, block.byteOffset + block.byteLength) as ArrayBuffer);
+    const dv = new DataView(out.buffer);
+    const t = openTiff(dv);
+    if (!t) return null;
+    const o = t.readIfd(t.ifd0Off).get(TAG_ORIENTATION);
+    if (o?.type === 3) dv.setUint16(o.valueOff, 1, t.le);
+    const next = t.ifd0Off + 2 + dv.getUint16(t.ifd0Off, t.le) * 12;
+    if (next + 4 <= out.length) dv.setUint32(next, 0, t.le);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** `jpeg` with `tiff` as its EXIF APP1 segment, right after SOI. */
+export function withExif(jpeg: Uint8Array, tiff: Uint8Array): Uint8Array {
+  if (jpeg[0] !== 0xFF || jpeg[1] !== 0xD8 || tiff.length > APP1_TIFF_MAX) return jpeg;
+  const len = 2 + 6 + tiff.length;
+  const out = new Uint8Array(jpeg.length + 2 + len);
+  out.set([0xFF, 0xD8, 0xFF, 0xE1, len >> 8, len & 0xFF, 0x45, 0x78, 0x69, 0x66, 0, 0]);
+  out.set(tiff, 12);
+  out.set(jpeg.subarray(2), 12 + tiff.length);
+  return out;
+}

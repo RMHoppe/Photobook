@@ -32,6 +32,12 @@ export interface DesktopApi {
   stat(paths: string[]): Promise<({ size: number; mtimeMs: number } | null)[]>;
   isDirectory(path: string): Promise<boolean>;
   writeProject(path: string, text: string): Promise<boolean>;
+  /** Save dialog for a project package; creates the folder (a free name next
+   *  to an existing one) and returns its path. Missing on older shells. */
+  packageFolderDialog?(suggestedName: string): Promise<string | null>;
+  /** Write `<name>.photobook` or `photos/<name>.jpg` into a folder from
+   *  packageFolderDialog, never over an existing file. Missing on older shells. */
+  writePackageFile?(dir: string, rel: string, bytes: Uint8Array): Promise<boolean>;
   setDocument(info: { path: string; edited: boolean }): Promise<void>;
   onMenuCommand(cb: (command: string) => void): () => void;
   onOpenFile(cb: (path: string) => void): void;
@@ -258,16 +264,26 @@ export function droppedImageId(file: File): string | null {
   return desktop?.pathForFile(file) || null;
 }
 
-/** File handles for the ids among `ids` that are absolute paths of photos
- *  that exist. Empty in the browser. */
-export async function imageHandlesForIds(ids: Iterable<string>): Promise<Map<string, FileSystemFileHandle>> {
+/** File handles for the ids among `ids` that name photos that exist: absolute
+ *  paths, and relative ids below the folder of `projectFile` (a project
+ *  package's `photos/…`). Empty in the browser. */
+export async function imageHandlesForIds(
+  ids: Iterable<string>, projectFile?: FileSystemFileHandle | null,
+): Promise<Map<string, FileSystemFileHandle>> {
   const out = new Map<string, FileSystemFileHandle>();
   if (!desktop) return out;
-  const paths = [...new Set(ids)].filter(isAbsoluteImageId);
-  if (paths.length === 0) return out;
-  const stats = await desktop.stat(paths).catch(() => paths.map(() => null));
-  paths.forEach((p, i) => {
-    if (stats[i]) out.set(p, new DesktopFileHandle(p) as unknown as FileSystemFileHandle);
+  const pf = projectFile as unknown;
+  const base = pf instanceof DesktopFileHandle ? pf.desktopPath.replace(/\/[^/]*$/, '') : null;
+  const paths = new Map<string, string>();
+  for (const id of new Set(ids)) {
+    if (isAbsoluteImageId(id)) paths.set(id, id);
+    else if (base && !id.includes('\\') && !id.split('/').some(s => s === '..' || s === '')) paths.set(id, joinPath(base, id));
+  }
+  if (paths.size === 0) return out;
+  const entries = [...paths];
+  const stats = await desktop.stat(entries.map(([, p]) => p)).catch(() => entries.map(() => null));
+  entries.forEach(([id, p], i) => {
+    if (stats[i]) out.set(id, new DesktopFileHandle(p) as unknown as FileSystemFileHandle);
   });
   return out;
 }

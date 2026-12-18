@@ -2399,8 +2399,9 @@ async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<vo
 
   const t0 = performance.now();
   const since = () => `${Math.round(performance.now() - t0)} ms`;
-  // Desktop app: photos named by absolute path load from where they are.
-  sidebar.registerFileHandles(await imageHandlesForIds([...getUsedImageIds(editor)]));
+  // Desktop app: photos named by absolute path load from where they are, and
+  // a project package's photos from beside its project file.
+  sidebar.registerFileHandles(await imageHandlesForIds([...getUsedImageIds(editor)], file));
 
   currentFolder = null;
   extraFolders = file ? await projectExtraFolders(file) : [];

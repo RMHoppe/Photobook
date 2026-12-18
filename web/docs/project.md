@@ -6,6 +6,7 @@
 - [Loading a project](#loading-a-project)
 - [Session restore (autosave)](#session-restore-autosave)
 - [Re-linking missing images](#re-linking-missing-images)
+- [Project package (project + photos)](#project-package-project-photos)
 - [Project Settings](#project-settings)
 - [Page numbers](#page-numbers)
 
@@ -44,6 +45,18 @@ When a project is opened and one or more images are not found, a dialog lists th
 You can continue with some images still missing — those frames will appear empty. Dismiss the dialog with **Continue**.
 
 The editor also remembers your most recently opened image folders. A **Reopen** button appears in the photo sidebar's empty state and in the missing-images banner, re-opening the last folder with one click (after the browser's permission confirmation).
+
+## Project package (project + photos)
+
+To archive a book, or to take it to another computer, export it as a **project package**: one folder that holds the project file and every photo the book uses.
+
+1. Click **Export…** in the toolbar and choose **Project package**.
+2. Under **Save as**, choose **A new folder** or **A ZIP file (download)**, then click **Export package…**.
+3. For a folder, choose where it goes. A new folder named after the project is created there, with a number added when that name is taken.
+
+The package contains `<name>.photobook` and a `photos` folder. Only photos placed in frames or as page backgrounds are included. JPEG photos are copied unchanged. Photos in other formats, such as HEIC, PNG or WebP, are converted to high-quality JPEGs that keep their capture date and location. The package's project refers to the photos in its `photos` folder, so it works wherever you move the folder. Your open project is not changed, and the editor stays on it.
+
+To work with the package, open its `.photobook` file. In the browser where you exported it, the editor finds the photos by itself. In another browser, or on another computer, choose the package folder when the editor asks for the photos. The [desktop app](desktop.md) finds them next to the project file. Saving into a new folder needs Chrome, Edge or the desktop app. Other browsers download the package as a ZIP, which you unzip before opening the project.
 
 ## Project Settings
 

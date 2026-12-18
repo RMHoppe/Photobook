@@ -118,6 +118,7 @@ const TEST_NAMES: &[&str] = &[
     "import_spreads_widens_endpaper_spreads",
     "import_spreads_keeps_pinwheel_centres",
     "spreads_image_ids_lists_frames_and_backgrounds",
+    "save_state_with_image_ids_renames_a_copy",
     // editor_page_layouts tests
     "page_layout_tiles_page_and_keeps_photos",
     "page_layout_round_trips_through_save",
@@ -257,6 +258,7 @@ pub fn wasm_test_run(name: &str) {
         "import_spreads_widens_endpaper_spreads"             => eit::import_spreads_widens_endpaper_spreads(),
         "import_spreads_keeps_pinwheel_centres"              => eit::import_spreads_keeps_pinwheel_centres(),
         "spreads_image_ids_lists_frames_and_backgrounds"     => eit::spreads_image_ids_lists_frames_and_backgrounds(),
+        "save_state_with_image_ids_renames_a_copy"           => eit::save_state_with_image_ids_renames_a_copy(),
         "page_layout_tiles_page_and_keeps_photos"            => eplt::page_layout_tiles_page_and_keeps_photos(),
         "page_layout_round_trips_through_save"               => eplt::page_layout_round_trips_through_save(),
         "page_layout_extra_photos_dropped_and_fold_split"    => eplt::page_layout_extra_photos_dropped_and_fold_split(),
