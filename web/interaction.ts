@@ -83,7 +83,12 @@ function scheduleBoxModelRefresh(ctx: InteractionContext): void {
 // ---------------------------------------------------------------------------
 
 interface MarqueeState      { startX: number; startY: number; shiftKey: boolean; }
-interface DividerDragState  { nodeId: number; }
+interface DividerDragState  {
+  nodeId: number;
+  /** Set when the press began with frames selected: they stay selected while
+   *  dragging, but a click without movement selects the divider instead. */
+  selectOnClick?: { startX: number; startY: number; hasMoved: boolean };
+}
 
 // Text-element interaction state types.
 interface TextDragState {
@@ -265,14 +270,18 @@ function idleHandleDividerHit(e: MouseEvent, ctx: InteractionContext, geo: IdleG
     editor.toggle_segment(divId);
     commit(); e.preventDefault(); return;
   }
-  if (editor.get_selection_count() === 0) {
+  const framesSelected = editor.get_selection_count() > 0;
+  if (!framesSelected) {
     renderer.selectedTextIds.clear();
     editor.select_segment(divId);
     refreshBoxModel();
   }
   snapshot();
   editor.begin_divider_drag(divId, true, sr.w, sr.h);
-  setMode(dividerDragMode, { nodeId: divId } as DividerDragState);
+  setMode(dividerDragMode, {
+    nodeId: divId,
+    selectOnClick: framesSelected ? { startX: relX, startY: relY, hasMoved: false } : undefined,
+  } as DividerDragState);
   e.preventDefault();
 }
 
@@ -601,6 +610,11 @@ export const dividerDragMode: InteractionMode = {
   onMouseMove(e, ctx) {
     const { editor, toSpread, redraw } = ctx;
     const { sr, relX, relY } = toSpread(e);
+    const click = (ctx.modeState as DividerDragState).selectOnClick;
+    if (click && !click.hasMoved) {
+      if (Math.abs(relX - click.startX) < 3 && Math.abs(relY - click.startY) < 3) return;
+      click.hasMoved = true;
+    }
     editor.set_snap_disabled(noSnap(e));
     editor.update_divider_drag(relX, relY, sr.w, sr.h, e.shiftKey);
     scheduleBoxModelRefresh(ctx);
@@ -612,6 +626,12 @@ export const dividerDragMode: InteractionMode = {
     const sr = spreadRect();
     editor.set_snap_disabled(false);
     editor.end_divider_drag(sr.w, sr.h, e.shiftKey);
+    const s = ctx.modeState as DividerDragState;
+    if (s.selectOnClick && !s.selectOnClick.hasMoved) {
+      ctx.renderer.selectedTextIds.clear();
+      editor.select_segment(s.nodeId);
+      ctx.commit();
+    }
     refreshBoxModel();
     canvasEl.style.cursor = 'default';
     setMode(idleMode, {});
