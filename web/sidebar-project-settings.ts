@@ -4,7 +4,8 @@ import type { ProjectSettingsData, PageNumbering } from './types.js';
 import { debounce } from './utils.js';
 import { EDIT_DEBOUNCE_MS } from './constants.js';
 import { numField, wrapField, bindInputs, fontFamilyOptions, setFontFamilySelect } from './ui-fields.js';
-import { getPrintShopSpec, printShopOptionsHtml } from './print-shop-specs.js';
+import { ceweProductFor, getPrintShopSpec, printShopOptionsHtml } from './print-shop-specs.js';
+import { ceweProductOptionsHtml } from './cewe-catalog.js';
 export type { ProjectSettingsData };
 
 export type PageFormat = { value: string; label: string; w: number; h: number };
@@ -145,6 +146,9 @@ export class ProjectSettingsPanel {
             <h4>Print shop preset</h4>
             <div class="bm-grid">
               ${wrapField('Preset', `<select id="ps-print-spec">${specOptions}</select>`, true)}
+            </div>
+            <div id="ps-cewe-book" class="bm-grid" hidden>
+              ${wrapField('Book', '<select id="ps-cewe-product"></select>', true)}
             </div>
           </div>
           <div class="bm-section">
@@ -295,6 +299,7 @@ export class ProjectSettingsPanel {
       if (!spec) {
         // Switching to "Custom settings" — no confirmation needed.
         _prevSpecValue = specSel.value;
+        this._showCeweBook('');
         this._emit();
         return;
       }
@@ -304,8 +309,12 @@ export class ProjectSettingsPanel {
       }
       _prevSpecValue = specSel.value;
       this._applySpecSettings(spec.settings);
+      this._showCeweBook(this._ceweProduct());
       this._emit();
     });
+    // The CEWE book sets the page limits (and the CEWE export's default).
+    this.containerEl.querySelector<HTMLSelectElement>('#ps-cewe-product')!
+      .addEventListener('change', () => this._emit());
   }
 
   private _wirePageNumbers(): void {
@@ -423,6 +432,25 @@ export class ProjectSettingsPanel {
 
     const specSel = this.containerEl.querySelector<HTMLSelectElement>('#ps-print-spec');
     if (specSel) specSel.value = getPrintShopSpec(data.print_spec_id) ? data.print_spec_id : '';
+    this._showCeweBook(data.cewe_product);
+  }
+
+  /** Show the Book choice when the selected preset is a CEWE one, listing
+   *  its format's books with `product` (else the default) selected. */
+  private _showCeweBook(product: string): void {
+    const spec = getPrintShopSpec(this.containerEl.querySelector<HTMLSelectElement>('#ps-print-spec')?.value ?? '');
+    const book = ceweProductFor(spec, product);
+    const row = this.containerEl.querySelector<HTMLElement>('#ps-cewe-book')!;
+    const sel = this.containerEl.querySelector<HTMLSelectElement>('#ps-cewe-product')!;
+    row.hidden = !book;
+    sel.innerHTML = book ? ceweProductOptionsHtml(book.format) : '';
+    if (book) sel.value = book.product;
+  }
+
+  /** The chosen CEWE book, '' when the Book choice is hidden. */
+  private _ceweProduct(): string {
+    const row = this.containerEl.querySelector<HTMLElement>('#ps-cewe-book');
+    return row && !row.hidden ? this.containerEl.querySelector<HTMLSelectElement>('#ps-cewe-product')!.value : '';
   }
 
   private _setChecked(id: string, checked: boolean): void {
@@ -460,6 +488,7 @@ export class ProjectSettingsPanel {
       export_cover_pages: checked('ps-cover-pages'),
       cover_wrap_mm:      g('cover-wrap'),
       print_spec_id:      this.containerEl.querySelector<HTMLSelectElement>('#ps-print-spec')?.value ?? '',
+      cewe_product:       this._ceweProduct(),
     });
   }, EDIT_DEBOUNCE_MS);
 }

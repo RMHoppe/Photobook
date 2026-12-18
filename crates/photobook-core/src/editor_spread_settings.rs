@@ -124,10 +124,10 @@ impl PhotobookEditor {
     // Spreads
     // -----------------------------------------------------------------------
 
-    /// Add content spreads (one, or more when the print spec demands a page
-    /// multiple). Returns false when the spec's maximum page count blocks it.
+    /// Add content spreads (one, or up to the next page count on the print
+    /// spec's multiple). Returns false when the spec's maximum blocks it.
     pub fn add_page(&mut self) -> bool {
-        let step = self.doc.spread_step();
+        let step = self.doc.spreads_to_add();
         if !self.doc.can_add_spreads(step) { return false; }
         // Insert right after the current spread (kept inside the content
         // range) and navigate to the first new one.
@@ -142,17 +142,17 @@ impl PhotobookEditor {
     pub fn can_remove_page(&self, spread_idx: u32) -> bool {
         if self.doc.spreads.get(spread_idx as usize)
             .is_none_or(|s| s.kind != SpreadKind::Content) { return false; }
-        self.doc.can_remove_spreads(self.doc.spread_step())
+        self.doc.can_remove_spreads(self.doc.spreads_to_remove())
     }
 
-    /// Remove the given spread (plus trailing spreads when the print spec
-    /// demands a page multiple). Returns false when the spec's minimum page
-    /// count or the structural minimum blocks it.
+    /// Remove the given spread (plus trailing spreads, down to the previous
+    /// page count on the print spec's multiple). Returns false when the spec's
+    /// minimum page count or the structural minimum blocks it.
     pub fn remove_page(&mut self, spread_idx: u32) -> bool {
         // Cover spreads (wraparound or standalone front/back page) are fixed.
         if self.doc.spreads.get(spread_idx as usize)
             .is_none_or(|s| s.kind != SpreadKind::Content) { return false; }
-        let step = self.doc.spread_step();
+        let step = self.doc.spreads_to_remove();
         if !self.doc.can_remove_spreads(step) { return false; }
         self.doc.remove_spread(spread_idx as usize);
         // Keep the interior page count on the spec's multiple by also
@@ -169,12 +169,19 @@ impl PhotobookEditor {
     /// (0 disables a rule) and append blank spreads until the document
     /// satisfies the minimum and multiple.
     pub fn set_page_count_rules(&mut self, min_pages: u32, max_pages: u32, multiple_of: u32) {
-        self.doc.page_rule_min      = min_pages;
-        self.doc.page_rule_max      = max_pages;
-        self.doc.page_rule_multiple = multiple_of;
+        self.update_page_count_rules(min_pages, max_pages, multiple_of);
         if self.doc.enforce_page_count_rules() > 0 {
             self.after_spread_list_change(self.doc.current_spread);
         }
+    }
+
+    /// Store the page-count rules without adding spreads: brings the rules a
+    /// loaded project carries up to date with its preset, leaving its pages
+    /// as they are (preflight reports a count the rules don't allow).
+    pub fn update_page_count_rules(&mut self, min_pages: u32, max_pages: u32, multiple_of: u32) {
+        self.doc.page_rule_min      = min_pages;
+        self.doc.page_rule_max      = max_pages;
+        self.doc.page_rule_multiple = multiple_of;
     }
 
     pub fn move_spread(&mut self, from_idx: u32, to_idx: u32) {

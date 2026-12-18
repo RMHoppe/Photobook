@@ -122,6 +122,17 @@ export function nearestCeweFormat(pageW: number, pageH: number): CeweFormat {
   return CEWE_FORMATS.reduce((a, b) => (score(b) < score(a) ? b : a));
 }
 
+const COVER_LABEL: Record<CeweProduct['cover'], string> = { hard: 'Hardcover', soft: 'Softcover', tacked: 'Heft' };
+
+/** `<option>`s for the books of a format (value = `product`), with cover and
+ *  page range: the CEWE export's and Project Settings' book choice. */
+export function ceweProductOptionsHtml(format: string): string {
+  return CEWE_PRODUCTS.filter(p => p.format === format).map(p => {
+    const label = p.name.replace(/^CEWE FOTOBUCH\s*/, '');
+    return `<option value="${p.product}">${label} (${COVER_LABEL[p.cover]}, ${p.minPages}–${p.maxPages} S.)</option>`;
+  }).join('');
+}
+
 /** The default product of a format: its first hardcover (else first) book. */
 export function defaultCeweProduct(format: string): CeweProduct {
   const inFormat = CEWE_PRODUCTS.filter(p => p.format === format);

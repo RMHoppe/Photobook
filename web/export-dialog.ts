@@ -28,9 +28,10 @@ import {
 } from './package-export.js';
 import { imageName } from './constants.js';
 import {
-  CEWE_FORMATS, CEWE_PRODUCTS, defaultCeweProduct, getCeweFormat, getCeweProduct, nearestCeweFormat,
+  CEWE_FORMATS, CEWE_PRODUCTS, ceweProductOptionsHtml, defaultCeweProduct, getCeweFormat, getCeweProduct,
+  nearestCeweFormat,
 } from './cewe-catalog.js';
-import { getPrintShopSpec } from './print-shop-specs.js';
+import { ceweProductFor, getPrintShopSpec } from './print-shop-specs.js';
 import { photoMeta } from './photo-meta.js';
 import { buildZip, type ZipEntry } from './zip.js';
 import type { ImageFileSource } from './export.js';
@@ -67,8 +68,6 @@ export interface ExportDialogDeps {
   /** Run the PDF export (preflight + download); called after the modal closes. */
   exportPdf: () => void;
 }
-
-const COVER_LABEL: Record<CeweProduct['cover'], string> = { hard: 'Hardcover', soft: 'Softcover', tacked: 'Heft' };
 
 /** A name usable as a file and folder name on every OS. */
 function safeName(s: string): string {
@@ -164,13 +163,16 @@ export class ExportDialog {
   open(): void {
     const { editor } = this.deps;
     const page = getPageSizeMm(editor);
-    // A CEWE preset names its format (and makes CEWE the default choice);
-    // otherwise the closest format, or the last product used when it is in it.
+    // A CEWE preset names its format and book (Project Settings) and makes
+    // CEWE the default choice; otherwise the closest format, or the last
+    // product used when it is in it.
     const spec = getPrintShopSpec(editor.get_print_spec_id());
+    const book = ceweProductFor(spec, editor.get_cewe_product());
     const format = getCeweFormat(spec?.cewe?.format ?? '') ?? nearestCeweFormat(page.width_mm, page.height_mm);
     const last = getCeweProduct(localStorage.getItem(PRODUCT_PREF) ?? '');
     this.formatSel.value = format.id;
-    this.fillProducts(last?.format === format.id ? last.product : defaultCeweProduct(format.id).product);
+    this.fillProducts(book?.product
+      ?? (last?.format === format.id ? last.product : defaultCeweProduct(format.id).product));
 
     const lastKind = localStorage.getItem(KIND_PREF);
     const kind: ExportKind = spec?.cewe ? 'cewe'
@@ -218,10 +220,7 @@ export class ExportDialog {
 
   private fillProducts(selected: string): void {
     const products = CEWE_PRODUCTS.filter(p => p.format === this.formatSel.value);
-    this.productSel.innerHTML = products.map(p => {
-      const label = p.name.replace(/^CEWE FOTOBUCH\s*/, '');
-      return `<option value="${p.product}">${label} (${COVER_LABEL[p.cover]}, ${p.minPages}–${p.maxPages} S.)</option>`;
-    }).join('');
+    this.productSel.innerHTML = ceweProductOptionsHtml(this.formatSel.value);
     this.productSel.value = products.some(p => p.product === selected) ? selected : products[0]?.product ?? '';
     this.updateInfo();
   }

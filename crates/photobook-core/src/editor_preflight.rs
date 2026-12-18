@@ -245,4 +245,13 @@ impl PhotobookEditor {
     pub fn set_print_spec_id(&mut self, id: &str) {
         self.doc.print_spec_id = id.to_string();
     }
+
+    /// CEWE product chosen for a CEWE preset ('' = the format's default).
+    pub fn get_cewe_product(&self) -> String {
+        self.doc.cewe_product.clone()
+    }
+
+    pub fn set_cewe_product(&mut self, product: &str) {
+        self.doc.cewe_product = product.to_string();
+    }
 }

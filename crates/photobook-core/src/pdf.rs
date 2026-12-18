@@ -2981,11 +2981,26 @@ mod tests {
         let added = doc.enforce_page_count_rules();
         assert_eq!(added, 7, "2 → 16 pages needs 7 more spreads");
         assert_eq!(doc.interior_page_count(), 16);
-        assert!(!doc.can_remove_spreads(doc.spread_step()), "at the minimum, removal is blocked");
-        assert!(doc.can_add_spreads(doc.spread_step()));
+        assert!(!doc.can_remove_spreads(doc.spreads_to_remove()), "at the minimum, removal is blocked");
+        assert!(doc.can_add_spreads(doc.spreads_to_add()));
 
         doc.page_rule_max = 16;
-        assert!(!doc.can_add_spreads(doc.spread_step()), "at the maximum, adding is blocked");
+        assert!(!doc.can_add_spreads(doc.spreads_to_add()), "at the maximum, adding is blocked");
+    }
+
+    /// CEWE-style rules (multiple of 4): Add and Remove step two spreads, and
+    /// one spread from a count off the multiple.
+    #[test]
+    fn page_count_multiple_steps_back_onto_the_multiple() {
+        let mut doc = doc_single_frame(None);
+        doc.page_rule_min = 4;
+        doc.page_rule_multiple = 4;
+        assert_eq!(doc.enforce_page_count_rules(), 1, "2 → 4 pages");
+        assert_eq!((doc.spreads_to_add(), doc.spreads_to_remove()), (2, 2));
+        doc.add_spread(); // 6 pages: off the multiple
+        assert_eq!((doc.spreads_to_add(), doc.spreads_to_remove()), (1, 1));
+        doc.page_rule_multiple = 2;
+        assert_eq!((doc.spreads_to_add(), doc.spreads_to_remove()), (1, 1));
     }
 
     /// Crop marks are opt-in: the default export must not contain the mark

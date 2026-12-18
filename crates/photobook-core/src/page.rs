@@ -314,6 +314,11 @@ pub struct PhotobookDocument {
     /// catalog); empty = custom settings. Drives preflight rules.
     #[serde(default)]
     pub print_spec_id: String,
+    /// CEWE product (`CeweProduct::product`, e.g. "ALB15") chosen for a CEWE
+    /// preset: its page limits become the page-count rules and the CEWE
+    /// export preselects it. Empty = the format's default book.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cewe_product: String,
     /// Export the cover as two single pages — front cover first, back cover
     /// last — instead of one wraparound spread. For shops (e.g. Peecho) that
     /// compute the spine themselves and want one PDF of single pages.
@@ -362,6 +367,7 @@ impl PhotobookDocument {
             export_body_pages: false,
             cover_wrap_mm: 0.0,
             print_spec_id: String::new(),
+            cewe_product: String::new(),
             export_cover_pages: false,
             page_rule_min: 0,
             page_rule_max: 0,
@@ -430,6 +436,25 @@ impl PhotobookDocument {
         } else {
             1
         }
+    }
+
+    /// Content spreads one Add inserts: up to the next interior page count on
+    /// the spec's multiple, so a whole step from a count already on it and
+    /// less from one that isn't (a book made before the rule).
+    pub fn spreads_to_add(&self) -> usize {
+        let m = self.page_rule_multiple;
+        if m <= 2 { return 1; }
+        let pages = self.interior_page_count();
+        ((m - pages % m) / 2).max(1) as usize
+    }
+
+    /// Content spreads one Remove takes out: down to the previous interior
+    /// page count on the spec's multiple (see `spreads_to_add`).
+    pub fn spreads_to_remove(&self) -> usize {
+        let m = self.page_rule_multiple;
+        if m <= 2 { return 1; }
+        let rest = self.interior_page_count() % m;
+        ((if rest == 0 { m } else { rest }) / 2).max(1) as usize
     }
 
     /// True if `step` more content spreads would stay within the spec's

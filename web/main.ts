@@ -13,9 +13,9 @@ import { confirmDialog, type ConfirmButton } from './utils.js';
 import { idleMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setMarginAutoBorder, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
 import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, getBoxModel, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, importSpreads, type PageLayoutRequest} from './wasm-bridge.js';
-import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets, ImageTarget } from './types.js';
+import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets, ImageTarget, PreflightRules } from './types.js';
 import { isSinglePageKind } from './types.js';
-import { getPrintShopSpec, printShopOptionsHtml, DEFAULT_PREFLIGHT_RULES } from './print-shop-specs.js';
+import { getPrintShopSpec, printShopOptionsHtml, specRules } from './print-shop-specs.js';
 import { OuterMarginDialog } from './outer-margin-dialog.js';
 import { InnerGapDialog } from './inner-gap-dialog.js';
 import { MarginEditDialog, type MarginEditSettings } from './margin-edit-dialog.js';
@@ -251,30 +251,59 @@ function projectPhotoMeta(): PhotoMetaMap | undefined {
 }
 
 let _photoMetaRunning = false;
+let _photoMetaAgain = false;
 
 /** Read byte size, pixel size and capture time of every used photo that is
  *  available and not read yet this session, two at a time in the background;
- *  new details reach the project file with the next autosave. */
+ *  new details reach the project file with the next autosave. The pixel sizes
+ *  also go to the editor for the low-DPI badges and preflight. */
 async function refreshPhotoMeta(): Promise<void> {
-  if (_photoMetaRunning) return;
+  if (_photoMetaRunning) { _photoMetaAgain = true; return; }
   _photoMetaRunning = true;
   const rev = photoMeta.revision;
+  let sized = 0;
   try {
-    const available = new Set(sidebar.loadedImageIds());
-    const ids = [...getUsedImageIds(editor)].filter(id => available.has(id) && !photoMeta.isChecked(id));
-    let next = 0;
-    const run = async (): Promise<void> => {
-      while (next < ids.length) {
-        const id = ids[next++];
-        const meta = await sidebar.readPhotoMeta(id).catch(() => null);
-        if (meta) photoMeta.record(id, meta);
-      }
-    };
-    await Promise.all([run(), run()]);
+    do {
+      _photoMetaAgain = false;
+      const available = new Set(sidebar.loadedImageIds());
+      const ids = [...getUsedImageIds(editor)].filter(id => available.has(id) && !photoMeta.isChecked(id));
+      let next = 0;
+      const run = async (): Promise<void> => {
+        while (next < ids.length) {
+          const id = ids[next++];
+          const meta = await sidebar.readPhotoMeta(id).catch(() => null);
+          if (!meta) continue;
+          photoMeta.record(id, meta);
+          if (meta.width && meta.height) {
+            editor.register_image_size(id, meta.width, meta.height);
+            sized++;
+          }
+        }
+      };
+      await Promise.all([run(), run()]);
+    } while (_photoMetaAgain); // photos that became available during the run
   } finally {
     _photoMetaRunning = false;
   }
+  if (sized > 0) renderer.draw(editor, overlays); // low-DPI badges; not a document change
   if (photoMeta.revision !== rev) scheduleAutosave();
+}
+
+/** Give the editor the pixel sizes the project file remembers for its
+ *  photos, so low-DPI badges and preflight work before the photos are read
+ *  (or even linked). Reading a photo replaces its size (refreshPhotoMeta). */
+function registerRememberedImageSizes(): void {
+  for (const id of getUsedImageIds(editor)) {
+    const m = photoMeta.get(id);
+    if (m?.width && m.height) editor.register_image_size(id, m.width, m.height);
+  }
+}
+
+/** Before preflight: the pixel size of every available used photo, so no
+ *  low-DPI photo is missed because its size wasn't read yet. */
+async function ensureUsedImageSizes(): Promise<void> {
+  const available = new Set(sidebar.loadedImageIds());
+  await registerImageSizes([...getUsedImageIds(editor)].filter(id => available.has(id)));
 }
 
 /** Autosave to the project file, if the permission is still granted (no
@@ -944,7 +973,28 @@ function currentProjectSettings(): ProjectSettingsData {
     export_cover_pages: exportSettings.cover_pages,
     cover_wrap_mm:      exportSettings.cover_wrap_mm,
     print_spec_id:      editor.get_print_spec_id(),
+    cewe_product:       editor.get_cewe_product(),
   };
+}
+
+/** The rules the project is held to: its preset's, with a CEWE preset's page
+ *  limits from the chosen book (`specRules`). */
+function projectRules(): PreflightRules {
+  return specRules(getPrintShopSpec(editor.get_print_spec_id()), editor.get_cewe_product());
+}
+
+/** Install the project's page-count rules; this may append blank spreads to
+ *  reach the minimum and multiple. */
+function installPageRules(): void {
+  const r = projectRules();
+  editor.set_page_count_rules(r.min_interior_pages, r.max_interior_pages, r.page_count_multiple_of);
+}
+
+/** Bring a loaded project's stored page-count rules up to date with its
+ *  preset (e.g. CEWE's 4-page step), without adding spreads. */
+function refreshPageRules(): void {
+  const r = projectRules();
+  editor.update_page_count_rules(r.min_interior_pages, r.max_interior_pages, r.page_count_multiple_of);
 }
 
 /** "Adjust background" mode: canvas drags and wheel act on the background
@@ -1069,14 +1119,8 @@ function wireRightSidebar() {
         data.cover_wrap_mm,
       );
       editor.set_print_spec_id(data.print_spec_id);
-      // Install the spec's page-count rules; this may append blank spreads
-      // to satisfy the shop's minimum page count.
-      const specRules = getPrintShopSpec(data.print_spec_id)?.rules;
-      editor.set_page_count_rules(
-        specRules?.min_interior_pages ?? 0,
-        specRules?.max_interior_pages ?? 0,
-        specRules?.page_count_multiple_of ?? 0,
-      );
+      editor.set_cewe_product(data.cewe_product);
+      installPageRules();
       refreshOrderButton();
       redraw();
     },
@@ -1448,7 +1492,7 @@ function spreadDeleteBlockReason(): string | null {
   if (!editor.can_remove_page(footer.currentIdx)) {
     // Determine whether the print-shop spec or the structural minimum is binding.
     const spec = getPrintShopSpec(editor.get_print_spec_id());
-    const specMinPages = spec?.rules.min_interior_pages ?? 0;
+    const specMinPages = projectRules().min_interior_pages;
     const structuralMin = editor.get_endpapers() ? 2 : 1;
     if (specMinPages > 0 && specMinPages > structuralMin * 2) {
       return `This spread cannot be deleted — "${spec!.name}" requires at least ${specMinPages} interior pages.`;
@@ -2351,6 +2395,7 @@ async function runOpenProject(file?: FileSystemFileHandle): Promise<boolean> {
     }
     return false;
   }
+  refreshPageRules(); // before the baseline: not an unsaved change
   photoMeta.reset(result.file.photos);
   setProjectFile(result.handle, editor.save_state(), result.name);
   await afterProjectLoaded(result.handle);
@@ -2463,6 +2508,7 @@ async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<vo
   refreshBoxModel();
   checkMissingFonts();
   refreshOrderButton();
+  registerRememberedImageSizes();
   redraw();
 
   const t0 = performance.now();
@@ -2515,6 +2561,7 @@ async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<vo
     const loaded = new Set(sidebar.loadedImageIds(false));
     if (usedIds.some(id => loaded.has(id) && !extraFolderOf(id, extraFolders))) linkProjectFolder();
   }
+  void refreshPhotoMeta(); // pixel sizes of the photos found (low-DPI badges)
 }
 
 // ---------------------------------------------------------------------------
@@ -2549,6 +2596,7 @@ const importSpreadsDialog = new ImportSpreadsDialog({
       const to = photos.renames[id] ?? id;
       return imported.has(to) ? to : null;
     });
+    registerRememberedImageSizes();
     commit();
     showToast(`Imported ${res.count} spread${res.count === 1 ? '' : 's'} from “${source.name}”.`);
     for (const w of res.warnings) showToast(w, 'info', 8000);
@@ -2710,9 +2758,8 @@ document.getElementById('btn-distribute-h')!.addEventListener('click', () => {
 
 /** PDF export: preflight, then generate + download (toolbar progress bar). */
 async function runPdfExport(): Promise<void> {
-  const spec = getPrintShopSpec(editor.get_print_spec_id());
-  const rules = spec?.rules ?? DEFAULT_PREFLIGHT_RULES;
-  const issues = getPreflightReport(editor, rules);
+  await ensureUsedImageSizes();
+  const issues = getPreflightReport(editor, projectRules());
   if (issues.length > 0 && !(await showPreflightDialog(issues))) return;
   // Export and ordering share the worker — one at a time.
   const orderBtn = document.getElementById('btn-order-book') as HTMLButtonElement;
@@ -2752,6 +2799,7 @@ const orderDialog = new OrderDialog({
  *  to clear the preset. */
 function applyShopPreset(specId: string): void {
   const spec = getPrintShopSpec(specId);
+  editor.set_cewe_product('');
   if (!spec) { editor.set_print_spec_id(''); editor.set_page_count_rules(0, 0, 0); return; }
   const d = { ...currentProjectSettings(), ...spec.settings };
   editor.set_page_settings(d.page_width_mm, d.page_height_mm, d.bleed_mm, d.safe_zone_mm,
@@ -2760,7 +2808,7 @@ function applyShopPreset(specId: string): void {
     d.export_body_pages, d.export_cover_pages, d.cover_wrap_mm);
   if (typeof spec.settings.endpapers === 'boolean') editor.set_endpapers(spec.settings.endpapers);
   editor.set_print_spec_id(specId);
-  editor.set_page_count_rules(spec.rules.min_interior_pages, spec.rules.max_interior_pages, spec.rules.page_count_multiple_of);
+  installPageRules();
 }
 
 /** Keep the Order Book tooltip in sync with the selected preset. The button
@@ -2781,7 +2829,8 @@ document.getElementById('btn-order-book')!.addEventListener('click', async () =>
     showToast('Choose a print shop under Project Settings → Print shop preset to order a printed book.', 'info');
     return;
   }
-  const issues = getPreflightReport(editor, spec.rules);
+  await ensureUsedImageSizes();
+  const issues = getPreflightReport(editor, projectRules());
   // Errors block ordering outright — a paid order of a rejectable file
   // isn't recoverable the way a downloaded PDF is.
   if (issues.length > 0 && !(await showPreflightDialog(issues, {
@@ -3107,6 +3156,7 @@ refreshOrderButton();
           s.spine_mm_per_page, s.spine_min_mm, s.print_dpi);
       }
       editor.set_print_spec_id('');
+      editor.set_cewe_product('');
       editor.set_page_count_rules(0, 0, 0);
     }
     photoMeta.reset();
@@ -3147,6 +3197,7 @@ refreshOrderButton();
         showToast('Could not restore the previous session.', 'error');
         return;
       }
+      refreshPageRules();
       photoMeta.reset(saved.photos);
       // Keep saving to the file the session was using; whether the file
       // matches the restored state is unknown, so it starts as unsaved.

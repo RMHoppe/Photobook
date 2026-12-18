@@ -48,7 +48,7 @@ Drag a spread thumbnail in the footer to a new position to reorder it. Cover spr
 
 ## Deleting spreads
 
-Click the **− Spread** button in the footer, or select a spread in the footer and press **Delete**. A confirmation dialog appears. Cover spreads cannot be deleted, and at least one content spread must remain (two if endpapers are enabled). A print-shop preset may require more — see [Exporting to PDF](export-pdf.md#export-options).
+Click the **− Spread** button in the footer, or select a spread in the footer and press **Delete**. A confirmation dialog appears. Cover spreads cannot be deleted, and at least one content spread must remain (two if endpapers are enabled). A print-shop preset may require more — see [Exporting to PDF](export-pdf.md#export-options). Some presets also want the page count in steps (CEWE: 4 pages), so **+ Spread** inserts two spreads and deleting a spread also removes the last spread of the book.
 
 ## Spread settings
 

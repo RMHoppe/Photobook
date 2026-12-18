@@ -11,7 +11,7 @@
 // real shop specs as shops are onboarded.
 
 import type { PrintShopSpec, PreflightRules } from './types.js';
-import { CEWE_FORMATS, CEWE_PRODUCTS } from './cewe-catalog.js';
+import { CEWE_FORMATS, CEWE_PRODUCTS, defaultCeweProduct, getCeweProduct, type CeweProduct } from './cewe-catalog.js';
 import { PEECHO_OFFERINGS, peechoSizes, type PeechoCategory } from './pod/peecho-catalog.js';
 
 /** Rules used when no preset is selected: only warn about very low DPI. */
@@ -171,7 +171,9 @@ export const PRINT_SHOP_SPECS: PrintShopSpec[] = [
   // catalogue; CEWE books start on a right-hand page opposite the inside
   // cover and end on a left-hand one, which is the endpapers option. CEWE
   // counts the pages between the inside covers: interior pages − 2 here
-  // (26 minimum; the export pads to CEWE's 4-page steps with blank pages).
+  // (26 minimum, in steps of 4). The page limits differ per book (cover and
+  // paper), so the rules here span the format; `specRules` narrows them to
+  // the book chosen in Project Settings.
   ...CEWE_FORMATS.map((f): PrintShopSpec => {
     const products = CEWE_PRODUCTS.filter(p => p.format === f.id);
     const p = products[0];
@@ -196,7 +198,7 @@ export const PRINT_SHOP_SPECS: PrintShopSpec[] = [
         min_effective_dpi: 150,  // CEWE flags photos below ~120–210 dpi
         min_interior_pages: Math.min(...products.map(q => q.minPages)) + 2,
         max_interior_pages: Math.max(...products.map(q => q.maxPages)) + 2,
-        page_count_multiple_of: 2,
+        page_count_multiple_of: 4,  // CEWE's page step (26 + 2 = 28, 32, …)
         check_gutter: true,      // most CEWE formats are glued
       },
     };
@@ -218,4 +220,23 @@ export function printShopOptionsHtml(): string {
 
 export function getPrintShopSpec(id: string): PrintShopSpec | undefined {
   return PRINT_SHOP_SPECS.find(s => s.id === id);
+}
+
+/** The CEWE book a project with a CEWE preset is made for: `product` (the
+ *  document's `cewe_product`) when it is of the preset's format, else the
+ *  format's default book. Undefined for other presets. */
+export function ceweProductFor(spec: PrintShopSpec | undefined, product: string): CeweProduct | undefined {
+  if (!spec?.cewe) return undefined;
+  const chosen = getCeweProduct(product);
+  return chosen?.format === spec.cewe.format ? chosen : defaultCeweProduct(spec.cewe.format);
+}
+
+/** The rules a project is held to: its preset's (the defaults without one),
+ *  with a CEWE preset's page limits taken from the chosen book. CEWE counts
+ *  the pages between the inside covers, two fewer than the interior pages. */
+export function specRules(spec: PrintShopSpec | undefined, ceweProduct: string): PreflightRules {
+  if (!spec) return DEFAULT_PREFLIGHT_RULES;
+  const book = ceweProductFor(spec, ceweProduct);
+  if (!book) return spec.rules;
+  return { ...spec.rules, min_interior_pages: book.minPages + 2, max_interior_pages: book.maxPages + 2 };
 }

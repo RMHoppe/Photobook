@@ -653,6 +653,9 @@ export interface ProjectSettingsData {
   cover_wrap_mm: number;
   /** Selected print-shop preset id ('' = custom). */
   print_spec_id: string;
+  /** CEWE book chosen for a CEWE preset (`CeweProduct.product`; '' = the
+   *  format's default). Its page limits are the project's page-count rules. */
+  cewe_product: string;
 }
 
 /** Export-related document settings, returned by get_export_settings(). */
@@ -718,7 +721,7 @@ export interface PrintShopSpec {
   id: string;
   name: string;
   /** Settings applied when the preset is selected (only the listed keys). */
-  settings: Partial<Omit<ProjectSettingsData, 'print_spec_id'>>;
+  settings: Partial<Omit<ProjectSettingsData, 'print_spec_id' | 'cewe_product'>>;
   rules: PreflightRules;
   /** Optional print-on-demand ordering hookup (see web/pod/registry.ts).
    *  Absent = the spec is download-only. */
