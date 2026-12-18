@@ -5,8 +5,11 @@
 //
 // The "document" field is the raw output of editor.save_state() (a PhotobookDocument).
 // Image data is NOT embedded — images must be re-linked via the image folder picker.
+// The optional "photos" field holds each photo's byte size, pixel size and
+// capture time (photo-meta.ts), so the re-link can tell photos apart.
 
 import type { PhotobookEditor } from './pkg/photobook_core.js';
+import type { PhotoMetaMap } from './photo-meta.js';
 import { downloadBlob, isCancelled } from './utils.js';
 
 export interface SaveFile {
@@ -14,6 +17,8 @@ export interface SaveFile {
   version: 1;
   saved: string;
   document: unknown;
+  /** What is known about each photo besides its id; absent in older files. */
+  photos?: PhotoMetaMap;
 }
 
 /** A file the browser lets us write again without a picker (File System
@@ -42,13 +47,15 @@ function baseName(filename: string): string {
   return filename.replace(/\.(photobook|json)$/i, '') || 'project';
 }
 
-/** The `.photobook` envelope around a document (`editor.save_state()` JSON). */
-export function serializeProject(documentJson: string): string {
+/** The `.photobook` envelope around a document (`editor.save_state()` JSON)
+ *  and its photos' details. */
+export function serializeProject(documentJson: string, photos?: PhotoMetaMap): string {
   const envelope: SaveFile = {
     format: 'photobook',
     version: 1,
     saved: new Date().toISOString(),
     document: JSON.parse(documentJson),
+    ...(photos ? { photos } : {}),
   };
   return JSON.stringify(envelope, null, 2);
 }
@@ -81,9 +88,9 @@ export function canWriteFiles(): boolean {
 
 /** Save a document (`editor.save_state()` JSON) under a new file: the save
  *  picker, or a download where the API is missing. */
-export async function saveProject(documentJson: string, name = 'project'): Promise<SaveResult> {
+export async function saveProject(documentJson: string, name = 'project', photos?: PhotoMetaMap): Promise<SaveResult> {
   const filename = name.trim() || 'project';
-  const content = serializeProject(documentJson);
+  const content = serializeProject(documentJson, photos);
 
   if (canWriteFiles()) {
     try {

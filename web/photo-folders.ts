@@ -9,6 +9,7 @@
 // (`findInExtraFolders`). Desktop projects name photos by absolute path and
 // need none of this.
 
+import { imagePathKey } from './constants.js';
 import { desktopChildPath, imageHandlesForIds, isAbsoluteImageId } from './desktop.js';
 import type { ExtraPhotoFolder } from './persist.js';
 
@@ -38,16 +39,19 @@ export interface SourcePhotos {
 
 /** The file at `path` ("/"-separated) below `dir`, or null. */
 async function fileAt(dir: FileSystemDirectoryHandle, path: string): Promise<FileSystemFileHandle | null> {
-  const segs = path.split('/').filter(Boolean);
-  const name = segs.pop();
-  if (!name) return null;
-  try {
-    let d = dir;
-    for (const s of segs) d = await d.getDirectoryHandle(s);
-    return await d.getFileHandle(name);
-  } catch {
-    return null;
+  // As written, then composed, then decomposed: a path from a Mac project is
+  // often decomposed ("u" + U+0308) where Windows lists the name composed.
+  for (const form of new Set([path, imagePathKey(path), path.normalize('NFD')])) {
+    const segs = form.split('/').filter(Boolean);
+    const name = segs.pop();
+    if (!name) return null;
+    try {
+      let d = dir;
+      for (const s of segs) d = await d.getDirectoryHandle(s);
+      return await d.getFileHandle(name);
+    } catch { /* next form */ }
   }
+  return null;
 }
 
 function sameEntry(a: FileSystemDirectoryHandle, b: FileSystemDirectoryHandle | null): Promise<boolean> {

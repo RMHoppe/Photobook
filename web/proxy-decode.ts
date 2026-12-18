@@ -22,7 +22,8 @@
 // the one place where a format chooses its small-proxy source.
 
 import { PROXY_QUALITY } from './constants.js';
-import { decodeHeic, encodeJpeg, heicThumbnailFile, isHeicBlob, type HeicDecodeOptions } from './heic.js';
+import { jpegOrientation } from './exif.js';
+import { decodeHeic, encodeJpeg, heicThumbnailFile, heifInfo, isHeic, isHeicBlob, type HeicDecodeOptions } from './heic.js';
 
 /** Decode `blob` to a bitmap no larger than `maxSide` × `maxSide`. */
 export async function decodeProxy(blob: Blob, maxSide: number): Promise<ImageBitmap> {
@@ -185,4 +186,27 @@ export function headerDims(dv: DataView): [number, number] | null {
 
 function valid(w: number, h: number): [number, number] | null {
   return w > 0 && h > 0 ? [w, h] : null;
+}
+
+/** Header bytes searched for the frame size; covers large JPEG APPn
+ *  segments and a HEIC's `meta` box. */
+const DIMS_HEAD_BYTES = 256 * 1024;
+
+/** A JPEG's displayed [width, height] from its header and EXIF orientation,
+ *  a HEIC's from its boxes (crop and rotation applied), or null for other
+ *  formats (and unreadable headers). */
+export async function headerDisplayDims(blob: Blob): Promise<[number, number] | null> {
+  try {
+    const dv = new DataView(await blob.slice(0, DIMS_HEAD_BYTES).arrayBuffer());
+    if (isHeic(dv)) {
+      const info = heifInfo(dv);
+      return info && info.width > 0 && info.height > 0 ? [info.width, info.height] : null;
+    }
+    if (dv.byteLength < 2 || dv.getUint16(0) !== 0xFFD8) return null;
+    const dims = headerDims(dv);
+    if (!dims) return null;
+    return jpegOrientation(dv) >= 5 ? [dims[1], dims[0]] : dims;
+  } catch {
+    return null;
+  }
 }

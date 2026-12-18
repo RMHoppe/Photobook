@@ -35,6 +35,8 @@ export interface ImportSource {
   name: string;
   /** The source project's photo folders this browser remembers. */
   folders: PhotoFolders;
+  /** The source file's `photos` (photo-meta.ts), as read. */
+  photos?: unknown;
 }
 
 type InsertWhere = 'after' | 'start' | 'end';

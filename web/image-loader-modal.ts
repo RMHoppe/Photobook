@@ -1,5 +1,6 @@
 // image-loader-modal.ts — Modal for locating project images on project open.
-import { imageName, isImageName } from './constants.js';
+import { imageName, imagePathKey, isImageName } from './constants.js';
+import { FileFacts, findRenamed, photoMeta, pickPhoto } from './photo-meta.js';
 import { pickFolder } from './utils.js';
 //
 // Workflow:
@@ -8,7 +9,9 @@ import { pickFolder } from './utils.js';
 //   3. Each file is matched to a needed ID: exact relative-path match first,
 //      then the longest matching end of the ID's path (IDs that are absolute
 //      paths, saved by the desktop app, with "/" or "\" separators), then the
-//      file name (case-insensitive).
+//      file name (case-insensitive), checked against the photo's saved size
+//      and capture time when the project has them, then those alone (a
+//      renamed photo). Paths and names compare in Unicode NFC.
 //   4. Matched files (handles or Files, not read here) are passed to
 //      onImagesFound in one batch; the caller makes them available, and they
 //      are read only when a page, thumbnail or export needs them.
@@ -21,19 +24,81 @@ function idSegments(id: string): string[] {
   return id.split(/[\\/]/).filter(Boolean);
 }
 
-/** The file for a needed ID among a scanned folder's files: the same path
- *  below the folder, else the longest end of the ID's path found there (an
- *  absolute path from the desktop app, or a sub-folder of the original
- *  folder), else the file name. */
-function lookupId<T>(id: string, byPath: Map<string, T>, byName: Map<string, T>): T | null {
-  const exact = byPath.get(id);
-  if (exact) return exact;
-  const segs = idSegments(id);
-  for (let k = segs.length - 1; k >= 2; k--) {
-    const hit = byPath.get(segs.slice(-k).join('/'));
-    if (hit) return hit;
+/** Map keys for a scanned file: its folder-relative path, its file name.
+ *  Unicode NFC (imagePathKey), so a Mac's decomposed "ü" matches. */
+const pathKey = (path: string): string => imagePathKey(path);
+const nameKey = (path: string): string => imagePathKey(imageName(path)).toLowerCase();
+
+/** Files read at once while collecting byte sizes for renamed photos. */
+const SIZE_CONCURRENCY = 16;
+
+/** A scanned folder's photo files, for finding the project's photos in it. */
+class ScannedFolder<T extends FileSystemFileHandle | File> {
+  private byPath = new Map<string, T>();
+  /** Every file of a name, in path order. */
+  private byName = new Map<string, T[]>();
+  private facts = new Map<T, FileFacts>();
+  private bySize: Promise<Map<number, T[]>> | null = null;
+
+  /** `files` as [folder-relative path, file], sorted by path. */
+  constructor(private readonly files: ReadonlyArray<readonly [string, T]>) {
+    for (const [path, f] of files) {
+      this.byPath.set(pathKey(path), f);
+      const key = nameKey(path);
+      const list = this.byName.get(key);
+      if (list) list.push(f); else this.byName.set(key, [f]);
+    }
   }
-  return byName.get(imageName(id).toLowerCase()) ?? null;
+
+  private factsOf = (f: T): FileFacts => {
+    let facts = this.facts.get(f);
+    if (!facts) { facts = new FileFacts(f); this.facts.set(f, facts); }
+    return facts;
+  };
+
+  /** The file for a needed ID: the same path below the folder, else the
+   *  longest end of the ID's path found there (an absolute path from the
+   *  desktop app, or a sub-folder of the original folder), else a file of
+   *  that name. With the photo's saved details (photo-meta.ts) the name
+   *  match takes the file that fits them and skips different photos, and a
+   *  photo with no name match is looked for by byte size and capture time
+   *  (renamed). Without, the first file of that name in path order. */
+  async find(id: string): Promise<T | null> {
+    const key = pathKey(id);
+    const exact = this.byPath.get(key);
+    if (exact) return exact;
+    const segs = idSegments(key);
+    for (let k = segs.length - 1; k >= 2; k--) {
+      const hit = this.byPath.get(segs.slice(-k).join('/'));
+      if (hit) return hit;
+    }
+    const named = this.byName.get(nameKey(key)) ?? [];
+    const meta = photoMeta.get(id);
+    if (!meta) return named[0] ?? null;
+    const picked = await pickPhoto(meta, named, this.factsOf);
+    if (picked || meta.bytes === undefined || !(meta.taken || meta.width)) return picked;
+    const sameSize = (await this.sizes()).get(meta.bytes) ?? [];
+    return findRenamed(meta, sameSize.filter(f => !named.includes(f)), this.factsOf);
+  }
+
+  /** Files by byte size, read once (only when a photo wasn't found by name). */
+  private sizes(): Promise<Map<number, T[]>> {
+    return this.bySize ??= (async () => {
+      const out = new Map<number, T[]>();
+      let next = 0;
+      const run = async (): Promise<void> => {
+        while (next < this.files.length) {
+          const f = this.files[next++][1];
+          const bytes = await this.factsOf(f).bytes();
+          if (bytes === null) continue;
+          const list = out.get(bytes);
+          if (list) list.push(f); else out.set(bytes, [f]);
+        }
+      };
+      await Promise.all(Array.from({ length: SIZE_CONCURRENCY }, run));
+      return out;
+    })();
+  }
 }
 
 export type ImagesFoundCallback = (found: Map<string, FileSystemFileHandle | File>) => void;
@@ -189,14 +254,7 @@ export class ImageLoaderModal {
     // Sorted, so which of two same-named files a name match takes doesn't
     // depend on the order the folders were listed in.
     files.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    const byPath = new Map<string, FileSystemFileHandle>();
-    const byName = new Map<string, FileSystemFileHandle>();
-    for (const [path, fh] of files) {
-      byPath.set(path, fh);
-      const key = imageName(path).toLowerCase();
-      if (!byName.has(key)) byName.set(key, fh);
-    }
-    const linked = this._matchAndLink((id) => lookupId(id, byPath, byName));
+    const linked = await this._matchAndLink(new ScannedFolder(files));
     console.info(`[images] scanned ${files.length} photos in “${dirHandle.name}” and linked ${linked} in ${Math.round(performance.now() - t0)} ms`);
   }
 
@@ -207,28 +265,25 @@ export class ImageLoaderModal {
 
     void this._onFilePicked?.(files);
 
-    // Build lookup tables from FileList, stripping the root folder prefix.
-    const byPath = new Map<string, File>();
-    const byName = new Map<string, File>();
+    // The images below the picked folder, by path without the root folder's name.
+    const found: Array<[string, File]> = [];
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       if (!isImageName(file.name)) continue;
-      const relPath   = file.webkitRelativePath;
-      const prefixLen = relPath.indexOf('/') + 1;
-      byPath.set(relPath.slice(prefixLen), file);
-      const key = file.name.toLowerCase();
-      if (!byName.has(key)) byName.set(key, file);
+      const relPath = file.webkitRelativePath;
+      found.push([relPath.slice(relPath.indexOf('/') + 1), file]);
     }
-
-    this._matchAndLink((id) => lookupId(id, byPath, byName));
+    found.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    await this._matchAndLink(new ScannedFolder(found));
   }
 
-  /** Link every pending image found by `lookup` in one batch; returns how
+  /** Link every pending image found in `folder` in one batch; returns how
    *  many were found. */
-  private _matchAndLink(lookup: (id: string) => FileSystemFileHandle | File | null): number {
+  private async _matchAndLink<T extends FileSystemFileHandle | File>(folder: ScannedFolder<T>): Promise<number> {
+    this.statusEl.textContent = 'Matching photos…';
     const found = new Map<string, FileSystemFileHandle | File>();
-    for (const id of this._pending) {
-      const entry = lookup(id);
+    for (const id of [...this._pending]) {
+      const entry = await folder.find(id).catch(() => null);
       if (entry) found.set(id, entry);
     }
     if (found.size > 0) {

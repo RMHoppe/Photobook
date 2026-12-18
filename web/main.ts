@@ -35,6 +35,7 @@ import { connectDesktop, desktop, droppedImageId, imageHandlesForIds, showDeskto
 import { getOrderTarget } from './pod/registry.js';
 import { PAGE_FORMAT_GROUPS } from './sidebar-project-settings.js';
 import { ImageLoaderModal } from './image-loader-modal.js';
+import { photoMeta, type PhotoMetaMap } from './photo-meta.js';
 import { RandomizeDialog } from './randomize-dialog.js';
 import { RandomizeLayoutDialog } from './randomize-layout-dialog.js';
 import { showToast } from './toast.js';
@@ -167,6 +168,8 @@ function commit(): void {
 // ---------------------------------------------------------------------------
 
 let _lastAutosaveJson = '';
+/** photoMeta.revision of the last autosave record. */
+let _lastAutosaveMetaRev = -1;
 let _autosaveTimer: number | undefined;
 /** Project name: the last saved or opened file's name without extension. */
 let lastSaveName = 'project';
@@ -179,6 +182,10 @@ let projectFile: FileSystemFileHandle | null = null;
 /** The document as last written to a file or read from one. null = unknown
  *  (a restored session), which counts as unsaved. */
 let savedJson: string | null = null;
+/** photoMeta.revision last written to the project file (or read from it).
+ *  New photo details are written with the next autosave but don't count as
+ *  unsaved changes: they describe the photo files, not the book. */
+let savedMetaRev = -1;
 /** Set when the file can't be written without a user gesture (permission
  *  lapsed after a reload) or the last write failed; Save resumes it. */
 let fileAutosavePaused = false;
@@ -225,21 +232,57 @@ function scheduleAutosave(): void {
 function flushAutosave(): void {
   clearTimeout(_autosaveTimer);
   const json = editor.save_state();
-  if (json !== _lastAutosaveJson) {
+  if (json !== _lastAutosaveJson || photoMeta.revision !== _lastAutosaveMetaRev) {
     _lastAutosaveJson = json;
-    void writeAutosave(json, projectNamed ? lastSaveName : '', projectFile);
+    _lastAutosaveMetaRev = photoMeta.revision;
+    void writeAutosave(json, projectNamed ? lastSaveName : '', projectFile, projectPhotoMeta());
   }
-  if (projectFile && autosaveToFileEnabled() && !fileAutosavePaused && json !== savedJson) {
-    void autosaveFile(projectFile);
+  if (projectFile && autosaveToFileEnabled() && !fileAutosavePaused
+      && (json !== savedJson || photoMeta.revision !== savedMetaRev)) {
+    void autosaveFile(projectFile, json === savedJson);
   }
   updateSaveStatus(json);
+  void refreshPhotoMeta();
+}
+
+/** The `photos` field for the project's used photos (photo-meta.ts). */
+function projectPhotoMeta(): PhotoMetaMap | undefined {
+  return photoMeta.forIds(getUsedImageIds(editor));
+}
+
+let _photoMetaRunning = false;
+
+/** Read byte size, pixel size and capture time of every used photo that is
+ *  available and not read yet this session, two at a time in the background;
+ *  new details reach the project file with the next autosave. */
+async function refreshPhotoMeta(): Promise<void> {
+  if (_photoMetaRunning) return;
+  _photoMetaRunning = true;
+  const rev = photoMeta.revision;
+  try {
+    const available = new Set(sidebar.loadedImageIds());
+    const ids = [...getUsedImageIds(editor)].filter(id => available.has(id) && !photoMeta.isChecked(id));
+    let next = 0;
+    const run = async (): Promise<void> => {
+      while (next < ids.length) {
+        const id = ids[next++];
+        const meta = await sidebar.readPhotoMeta(id).catch(() => null);
+        if (meta) photoMeta.record(id, meta);
+      }
+    };
+    await Promise.all([run(), run()]);
+  } finally {
+    _photoMetaRunning = false;
+  }
+  if (photoMeta.revision !== rev) scheduleAutosave();
 }
 
 /** Autosave to the project file, if the permission is still granted (no
- *  prompt: autosave runs outside user gestures). */
-async function autosaveFile(file: FileSystemFileHandle): Promise<void> {
+ *  prompt: autosave runs outside user gestures). Only new photo details
+ *  (`metaOnly`) wait quietly for a write that has permission. */
+async function autosaveFile(file: FileSystemFileHandle, metaOnly = false): Promise<void> {
   if (!(await filePermission(file, false))) {
-    if (file === projectFile) {
+    if (file === projectFile && !metaOnly) {
       fileAutosavePaused = true;
       updateSaveStatus();
       askWritePermissionOnNextGesture(file);
@@ -279,10 +322,11 @@ function writeToFile(file: FileSystemFileHandle, quiet: boolean): Promise<boolea
   const run = _fileWrites.then(async () => {
     if (file !== projectFile) return false;
     const json = editor.save_state();
-    if (quiet && json === savedJson) return true; // an earlier queued write covered it
+    const metaRev = photoMeta.revision;
+    if (quiet && json === savedJson && metaRev === savedMetaRev) return true; // an earlier queued write covered it
     try {
-      await writeProjectFile(file, serializeProject(json));
-      if (file === projectFile) { savedJson = json; fileAutosavePaused = false; }
+      await writeProjectFile(file, serializeProject(json, projectPhotoMeta()));
+      if (file === projectFile) { savedJson = json; savedMetaRev = metaRev; fileAutosavePaused = false; }
       return true;
     } catch (e) {
       console.warn('Saving the project file failed:', e);
@@ -352,6 +396,7 @@ function updateSaveStatus(json = editor.save_state()): void {
 function setProjectFile(file: FileSystemFileHandle | null, json: string | null, name: string | null): void {
   projectFile = file;
   savedJson = json;
+  savedMetaRev = json === null ? -1 : photoMeta.revision;
   lastSaveName = name ?? 'project';
   projectNamed = name !== null;
   fileAutosavePaused = false;
@@ -600,7 +645,7 @@ const imageLoader = (() => {
 })();
 renderer.onImageMissing = (id) => imageLoader.request(id, true);
 renderer.standIn = (id) => sidebar.getSmallProxy(id);
-sidebar.onImagesAdded = () => imageLoader.retryFailed();
+sidebar.onImagesAdded = () => { imageLoader.retryFailed(); void refreshPhotoMeta(); };
 
 // ---------------------------------------------------------------------------
 // Recent image folders — remember opened folder handles (IndexedDB) and offer
@@ -2238,7 +2283,7 @@ const saveNameDialog = (() => {
  *  user can rename there), or a download where the browser can't write files. */
 async function saveUnderNewFile(name: string): Promise<void> {
   const json = editor.save_state();
-  const res = await saveProject(json, name);
+  const res = await saveProject(json, name, projectPhotoMeta());
   if (!res.ok) return;
   setProjectFile(res.handle, json, res.name);
   linkProjectFolder();
@@ -2306,6 +2351,7 @@ async function runOpenProject(file?: FileSystemFileHandle): Promise<boolean> {
     }
     return false;
   }
+  photoMeta.reset(result.file.photos);
   setProjectFile(result.handle, editor.save_state(), result.name);
   await afterProjectLoaded(result.handle);
   return true;
@@ -2497,6 +2543,12 @@ const importSpreadsDialog = new ImportSpreadsDialog({
       extraFolders = [...extraFolders, ...added];
       linkProjectFolder();
     }
+    // The source file's photo details, under the ids the photos have here.
+    const imported = new Set(res.image_ids);
+    photoMeta.merge(source.photos, (id) => {
+      const to = photos.renames[id] ?? id;
+      return imported.has(to) ? to : null;
+    });
     commit();
     showToast(`Imported ${res.count} spread${res.count === 1 ? '' : 's'} from “${source.name}”.`);
     for (const w of res.warnings) showToast(w, 'info', 8000);
@@ -2539,7 +2591,7 @@ async function runImportSpreads(): Promise<void> {
     if (await folderPermission(e.folder, true)) extra.push(e);
   }
   const folders = { folder, extra };
-  if (!importSpreadsDialog.open({ documentJson: read.documentJson, name: read.name, folders })) {
+  if (!importSpreadsDialog.open({ documentJson: read.documentJson, name: read.name, folders, photos: read.file.photos })) {
     showToast(`Could not read the spreads of “${read.name}”.`, 'error');
   }
 }
@@ -3004,7 +3056,9 @@ canvasEl.addEventListener('wheel', (e) => {
 // session's autosave isn't overwritten with an empty book while the restore
 // prompt below is still open — only actual changes trigger a write.
 _lastAutosaveJson = editor.save_state();
+_lastAutosaveMetaRev = photoMeta.revision;
 savedJson = _lastAutosaveJson;
+savedMetaRev = photoMeta.revision;
 
 fitCanvas();
 refreshBoxModel();
@@ -3055,7 +3109,9 @@ refreshOrderButton();
       editor.set_print_spec_id('');
       editor.set_page_count_rules(0, 0, 0);
     }
+    photoMeta.reset();
     _lastAutosaveJson = editor.save_state(); // re-baseline so the blank book isn't autosaved as a "change"
+    _lastAutosaveMetaRev = photoMeta.revision;
     setProjectFile(null, _lastAutosaveJson, null);
     extraFolders = [];
     refreshBoxModel();
@@ -3091,6 +3147,7 @@ refreshOrderButton();
         showToast('Could not restore the previous session.', 'error');
         return;
       }
+      photoMeta.reset(saved.photos);
       // Keep saving to the file the session was using; whether the file
       // matches the restored state is unknown, so it starts as unsaved.
       setProjectFile(saved.file ?? null, null, saved.name || null);

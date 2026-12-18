@@ -26,6 +26,7 @@ import {
   CEWE_FORMATS, CEWE_PRODUCTS, defaultCeweProduct, getCeweFormat, getCeweProduct, nearestCeweFormat,
 } from './cewe-catalog.js';
 import { getPrintShopSpec } from './print-shop-specs.js';
+import { photoMeta } from './photo-meta.js';
 import { buildZip, type ZipEntry } from './zip.js';
 import type { ImageFileSource } from './export.js';
 import { showToast } from './toast.js';
@@ -273,6 +274,7 @@ export class ExportDialog {
       const names = packagePhotoNames(sources.map(f => f.id));
       const zipPhotos = new Map<string, Blob>();
       const written = new Map<string, string>();
+      const writtenBytes = new Map<string, number>();
       const failed: string[] = [];
       let converted = 0;
       let done = 0;
@@ -285,6 +287,7 @@ export class ExportDialog {
           if (folder) await folder.write(rel, photo.data);
           else zipPhotos.set(rel, photo.data);
           written.set(f.id, rel);
+          writtenBytes.set(f.id, photo.data.size);
           if (photo.converted) converted++;
         } catch (err) {
           if (isCancelled(err)) throw err;
@@ -296,7 +299,7 @@ export class ExportDialog {
 
       // Photos that did not make it keep their ids, so a re-link can still find them.
       const projectName = `${name}.photobook`;
-      const project = packageProjectFile(saveStateWithImageIds(editor, written));
+      const project = packageProjectFile(saveStateWithImageIds(editor, written), photoMeta.forIds(used, written, writtenBytes));
       let where: string;
       if (folder) {
         await folder.write(projectName, project);

@@ -46,6 +46,15 @@ export function imageName(id: string): string {
   return id.split(/[\\/]/).at(-1) || id;
 }
 
+/** An image id or path in the form to compare it in: Unicode NFC. macOS
+ *  often writes names decomposed ("u" + U+0308 for "ü") while Windows and
+ *  the cloud drives list them composed, so a project made on a Mac names its
+ *  photos differently from the same folder seen elsewhere. Only for matching:
+ *  ids are stored as they came. */
+export function imagePathKey(path: string): string {
+  return path.normalize('NFC');
+}
+
 /** True when `name` has one of IMAGE_EXTS, the formats the app decodes. */
 export function isImageName(name: string): boolean {
   const lower = name.toLowerCase();

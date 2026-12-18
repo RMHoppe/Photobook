@@ -18,6 +18,7 @@ import { desktop } from './desktop.js';
 import { exifForUprightCopy, withExif } from './exif.js';
 import { EXPORT_JPEG_QUALITY, isHeic, readPhotoBytes } from './heic.js';
 import { rememberProjectFolder } from './persist.js';
+import type { PhotoMetaMap } from './photo-meta.js';
 import { serializeProject } from './project-io.js';
 import { readImageSource, type ImageSource } from './types.js';
 import { CancelledError, pickWritableFolder } from './utils.js';
@@ -134,9 +135,10 @@ export async function createPackageFolder(name: string): Promise<PackageFolder |
   };
 }
 
-/** The package's project file: the document with its photos renamed. */
-export function packageProjectFile(documentJson: string): Blob {
-  return new Blob([serializeProject(documentJson)], { type: 'application/json' });
+/** The package's project file: the document with its photos renamed, and
+ *  their details under the new ids. */
+export function packageProjectFile(documentJson: string, photos?: PhotoMetaMap): Blob {
+  return new Blob([serializeProject(documentJson, photos)], { type: 'application/json' });
 }
 
 /** Run `fn` over `items` with at most `limit` at a time, in order of start. */

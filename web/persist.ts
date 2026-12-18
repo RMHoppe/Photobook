@@ -13,6 +13,7 @@
 import type { PageLayout, SimilarityLevel } from './types.js';
 import type { ImageSortKey } from './sidebar-left.js';
 import { reviveHandles } from './desktop.js';
+import type { PhotoMetaMap } from './photo-meta.js';
 
 const DB_NAME = 'photobook-persist';
 const KV_STORE = 'kv';
@@ -73,14 +74,16 @@ export interface Autosave {
    *  restored session keeps saving there. Absent for never-saved documents and
    *  in browsers without the File System Access API. */
   file?: FileSystemFileHandle | null;
+  /** The photos' details (photo-meta.ts), as in a project file's `photos`. */
+  photos?: PhotoMetaMap;
 }
 
 export async function readAutosave(): Promise<Autosave | null> {
   return (await idbGet<Autosave>('autosave')) ?? null;
 }
 
-export function writeAutosave(json: string, name: string, file: FileSystemFileHandle | null): Promise<void> {
-  return idbSet('autosave', { json, name, saved: Date.now(), file } satisfies Autosave);
+export function writeAutosave(json: string, name: string, file: FileSystemFileHandle | null, photos?: PhotoMetaMap): Promise<void> {
+  return idbSet('autosave', { json, name, saved: Date.now(), file, photos } satisfies Autosave);
 }
 
 /** Ask the browser not to evict our IndexedDB under storage pressure (granted

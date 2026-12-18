@@ -47,12 +47,12 @@
 //   - Drag: initiates a canvas drop using the dragged image; does not alter
 //     the sidebar selection.
 
-import { readExif, readExifThumbnail, jpegOrientation, type ExifInfo } from './exif.js';
+import { readExif, readExifThumbnail, type ExifInfo } from './exif.js';
+import { takenOf, type PhotoMeta } from './photo-meta.js';
 import { ensureSignature, cachedSignature, groupSimilar, similarityAvailable, SIMILARITY_LEVELS } from './similarity.js';
 import type { ImageSource, SimilarityLevel } from './types.js';
 import { IMAGE_DRAG_MIME } from './image-drop.js';
-import { decodeProxy, decodeSmallProxy, headerDims } from './proxy-decode.js';
-import { heifInfo, isHeic } from './heic.js';
+import { decodeProxy, decodeSmallProxy, headerDisplayDims } from './proxy-decode.js';
 import { PROXY_MAX_PX, SMALL_PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, imageName, isImageName, PROXY_CACHE_BUDGET_BYTES, SMALL_PROXY_CACHE_BUDGET_BYTES, BUFFER_CACHE_BUDGET_BYTES } from './constants.js';
 import { LruCache, rasterBytes } from './lru.js';
 import { downscaleBitmap, workerClient } from './worker-client.js';
@@ -1161,6 +1161,18 @@ export class ImageSidebar {
     }
   }
 
+  /** Byte size, displayed pixel size and EXIF capture time of the file `id`
+   *  is linked to (read now if needed), or null when it isn't available. */
+  async readPhotoMeta(id: string): Promise<PhotoMeta | null> {
+    const file = await this._getFile(id).catch(() => null);
+    const bytes = file?.size ?? this._buffers.get(id)?.byteLength;
+    if (bytes === undefined) return null;
+    this._sizes.set(id, bytes);
+    const dims = await this.ensureDimensions(id).catch(() => null);
+    const taken = takenOf(await this.ensureExif(id));
+    return { bytes, ...(dims ? { width: dims[0], height: dims[1] } : {}), ...(taken ? { taken } : {}) };
+  }
+
   /** Returns the known file size in bytes, or null if not yet loaded. */
   getFileSize(id: string): number | null {
     return this._sizes.get(id) ?? null;
@@ -1353,28 +1365,5 @@ function applyExifOrientation(ctx: CanvasRenderingContext2D, orientation: number
     case 6: ctx.rotate(Math.PI / 2); break;                   // rotate 90° CW
     case 7: ctx.rotate(-Math.PI / 2); ctx.scale(1, -1); break; // transverse
     case 8: ctx.rotate(-Math.PI / 2); break;                  // rotate 90° CCW
-  }
-}
-
-/** Header bytes searched for the frame size; covers large JPEG APPn
- *  segments and a HEIC's `meta` box. */
-const DIMS_HEAD_BYTES = 256 * 1024;
-
-/** A JPEG's displayed [width, height] from its header and EXIF orientation,
- *  a HEIC's from its boxes (crop and rotation applied), or null for other
- *  formats (and unreadable headers). */
-async function headerDisplayDims(blob: Blob): Promise<[number, number] | null> {
-  try {
-    const dv = new DataView(await blob.slice(0, DIMS_HEAD_BYTES).arrayBuffer());
-    if (isHeic(dv)) {
-      const info = heifInfo(dv);
-      return info && info.width > 0 && info.height > 0 ? [info.width, info.height] : null;
-    }
-    if (dv.byteLength < 2 || dv.getUint16(0) !== 0xFFD8) return null;
-    const dims = headerDims(dv);
-    if (!dims) return null;
-    return jpegOrientation(dv) >= 5 ? [dims[1], dims[0]] : dims;
-  } catch {
-    return null;
   }
 }
