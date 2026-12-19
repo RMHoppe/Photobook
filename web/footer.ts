@@ -59,6 +59,10 @@ export class Footer {
   /** Called for a photo a thumbnail needs but `photo` lacks; the owner loads
    *  it (a small proxy) and calls `imageArrived`. */
   onImageMissing: ((id: string) => void) | null = null;
+  /** Called with photos thumbnails in view wait for, most wanted first; the
+   *  owner loads them before the other missing ones. */
+  onImagesWanted: ((ids: string[]) => void) | null = null;
+  private _scrollFrame = 0;
   /** Thumbnails painted without some photo: image id → spread ids. */
   private _waiting = new Map<string, Set<number>>();
 
@@ -96,6 +100,15 @@ export class Footer {
     this._indicator = document.createElement('div');
     this._indicator.className = 'spread-drop-indicator';
     this._indicator.hidden = true;
+
+    // Scrolling the strip brings other thumbnails' photos to the front.
+    thumbsEl.addEventListener('scroll', () => {
+      if (this._scrollFrame) return;
+      this._scrollFrame = requestAnimationFrame(() => {
+        this._scrollFrame = 0;
+        this._prioritiseVisible();
+      });
+    }, { passive: true });
 
     // Two kinds of drag land here: a spread thumbnail being reordered
     // (_dragIndices non-empty) and images from the sidebar / OS, which insert
@@ -164,7 +177,10 @@ export class Footer {
       this._anchorId = currentId;
     }
     this._paintSelection();
-    if (this.currentIdx !== prevIdx || stripChanged) this._revealCurrent();
+    if (this.currentIdx !== prevIdx || stripChanged) {
+      this._revealCurrent();
+      this._prioritiseVisible();
+    }
 
     // Spreads whose content changed. Right after a structural edit they are
     // painted with the new ones; otherwise through the throttled repaint.
@@ -216,6 +232,34 @@ export class Footer {
     }
   }
 
+  /** Move the photos the thumbnails in view (and half a strip either side)
+   *  still wait for to the front of the load queue, the current spread's
+   *  nearest first, so opening a project at spread 24 or scrolling the strip
+   *  fills what is shown before the rest of the book. */
+  private _prioritiseVisible(): void {
+    if (!this.onImagesWanted || this._waiting.size === 0) return;
+    const s = this.thumbsEl.getBoundingClientRect();
+    if (s.width === 0) return;
+    const lo = s.left - s.width / 2;
+    const hi = s.right + s.width / 2;
+    // Spread id → distance from the current spread, for thumbnails in range.
+    const near = new Map<number, number>();
+    this._thumbDivs.forEach((div, i) => {
+      const r = div.getBoundingClientRect();
+      const id = this._spreads[i]?.id;
+      if (id !== undefined && r.right >= lo && r.left <= hi) near.set(id, Math.abs(i - this.currentIdx));
+    });
+    const wanted: [string, number][] = [];
+    for (const [imageId, spreadIds] of this._waiting) {
+      let best = Infinity;
+      for (const id of spreadIds) best = Math.min(best, near.get(id) ?? Infinity);
+      if (best < Infinity) wanted.push([imageId, best]);
+    }
+    if (wanted.length === 0) return;
+    wanted.sort((a, b) => a[1] - b[1]);
+    this.onImagesWanted(wanted.map(([id]) => id));
+  }
+
   /** A photo a thumbnail was waiting for is cached now: repaint those thumbnails. */
   imageArrived(id: string): void {
     const spreads = this._waiting.get(id);
@@ -229,6 +273,7 @@ export class Footer {
    *  became available, so a load that failed may succeed now). */
   retryWaiting(): void {
     for (const id of this._waiting.keys()) this.onImageMissing?.(id);
+    this._prioritiseVisible();
   }
 
   private _awaitImage(id: string, spreadId: number): void {

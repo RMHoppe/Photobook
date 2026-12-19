@@ -690,6 +690,11 @@ const imageLoader = (() => {
     requestSmall(id: string): void {
       small.request(id, false);
     },
+    /** Footer thumbnails in view need these small proxies, most wanted
+     *  first: load them before the other queued ones. */
+    prioritiseSmall(ids: string[]): void {
+      for (let i = ids.length - 1; i >= 0; i--) small.request(ids[i], true);
+    },
     /** New photos are available: forget earlier failures and ask again for
      *  what the canvas and the footer thumbnails still lack. */
     retryFailed(): void {
@@ -1391,6 +1396,7 @@ const footer = new Footer(
 );
 footer.photo = (id) => sidebar.getSmallProxy(id) ?? renderer.imageCache.peek(id);
 footer.onImageMissing = (id) => imageLoader.requestSmall(id);
+footer.onImagesWanted = (ids) => imageLoader.prioritiseSmall(ids);
 
 // ---------------------------------------------------------------------------
 // Image drops (shared by canvas + footer) and auto-layout spreads
