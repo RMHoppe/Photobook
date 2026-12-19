@@ -202,6 +202,12 @@ aside {
   margin-top: -3px;
 }
 
+/* Past the print shop's maximum page count (advisory). */
+.spread-count-label.over-limit {
+  color: #e05c5c;
+  font-weight: 600;
+}
+
 /* ---- Buttons ---- */
 button {
   background: var(--border);

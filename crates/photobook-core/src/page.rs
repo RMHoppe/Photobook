@@ -324,9 +324,10 @@ pub struct PhotobookDocument {
     /// compute the spine themselves and want one PDF of single pages.
     #[serde(default)]
     pub export_cover_pages: bool,
-    /// Page-count rules from the selected print-shop spec, enforced when
-    /// adding/removing spreads. 0 disables a rule. Counts are interior pages
-    /// (2 per content spread).
+    /// Page-count rules from the selected print-shop spec. The minimum and
+    /// multiple are enforced when adding/removing spreads; the maximum is
+    /// only flagged (footer, preflight). 0 disables a rule. Counts are
+    /// interior pages (2 per content spread).
     #[serde(default)]
     pub page_rule_min: u32,
     #[serde(default)]
@@ -458,10 +459,16 @@ impl PhotobookDocument {
     }
 
     /// True if `step` more content spreads would stay within the spec's
-    /// maximum interior page count.
-    pub fn can_add_spreads(&self, step: usize) -> bool {
+    /// maximum interior page count. The maximum is advisory: adding past it
+    /// is allowed, the footer and preflight flag the book instead.
+    pub fn fits_page_max(&self, step: usize) -> bool {
         self.page_rule_max == 0
             || self.interior_page_count() + 2 * step as u32 <= self.page_rule_max
+    }
+
+    /// True when the book has more interior pages than the spec allows.
+    pub fn over_page_max(&self) -> bool {
+        !self.fits_page_max(0)
     }
 
     /// True if `step` fewer content spreads would stay above both the spec's

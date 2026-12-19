@@ -57,7 +57,7 @@ Click a spread thumbnail in the footer (select several with **Ctrl**/**Cmd** or 
 - **Ctrl+X** (**Cmd+X**) cuts them: they are removed from the book until you paste them.
 - **Ctrl+V** (**Cmd+V**) pastes the copied spreads after the current spread, with their layouts, photos, text, colours and background photos. The pasted spreads are selected, so you can drag them somewhere else straight away.
 
-A paste brings back the spreads as they were when you copied them. Covers cannot be copied, and pasted spreads always go inside the endpapers. A paste that would exceed the print shop preset's page limit is refused. Unlike **Delete**, a cut removes only the selected spreads, without rounding the page count to the preset's multiple, so cut and paste leaves the page count as it was. Opening another project empties the spread clipboard. Every cut and paste can be undone.
+A paste brings back the spreads as they were when you copied them. Covers cannot be copied, and pasted spreads always go inside the endpapers. A paste may take the book past the print shop preset's maximum page count; the footer's counts then turn red. Unlike **Delete**, a cut removes only the selected spreads, without rounding the page count to the preset's multiple, so cut and paste leaves the page count as it was. Opening another project empties the spread clipboard. Every cut and paste can be undone.
 
 ## Deleting spreads
 

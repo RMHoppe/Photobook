@@ -12,7 +12,7 @@ import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
 import { confirmDialog, type ConfirmButton } from './utils.js';
 import { idleMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setMarginAutoBorder, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
-import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, getBoxModel, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, importSpreads, renameImageIds, type PageLayoutRequest} from './wasm-bridge.js';
+import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, getBoxModel, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, importSpreads, renameImageIds, getInteriorPageCount, getPageRuleMax, type PageLayoutRequest} from './wasm-bridge.js';
 import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets, ImageTarget, PreflightRules } from './types.js';
 import { isSinglePageKind } from './types.js';
 import { getPrintShopSpec, printShopOptionsHtml, specRules } from './print-shop-specs.js';
@@ -1429,12 +1429,6 @@ const autoLayoutDialog = new AutoLayoutDialog({
   ensureProxy: (id) => sidebar.ensureProxy(id),
   ensureExif: (id) => sidebar.ensureExif(id),
   onApply: (plan: AutoLayoutPlan, target: ImageDropTarget) => {
-    // The dialog only offers plans that fit the page limit, so the edit
-    // can only fail on malformed input — check before snapshotting anyway.
-    if (!plan.fits_page_limit) {
-      showToast('Page limit reached for the selected print shop preset.', 'error');
-      return;
-    }
     inlineEditor.stop();
     undoManager.snapshot();
     const res = target.kind === 'reflow'
@@ -1443,6 +1437,7 @@ const autoLayoutDialog = new AutoLayoutDialog({
     if (!res.ok) {
       showToast('Could not apply the planned layout.', 'error');
       return;
+    const pagesBefore = getInteriorPageCount(editor);
     }
     const ids = planImageIds(plan);
     for (const id of ids) {
@@ -1464,15 +1459,27 @@ const autoLayoutDialog = new AutoLayoutDialog({
 
 // ---------------------------------------------------------------------------
 // Delete-spread confirmation dialog
+    warnIfPastPageMax(pagesBefore);
 // ---------------------------------------------------------------------------
 
 let footerSpreadSelected = false;
 
-// Page-count rule feedback when adding/removing spreads is blocked.
+/** The print shop's maximum page count is advisory: spreads may be added past
+ *  it. Tell the user once, when an edit takes the book over it (the footer
+ *  counts stay red meanwhile, and preflight reports it on export). */
+function warnIfPastPageMax(pagesBefore: number): void {
+  const max = getPageRuleMax(editor);
+  const pages = getInteriorPageCount(editor);
+  if (max > 0 && pages > max && pagesBefore <= max) {
+    showToast(`The book now has ${pages} pages, more than the print shop’s maximum of ${max}.`);
+  }
+}
+
 function addPageChecked(): boolean {
-  if (editor.add_page()) return true;
-  showToast('Page limit reached for the selected print shop preset.', 'error');
-  return false;
+  const before = getInteriorPageCount(editor);
+  editor.add_page();
+  warnIfPastPageMax(before);
+  return true;
 }
 
 let deleteSpreadDialogOpen = false;
@@ -1639,9 +1646,8 @@ function pasteSpreads(): void {
     colours: true, backgrounds: true, text: true, image_ids: {},
   });
   if (!res.ok) {
-    showToast(res.error === 'page_limit'
-      ? 'Page limit reached for the selected print shop preset.'
-      : 'Could not paste the spreads.', 'error');
+  const pagesBefore = getInteriorPageCount(editor);
+    showToast('Could not paste the spreads.', 'error');
     return;
   }
   footer.selectAfterUpdate(res.first, res.count);
@@ -1654,6 +1660,7 @@ function pasteSpreads(): void {
 
 // ---------------------------------------------------------------------------
 // Inline text editor
+  warnIfPastPageMax(pagesBefore);
 // ---------------------------------------------------------------------------
 
 const inlineEditor = new InlineEditor(
@@ -2797,10 +2804,9 @@ const importSpreadsDialog = new ImportSpreadsDialog({
     undoManager.snapshot();
     const res = importSpreads(editor, source.documentJson, request);
     if (!res.ok) {
-      showToast(res.error === 'page_limit'
-        ? 'Page limit reached for the selected print shop preset.'
-        : `Could not import spreads from “${source.name}”.`, 'error');
+      showToast(`Could not import spreads from “${source.name}”.`, 'error');
       return false;
+    const pagesBefore = getInteriorPageCount(editor);
     }
     // Extra folders the imported photos refer to stay with the project.
     const added = photos.extra.filter(e =>
@@ -2808,6 +2814,7 @@ const importSpreadsDialog = new ImportSpreadsDialog({
     if (added.length > 0) {
       extraFolders = [...extraFolders, ...added];
       linkProjectFolder();
+    warnIfPastPageMax(pagesBefore);
     }
     // The source file's photo details, under the ids the photos have here.
     const imported = new Set(res.image_ids);

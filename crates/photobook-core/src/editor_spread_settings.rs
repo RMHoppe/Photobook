@@ -125,10 +125,10 @@ impl PhotobookEditor {
     // -----------------------------------------------------------------------
 
     /// Add content spreads (one, or up to the next page count on the print
-    /// spec's multiple). Returns false when the spec's maximum blocks it.
+    /// spec's multiple). The spec's maximum never blocks it (see
+    /// `over_page_max`). Returns whether spreads were added (always true).
     pub fn add_page(&mut self) -> bool {
         let step = self.doc.spreads_to_add();
-        if !self.doc.can_add_spreads(step) { return false; }
         // Insert right after the current spread (kept inside the content
         // range) and navigate to the first new one.
         let at = self.doc.current_spread + 1;
@@ -509,6 +509,12 @@ impl PhotobookEditor {
     /// spread, endpaper blanks included; covers not counted).
     pub fn interior_page_count(&self) -> u32 {
         self.doc.interior_page_count()
+    }
+
+    /// The spec's maximum interior page count (0 = none). Advisory: the
+    /// footer shows the counts in red past it, preflight reports it.
+    pub fn page_rule_max(&self) -> u32 {
+        self.doc.page_rule_max
     }
 
     /// Phase 1 of the staged export for one output file. `target` selects which

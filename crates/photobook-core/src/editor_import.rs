@@ -173,7 +173,7 @@ impl PhotobookEditor {
     /// JSON) as described by `request_json` (`ImportRequest`). Returns
     /// `{"ok":true,"first","count","image_ids":[…],"warnings":[…]}` (the
     /// imported photo ids after renaming) or `{"ok":false,"error"}` with error
-    /// `invalid` | `version_too_new` | `empty` | `page_limit`. Covers are never
+    /// `invalid` | `version_too_new` | `empty`. Covers are never
     /// imported. Callers snapshot undo first, so the import is one undo step.
     pub fn import_spreads(&mut self, source_json: &str, request_json: &str) -> String {
         let fail = |e: &str| serde_json::json!({ "ok": false, "error": e }).to_string();
@@ -188,7 +188,6 @@ impl PhotobookEditor {
             .map(|(i, _)| i)
             .collect();
         if picked.is_empty() { return fail("empty"); }
-        if !self.doc.can_add_spreads(picked.len()) { return fail("page_limit"); }
 
         let (lo, hi) = self.doc.content_insert_range();
         let at = (req.insert_at as usize).clamp(lo, hi);
@@ -352,17 +351,15 @@ pub(crate) mod test_impls {
         assert!((t.style.font_size_pt - 12.0).abs() < 1e-3);
     }
 
-    pub fn import_spreads_respects_page_limit() {
+    pub fn import_spreads_may_exceed_page_limit() {
         let src = source();
         let ids = content_ids(&src);
         let mut ed = PhotobookEditor::new(210.0, 297.0, 3.0);
         ed.set_page_count_rules(0, 4, 0); // room for one more spread
-        let before = ed.save_state();
-        assert_eq!(res(&ed.import_spreads(&src.save_state(), &request(&ids, 1)))["error"], "page_limit");
-        assert_eq!(ed.save_state(), before, "nothing imported");
         assert_eq!(res(&ed.import_spreads(&src.save_state(), &request(&[], 1)))["error"], "empty");
         assert_eq!(res(&ed.import_spreads("{", &request(&ids, 1)))["error"], "invalid");
-        assert_eq!(res(&ed.import_spreads(&src.save_state(), &request(&ids[..1], 1)))["ok"], true);
+        assert_eq!(res(&ed.import_spreads(&src.save_state(), &request(&ids, 1)))["ok"], true, "the maximum is advisory");
+        assert!(ed.doc.over_page_max());
     }
 
     pub fn import_spreads_is_one_undo_step() {
@@ -469,7 +466,7 @@ mod tests {
     #[test] fn import_spreads_reissues_ids() { t::import_spreads_reissues_ids(); }
     #[test] fn import_spreads_options_and_renames() { t::import_spreads_options_and_renames(); }
     #[test] fn import_spreads_scales_text_to_page_size() { t::import_spreads_scales_text_to_page_size(); }
-    #[test] fn import_spreads_respects_page_limit() { t::import_spreads_respects_page_limit(); }
+    #[test] fn import_spreads_may_exceed_page_limit() { t::import_spreads_may_exceed_page_limit(); }
     #[test] fn import_spreads_is_one_undo_step() { t::import_spreads_is_one_undo_step(); }
     #[test] fn import_spreads_widens_endpaper_spreads() { t::import_spreads_widens_endpaper_spreads(); }
     #[test] fn import_spreads_keeps_pinwheel_centres() { t::import_spreads_keeps_pinwheel_centres(); }

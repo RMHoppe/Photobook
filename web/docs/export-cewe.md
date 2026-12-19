@@ -31,7 +31,7 @@ Unzip the download. In CEWE Fotowelt, choose **Open** and pick the `.mcf` file. 
 
 In **Project Settings → Print shop preset**, choose one of the **CEWE** formats (for example *Fotobuch Groß Panorama*). This sets the exact page size, bleed and safe zone, and turns on **endpapers**: a CEWE book starts with a right-hand page opposite the inside cover and ends with a left-hand page. Without endpapers, the export leaves CEWE's first and last pages blank.
 
-With a CEWE preset, also choose the **Book** (cover, paper and binding) below it: its page limits apply while you design. CEWE books have at least 26 pages and grow in steps of 4, so **+ Spread** and **− Spread** add and remove two spreads at a time, and adding stops at the book's maximum (for example 134 pages for the photo-paper books, 202 for most hardcovers). CEWE counts the pages between the inside covers, so 26 CEWE pages are 14 spreads with endpapers. A book that doesn't fit the steps (made before you chose the preset) gets blank pages before the last spread in the export.
+With a CEWE preset, also choose the **Book** (cover, paper and binding) below it: its page limits apply while you design. CEWE books have at least 26 pages and grow in steps of 4, so **+ Spread** and **− Spread** add and remove two spreads at a time, and the book's maximum (for example 134 pages for the photo-paper books, 202 for most hardcovers) is a warning, not a stop: past it the spread and page counts in the footer turn red and the export warns. CEWE counts the pages between the inside covers, so 26 CEWE pages are 14 spreads with endpapers. A book that doesn't fit the steps (made before you chose the preset) gets blank pages before the last spread in the export.
 
 ## What carries over
 

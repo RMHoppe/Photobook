@@ -44,7 +44,7 @@ Either way, the whole change is **one undo step**: press **Cmd/Ctrl+Z** to resto
 
 The dialog remembers your settings for next time. Gap and margin are prefilled from the neighbouring spread when it has photos.
 
-The summary line shows how many pages and spreads the photos need. If the result would go over the selected print shop's maximum page count, **Create** is disabled. Allow more photos per page or drop fewer photos.
+The summary line shows how many pages and spreads the photos need. If the result would go over the selected print shop's maximum page count, the dialog says so; you can still create the spreads (the page count in the footer turns red), or allow more photos per page or drop fewer photos to stay within it.
 
 ## How photos are ordered and grouped
 

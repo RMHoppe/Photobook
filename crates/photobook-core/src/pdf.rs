@@ -2982,10 +2982,13 @@ mod tests {
         assert_eq!(added, 7, "2 → 16 pages needs 7 more spreads");
         assert_eq!(doc.interior_page_count(), 16);
         assert!(!doc.can_remove_spreads(doc.spreads_to_remove()), "at the minimum, removal is blocked");
-        assert!(doc.can_add_spreads(doc.spreads_to_add()));
+        assert!(doc.fits_page_max(doc.spreads_to_add()));
 
         doc.page_rule_max = 16;
-        assert!(!doc.can_add_spreads(doc.spreads_to_add()), "at the maximum, adding is blocked");
+        assert!(!doc.fits_page_max(doc.spreads_to_add()), "adding would pass the maximum");
+        assert!(!doc.over_page_max());
+        doc.add_spread();
+        assert!(doc.over_page_max(), "the maximum is advisory");
     }
 
     /// CEWE-style rules (multiple of 4): Add and Remove step two spreads, and

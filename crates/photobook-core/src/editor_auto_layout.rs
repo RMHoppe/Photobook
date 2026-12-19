@@ -182,7 +182,7 @@ impl PhotobookEditor {
         let spread_count = plan.pages.len().div_ceil(2);
         let mut v = serde_json::to_value(&plan).unwrap_or_default();
         v["spread_count"] = spread_count.into();
-        v["fits_page_limit"] = self.doc.can_add_spreads(spread_count.saturating_sub(replace_spreads)).into();
+        v["fits_page_limit"] = self.doc.fits_page_max(spread_count.saturating_sub(replace_spreads)).into();
         v.to_string()
     }
 
@@ -200,7 +200,6 @@ impl PhotobookEditor {
         };
         let count = plan.pages.len().div_ceil(2);
         if count == 0 { return fail("empty"); }
-        if !self.doc.can_add_spreads(count) { return fail("page_limit"); }
 
         let (lo, hi) = self.doc.content_insert_range();
         let at = (insert_at as usize).clamp(lo, hi);
@@ -260,7 +259,6 @@ impl PhotobookEditor {
         if !self.can_reflow_spread(spread_idx) { return fail("not_reflowable"); }
         let count = plan.pages.len().div_ceil(2);
         if count == 0 { return fail("empty"); }
-        if !self.doc.can_add_spreads(count - 1) { return fail("page_limit"); }
 
         let target = &self.doc.spreads[idx];
         let bg = Some((target.left_bg.clone(), target.right_bg.clone()));
@@ -395,15 +393,16 @@ pub(crate) mod test_impls {
         }
     }
 
-    pub fn auto_layout_respects_page_limit() {
+    pub fn auto_layout_reports_page_limit() {
         let mut ed = PhotobookEditor::new(210.0, 297.0, 3.0);
         ed.set_page_count_rules(0, 6, 0); // 1 content spread exists → room for 2 more
         let plan = ed.plan_auto_layout(&request(12, 1, 1, 10.0, 4.0));
         let v: serde_json::Value = serde_json::from_str(&plan).unwrap();
         assert_eq!(v["fits_page_limit"], false);
+        // The maximum is advisory: the plan is still inserted.
         let res: serde_json::Value = serde_json::from_str(&ed.insert_auto_layout_spreads(&plan, 1)).unwrap();
-        assert_eq!(res["error"], "page_limit");
-        assert_eq!(ed.doc.content_spread_count(), 1);
+        assert_eq!(res["ok"], true, "{res}");
+        assert!(ed.doc.over_page_max());
     }
 
     pub fn auto_layout_insert_index_clamped_to_content_range() {
@@ -509,7 +508,7 @@ mod tests {
     #[test] fn insert_auto_layout_places_all_images() { t::insert_auto_layout_places_all_images(); }
     #[test] fn template_pages_match_plan_geometry() { t::template_pages_match_plan_geometry(); }
     #[test] fn inserted_frames_match_plan_geometry() { t::inserted_frames_match_plan_geometry(); }
-    #[test] fn auto_layout_respects_page_limit() { t::auto_layout_respects_page_limit(); }
+    #[test] fn auto_layout_reports_page_limit() { t::auto_layout_reports_page_limit(); }
     #[test] fn auto_layout_insert_index_clamped_to_content_range() { t::auto_layout_insert_index_clamped_to_content_range(); }
     #[test] fn spread_spacing_roundtrips_through_insert() { t::spread_spacing_roundtrips_through_insert(); }
     #[test] fn reflow_keeps_spread_style_and_overflows() { t::reflow_keeps_spread_style_and_overflows(); }

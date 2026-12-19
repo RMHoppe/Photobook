@@ -455,8 +455,9 @@ export class AutoLayoutDialog {
     }
     this.summaryEl.textContent = summary;
 
+    // The maximum is advisory: the book may pass it (the footer counts turn red).
     this._setError(p.fits_page_limit ? null
-      : 'This exceeds the print shop’s maximum page count. Allow more photos per page, or drop fewer photos.');
+      : 'This takes the book past the print shop’s maximum page count. Allow more photos per page, or drop fewer photos, to stay within it.');
     this._renderPreview(p);
     this._updateButtons();
   }
@@ -489,13 +490,13 @@ export class AutoLayoutDialog {
   }
 
   private _updateButtons(): void {
-    const ok = !this.loading && !this.detecting && this.plan !== null && this.plan.fits_page_limit && this.plan.pages.length > 0;
+    const ok = !this.loading && !this.detecting && this.plan !== null && this.plan.pages.length > 0;
     this.createBtn.disabled = !ok;
     this.shuffleBtn.disabled = this.loading || this.plan === null;
   }
 
   private _create(): void {
-    if (!this.plan || !this.plan.fits_page_limit) return;
+    if (!this.plan) return;
     writePrefs({ autoLayout: this._readSettings() });
     const plan = this.plan;
     const target = this.target;

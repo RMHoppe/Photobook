@@ -3,7 +3,7 @@
 import type { PhotobookEditor } from './pkg/photobook_core.js';
 import type { SpreadSummary } from './types.js';
 import { isSinglePageKind } from './types.js';
-import { getSpreadsInfo, getThumbnailData, getThumbnailBackgrounds, getDirtySpreadIndices, getInteriorPageCount } from './wasm-bridge.js';
+import { getSpreadsInfo, getThumbnailData, getThumbnailBackgrounds, getDirtySpreadIndices, getInteriorPageCount, getPageRuleMax } from './wasm-bridge.js';
 import type { CanvasRenderer } from './canvas.js';
 import { isImageDrag, readImageDrop, type ImageDropPayload, type ImageDropTarget } from './image-drop.js';
 
@@ -203,6 +203,15 @@ export class Footer {
     if (t.left < s.left + margin) {
       strip.scrollLeft -= s.left + margin - t.left;
     } else if (t.right > s.right - margin) {
+    // Past the print shop's maximum (advisory, adding is never blocked).
+    const max = getPageRuleMax(editor);
+    const over = max > 0 && pages > max;
+    this.spreadCountLabel.classList.toggle('over-limit', over);
+    this.pageCountLabel.classList.toggle('over-limit', over);
+    this.spreadCountLabel.title = over ? `More than the print shop’s maximum of ${max} interior pages` : '';
+    this.pageCountLabel.title = over
+      ? `More than the print shop’s maximum of ${max} interior pages`
+      : 'Interior pages (covers not counted)';
       strip.scrollLeft += t.right - (s.right - margin);
     }
   }

@@ -58,6 +58,11 @@ export function getInteriorPageCount(editor: PhotobookEditor): number {
   return editor.interior_page_count();
 }
 
+/** The print shop's maximum interior page count (0 = none). Advisory only. */
+export function getPageRuleMax(editor: PhotobookEditor): number {
+  return editor.page_rule_max();
+}
+
 export function getExportSettings(editor: PhotobookEditor): ExportSettings {
   return JSON.parse(editor.get_export_settings()) as ExportSettings;
 }

@@ -862,7 +862,7 @@ export interface AutoLayoutPlan {
 
 export type AutoLayoutInsertResult =
   | { ok: true; first: number; count: number }
-  | { ok: false; error: 'invalid' | 'empty' | 'page_limit' | 'not_reflowable' };
+  | { ok: false; error: 'invalid' | 'empty' | 'not_reflowable' };
 
 /** import_spreads() request: which source spreads go where, what comes along,
  *  and photo id renames (old → new; unlisted ids stay). */
@@ -878,7 +878,7 @@ export interface ImportSpreadsRequest {
 /** import_spreads() result; `image_ids` are the imported photos' ids after renaming. */
 export type ImportSpreadsResult =
   | { ok: true; first: number; count: number; image_ids: string[]; warnings: string[] }
-  | { ok: false; error: 'invalid' | 'version_too_new' | 'empty' | 'page_limit' };
+  | { ok: false; error: 'invalid' | 'version_too_new' | 'empty' };
 
 /** get_spread_images() — photos on a spread; width/height 0 when unregistered. */
 export interface SpreadImage { id: string; width: number; height: number; }
