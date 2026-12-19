@@ -1431,13 +1431,13 @@ const autoLayoutDialog = new AutoLayoutDialog({
   onApply: (plan: AutoLayoutPlan, target: ImageDropTarget) => {
     inlineEditor.stop();
     undoManager.snapshot();
+    const pagesBefore = getInteriorPageCount(editor);
     const res = target.kind === 'reflow'
       ? reflowAutoLayoutSpread(editor, plan, target.spread)
       : insertAutoLayoutSpreads(editor, plan, target.at);
     if (!res.ok) {
       showToast('Could not apply the planned layout.', 'error');
       return;
-    const pagesBefore = getInteriorPageCount(editor);
     }
     const ids = planImageIds(plan);
     for (const id of ids) {
@@ -1453,13 +1453,13 @@ const autoLayoutDialog = new AutoLayoutDialog({
     } else {
       showToast(`Added ${res.count} spread${res.count === 1 ? '' : 's'} with ${photos}.`);
     }
+    warnIfPastPageMax(pagesBefore);
     void registerImageSizes(ids);
   },
 });
 
 // ---------------------------------------------------------------------------
 // Delete-spread confirmation dialog
-    warnIfPastPageMax(pagesBefore);
 // ---------------------------------------------------------------------------
 
 let footerSpreadSelected = false;
@@ -1640,13 +1640,13 @@ function pasteSpreads(): void {
   if (!spreadClipboard) return;
   inlineEditor.stop();
   undoManager.snapshot();
+  const pagesBefore = getInteriorPageCount(editor);
   const res = importSpreads(editor, spreadClipboard.documentJson, {
     spread_ids: spreadClipboard.spreadIds,
     insert_at: footer.currentIdx + 1,
     colours: true, backgrounds: true, text: true, image_ids: {},
   });
   if (!res.ok) {
-  const pagesBefore = getInteriorPageCount(editor);
     showToast('Could not paste the spreads.', 'error');
     return;
   }
@@ -1654,13 +1654,13 @@ function pasteSpreads(): void {
   footerSpreadSelected = true;
   commit();
   showToast(`Pasted ${res.count} spread${res.count === 1 ? '' : 's'}.`);
+  warnIfPastPageMax(pagesBefore);
   for (const w of res.warnings) showToast(w, 'info', 8000);
 }
 
 
 // ---------------------------------------------------------------------------
 // Inline text editor
-  warnIfPastPageMax(pagesBefore);
 // ---------------------------------------------------------------------------
 
 const inlineEditor = new InlineEditor(
@@ -2802,19 +2802,19 @@ const importSpreadsDialog = new ImportSpreadsDialog({
   onImport: (source, request, photos) => {
     inlineEditor.stop();
     undoManager.snapshot();
+    const pagesBefore = getInteriorPageCount(editor);
     const res = importSpreads(editor, source.documentJson, request);
     if (!res.ok) {
       showToast(`Could not import spreads from “${source.name}”.`, 'error');
       return false;
-    const pagesBefore = getInteriorPageCount(editor);
     }
+    warnIfPastPageMax(pagesBefore);
     // Extra folders the imported photos refer to stay with the project.
     const added = photos.extra.filter(e =>
       !extraFolders.some(k => k.prefix === e.prefix) && res.image_ids.some(id => id.startsWith(`${e.prefix}/`)));
     if (added.length > 0) {
       extraFolders = [...extraFolders, ...added];
       linkProjectFolder();
-    warnIfPastPageMax(pagesBefore);
     }
     // The source file's photo details, under the ids the photos have here.
     const imported = new Set(res.image_ids);

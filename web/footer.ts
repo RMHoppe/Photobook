@@ -187,6 +187,15 @@ export class Footer {
     this.spreadCountLabel.textContent = `${count} spread${count === 1 ? '' : 's'}`;
     const pages = getInteriorPageCount(editor);
     this.pageCountLabel.textContent = `${pages} page${pages === 1 ? '' : 's'}`;
+    // Past the print shop's maximum (advisory, adding is never blocked).
+    const max = getPageRuleMax(editor);
+    const over = max > 0 && pages > max;
+    this.spreadCountLabel.classList.toggle('over-limit', over);
+    this.pageCountLabel.classList.toggle('over-limit', over);
+    this.spreadCountLabel.title = over ? `More than the print shop’s maximum of ${max} interior pages` : '';
+    this.pageCountLabel.title = over
+      ? `More than the print shop’s maximum of ${max} interior pages`
+      : 'Interior pages (covers not counted)';
   }
 
   /** Scrolls the strip just enough to show the current spread's thumbnail
@@ -203,15 +212,6 @@ export class Footer {
     if (t.left < s.left + margin) {
       strip.scrollLeft -= s.left + margin - t.left;
     } else if (t.right > s.right - margin) {
-    // Past the print shop's maximum (advisory, adding is never blocked).
-    const max = getPageRuleMax(editor);
-    const over = max > 0 && pages > max;
-    this.spreadCountLabel.classList.toggle('over-limit', over);
-    this.pageCountLabel.classList.toggle('over-limit', over);
-    this.spreadCountLabel.title = over ? `More than the print shop’s maximum of ${max} interior pages` : '';
-    this.pageCountLabel.title = over
-      ? `More than the print shop’s maximum of ${max} interior pages`
-      : 'Interior pages (covers not counted)';
       strip.scrollLeft += t.right - (s.right - margin);
     }
   }
