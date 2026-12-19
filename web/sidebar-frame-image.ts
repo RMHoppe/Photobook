@@ -1,12 +1,37 @@
 // sidebar-frame-image.ts — Bottom-of-right-sidebar panel with metadata for
 // the image placed in the single selected frame: file name, natural pixel
 // size, capture time, GPS location (when present), effective print
-// resolution, and the current placement (scale / rotation).
+// resolution, and the current placement (scale / rotation). Two buttons show
+// the photo in the image browser and, in the desktop app, in Finder/Explorer.
 
 import type { FrameImageInfo } from './types.js';
 import type { ImageSidebar } from './sidebar-left.js';
 import type { ExifInfo } from './exif.js';
 import { escapeHtml } from './utils.js';
+import { canShowInFolder, desktop, showInFolder } from './desktop.js';
+import { showToast } from './toast.js';
+
+/** The system file manager's name, for the button. */
+function fileManagerName(): string {
+  return desktop?.platform === 'darwin' ? 'Finder' : desktop?.platform === 'win32' ? 'Explorer' : 'file manager';
+}
+
+/** Desktop app: a button that shows photo `id`'s file in Finder / Explorer;
+ *  null in the browser, on older shells or when the photo has no path. */
+export function showInFolderButton(sidebar: ImageSidebar, id: string): HTMLButtonElement | null {
+  if (!canShowInFolder() || !sidebar.filePathOf(id)) return null;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.title = `Show the file in ${fileManagerName()}`;
+  btn.innerHTML = `<i class="ti ti-folder-open" aria-hidden="true"></i> ${fileManagerName()}`;
+  btn.addEventListener('click', () => {
+    const path = sidebar.filePathOf(id);
+    void (path ? showInFolder(path) : Promise.resolve(false)).then(shown => {
+      if (!shown) showToast('The file can’t be found.', 'error');
+    });
+  });
+  return btn;
+}
 
 /** Capture time as shown in the photo panels (local, minutes). */
 export function formatTimestamp(d: Date): string {
@@ -27,10 +52,13 @@ export class FrameImagePanel {
   /** Last info rendered — replayed when EXIF resolves asynchronously. */
   private _lastInfo: FrameImageInfo | null = null;
   private _exifCache = new Map<string, ExifInfo>();
+  /** Brings the left sidebar's Photos view up (before a reveal). */
+  private _showBrowser: () => void;
 
-  constructor(containerEl: HTMLElement, sidebar: ImageSidebar) {
+  constructor(containerEl: HTMLElement, sidebar: ImageSidebar, showBrowser: () => void) {
     this.containerEl = containerEl;
     this._sidebar    = sidebar;
+    this._showBrowser = showBrowser;
   }
 
   /**
@@ -96,7 +124,21 @@ export class FrameImagePanel {
           `<span class="pi-meta-val${cls ? ' ' + cls : ''}" title="${escapeHtml(v)}">${escapeHtml(v)}</span>` +
         `</div>`
       ).join('') +
+      `</div>` +
+      `<div class="fi-actions">` +
+        `<button type="button" class="fi-reveal" title="Show this photo in the image browser">` +
+          `<i class="ti ti-photo-search" aria-hidden="true"></i> Image browser</button>` +
       `</div>`;
+
+    const id = info.image_id;
+    this.containerEl.querySelector('.fi-reveal')?.addEventListener('click', () => {
+      this._showBrowser();
+      void this._sidebar.revealImage(id).then(found => {
+        if (!found) showToast('This photo isn’t in the open folder.');
+      });
+    });
+    const showFile = showInFolderButton(this._sidebar, id);
+    if (showFile) this.containerEl.querySelector('.fi-actions')?.appendChild(showFile);
 
     // Location opens the spot on OpenStreetMap in a new tab.
     const loc = exif?.location;

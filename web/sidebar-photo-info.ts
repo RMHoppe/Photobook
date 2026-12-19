@@ -6,7 +6,7 @@
 
 import type { ImageSidebar } from './sidebar-left.js';
 import type { ExifInfo } from './exif.js';
-import { formatTimestamp } from './sidebar-frame-image.js';
+import { formatTimestamp, showInFolderButton } from './sidebar-frame-image.js';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -118,6 +118,14 @@ export class SidebarPhotoInfoPanel {
     ).join('');
 
     this.containerEl.appendChild(meta);
+
+    const showFile = showInFolderButton(this._sidebar, id);
+    if (showFile) {
+      const actions = document.createElement('div');
+      actions.className = 'fi-actions';
+      actions.appendChild(showFile);
+      this.containerEl.appendChild(actions);
+    }
   }
 
   // ---------------------------------------------------------------------------

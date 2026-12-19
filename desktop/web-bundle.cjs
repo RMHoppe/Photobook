@@ -28,7 +28,7 @@ const zlib = require('node:zlib');
  *   - main.cjs, preload.cjs, updates.cjs or the Electron version change in a
  *     way every user should get (a fix in the shell itself).
  */
-const SHELL_API = 2;
+const SHELL_API = 3;
 
 /** Ed25519 key that signs the bundles (the private half is WEB_BUNDLE_KEY). */
 const PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----

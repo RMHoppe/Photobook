@@ -43,6 +43,9 @@ export interface DesktopApi {
   /** Write `<name>.photobook` or `photos/<name>.jpg` into a folder from
    *  packageFolderDialog, never over an existing file. Missing on older shells. */
   writePackageFile?(dir: string, rel: string, bytes: Uint8Array): Promise<boolean>;
+  /** Show a photo selected in Finder / Explorer (false: the file is gone).
+   *  Missing on shells before version 3. */
+  showItemInFolder?(path: string): Promise<boolean>;
   setDocument(info: { path: string; edited: boolean }): Promise<void>;
   onMenuCommand(cb: (command: string) => void): () => void;
   onOpenFile(cb: (path: string) => void): void;
@@ -173,6 +176,14 @@ class DesktopDirectoryHandle {
     return this.entries();
   }
 
+  async getDirectoryHandle(name: string): Promise<DesktopDirectoryHandle> {
+    const p = joinPath(this.desktopPath, name);
+    if (!(await desktop!.isDirectory(p).catch(() => false))) {
+      throw new DOMException(`No folder ${p}`, 'NotFoundError');
+    }
+    return new DesktopDirectoryHandle(p);
+  }
+
   /** Path segments from this folder to `child`, or null when it lies outside. */
   async resolve(child: unknown): Promise<string[] | null> {
     if (!(child instanceof DesktopFileHandle || child instanceof DesktopDirectoryHandle)) return null;
@@ -261,6 +272,25 @@ function projectHandle(path: string): FileSystemFileHandle {
 export function desktopImageId(handle: FileSystemHandle): string | null {
   const h = handle as unknown;
   return h instanceof DesktopFileHandle ? h.desktopPath : null;
+}
+
+/** The absolute path behind a photo's id or file handle: the id itself when
+ *  it is one, else the handle's path in the app. Null in the browser. */
+export function desktopPathOf(id: string, handle?: FileSystemFileHandle | File | null): string | null {
+  if (!desktop) return null;
+  if (isAbsoluteImageId(id)) return id;
+  const h = handle as unknown;
+  return h instanceof DesktopFileHandle ? h.desktopPath : null;
+}
+
+/** Whether this shell can show a file in Finder / Explorer. */
+export function canShowInFolder(): boolean {
+  return typeof desktop?.showItemInFolder === 'function';
+}
+
+/** Show the file at `path` selected in Finder / Explorer (false: it is gone). */
+export async function showInFolder(path: string): Promise<boolean> {
+  return (await desktop?.showItemInFolder?.(path).catch(() => false)) ?? false;
 }
 
 /** The image id of a photo dropped from the OS: its absolute path in the app,

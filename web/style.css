@@ -696,6 +696,19 @@ select option { background: var(--surface); color: var(--text); }
 }
 .pi-meta-val.fi-low { color: #e0a030; }
 .pi-meta-val.fi-location a { color: inherit; text-decoration: underline dotted; }
+.fi-actions { display: flex; gap: 6px; margin-top: 8px; }
+.fi-actions button {
+  flex: 1; min-width: 0;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  font-size: 11px; padding: 3px 6px; white-space: nowrap; overflow: hidden;
+}
+
+/* Tile shown by "Image browser" in the frame image panel: a short pulse. */
+.image-thumb.revealed { animation: image-reveal 1.6s ease-out; }
+@keyframes image-reveal {
+  0%, 40% { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent); }
+  100%    { box-shadow: 0 0 0 0 transparent; }
+}
 
 .bm-section { margin-bottom: 14px; }
 .bm-section + .bm-section { padding-top: 14px; border-top: 1px solid var(--border); }

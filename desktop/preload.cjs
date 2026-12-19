@@ -9,7 +9,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('photobookDesktop', {
-  version: 2,
+  version: 3,
   platform: process.platform,
 
   /** Absolute path of a File dropped from the OS ('' when it has none). */
@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('photobookDesktop', {
   packageFolderDialog: (suggestedName) => ipcRenderer.invoke('dialog:package-folder', String(suggestedName ?? '')),
   writePackageFile: (dir, rel, bytes) =>
     ipcRenderer.invoke('fs:write-package-file', String(dir), String(rel), new Uint8Array(bytes)),
+
+  showItemInFolder: (path) => ipcRenderer.invoke('shell:show-item', String(path)),
 
   setDocument: (info) => ipcRenderer.invoke('window:set-document', {
     path: String(info?.path ?? ''),

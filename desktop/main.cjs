@@ -406,6 +406,16 @@ function registerIpc() {
     return true;
   });
 
+  // Show a photo or project file selected in Finder / Explorer (false: gone).
+  handle('shell:show-item', async (_event, webP) => {
+    const p = readablePath(webP);
+    if (!p) throw new Error('Only photos and project files can be shown');
+    const st = await fsp.stat(p).catch(() => null);
+    if (!st?.isFile()) return false;
+    shell.showItemInFolder(p);
+    return true;
+  });
+
   // Project files the OS asked us to open before the page was listening.
   handle('app:take-open-files', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);

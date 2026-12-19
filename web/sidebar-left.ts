@@ -63,7 +63,7 @@ import { PROXY_MAX_PX, SMALL_PROXY_MAX_PX, THUMB_MAX_PX, DECODE_CONCURRENCY, ima
 import { LruCache, rasterBytes } from './lru.js';
 import { downscaleBitmap, workerClient } from './worker-client.js';
 import type { DecodeReply, DecodeRequest } from './decode-worker.js';
-import { desktopImageId, exportUrl } from './desktop.js';
+import { desktopImageId, desktopPathOf, exportUrl, isAbsoluteImageId } from './desktop.js';
 import { pickFolder } from './utils.js';
 
 /** Image browser order: file name (natural: IMG_2 before IMG_10), capture
@@ -209,6 +209,10 @@ export class ImageSidebar {
   /** Called when the user changes grouping (main.ts persists it). */
   onGroupChange: ((on: boolean, level: SimilarityLevel) => void) | null = null;
 
+  /** Photo being revealed (`revealImage`): every re-layout of the level (sort,
+   *  grouping) scrolls it back into view, until the user scrolls or clicks. */
+  private _revealId: string | null = null;
+
   constructor(
     gridEl: HTMLElement,
     breadcrumbEl: HTMLElement,
@@ -265,6 +269,11 @@ export class ImageSidebar {
       root: this._scrollEl,
       rootMargin: '300px 0px', // pre-load 300 px before item scrolls into view
     });
+
+    // The user taking over ends a reveal's scrolling.
+    for (const type of ['wheel', 'pointerdown', 'keydown'] as const) {
+      this._scrollEl?.addEventListener(type, () => { this._revealId = null; }, { passive: true });
+    }
 
     // Space held over a tile previews it (moving on previews the next one).
     document.addEventListener('keydown', (e) => {
@@ -365,11 +374,13 @@ export class ImageSidebar {
   // -------------------------------------------------------------------------
 
   private async _navigateInto(name: string, handle: FileSystemDirectoryHandle | null, linked = false): Promise<void> {
+    this._revealId = null;
     this._breadcrumb.push(linked ? { name, handle, linked } : { name, handle });
     await this._loadCurrentDir();
   }
 
   private async _navigateTo(index: number): Promise<void> {
+    this._revealId = null;
     this._breadcrumb = this._breadcrumb.slice(0, index + 1);
     await this._loadCurrentDir();
   }
@@ -767,6 +778,9 @@ export class ImageSidebar {
     const tiles = new Map<string, HTMLElement>();
     for (const el of this.gridEl.querySelectorAll<HTMLElement>('.image-thumb')) tiles.set(el.dataset.id!, el);
 
+    const revealLead = this._revealId !== null ? this._leadOf.get(this._revealId) : undefined;
+    if (revealLead !== undefined && revealLead !== this._revealId) this._expanded.add(revealLead);
+
     const order: string[] = [];
     const placed = new Set<string>();
     for (const id of this._ids) {
@@ -842,6 +856,92 @@ export class ImageSidebar {
       this._syncSelectedClass();
       this.onPhotoSelect(this._selectedIds);
     }
+    if (this._revealId !== null) {
+      tiles.get(this._revealId)?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Reveal
+  // -------------------------------------------------------------------------
+
+  /**
+   * Show the level that holds photo `id` (its folder, or the pseudo-folder of
+   * photos outside the folder tree), open its similar-photo stack and scroll
+   * its tile into view with a brief highlight. The selection is left alone.
+   * False when the browser lists the photo nowhere.
+   */
+  async revealImage(id: string): Promise<boolean> {
+    const path = await this._levelOf(id);
+    if (!path) return false;
+    const level = path.at(-1);
+    const current = this._breadcrumb.at(-1);
+    const sameLevel = path.length === this._breadcrumb.length && level !== undefined && current !== undefined
+      && !!level.linked === !!current.linked && level.name === current.name
+      && path.every((e, i) => e.name === this._breadcrumb[i].name);
+    this._revealId = id;
+    if (!sameLevel) {
+      this._breadcrumb = path;
+      await this._loadCurrentDir();
+    }
+    if (this._revealId !== id) return true; // the user moved on meanwhile
+    const tile = this.gridEl.querySelector<HTMLElement>(`.image-thumb[data-id="${CSS.escape(id)}"]`);
+    if (!tile) { this._revealId = null; return false; }
+    this._layoutStacks(); // opens its stack and scrolls to it
+    tile.classList.remove('revealed');
+    void tile.offsetWidth; // restart the highlight animation
+    tile.classList.add('revealed');
+    tile.addEventListener('animationend', () => tile.classList.remove('revealed'), { once: true });
+    return true;
+  }
+
+  /** The breadcrumb of the level listing photo `id`, or null. */
+  private async _levelOf(id: string): Promise<ImageSidebar['_breadcrumb'] | null> {
+    while (this._placedVersion !== this._linkVersion) await this._placeLinked();
+    const linkedLevel = { name: LINKED_FOLDER_NAME, handle: null, linked: true as const };
+    if (this._linkedOutside.includes(id)) {
+      return this._hasFolder ? [this._breadcrumb[0], linkedLevel] : [linkedLevel];
+    }
+    if (!this._hasFolder) return null;
+    const root = this._breadcrumb[0];
+    // The id the folder scan gives the file (a linked photo's differs).
+    let treeId = id;
+    for (const [t, projectId] of this._linkedAt) if (projectId === id) { treeId = t; break; }
+
+    let dirs: string[] | null = null;
+    let unlisted = false;
+    if (!root.handle) {
+      if (this._fallbackFiles.has(treeId)) dirs = treeId.split('/').slice(0, -1);
+    } else {
+      const linked = this._linked.get(id);
+      const handle = this._handles.get(treeId) ?? this._pathHandles.get(id)
+        ?? (linked && !(linked instanceof File) ? linked : undefined);
+      const parts = handle ? await root.handle.resolve(handle).catch(() => null) : null;
+      if (parts) dirs = parts.slice(0, -1);
+      else if (!isAbsoluteImageId(treeId)) { dirs = treeId.split('/').slice(0, -1); unlisted = true; }
+    }
+    if (!dirs) return null;
+
+    const path: ImageSidebar['_breadcrumb'] = [root];
+    let dir = root.handle;
+    for (const name of dirs) {
+      if (dir) {
+        const next: FileSystemDirectoryHandle | null = await dir.getDirectoryHandle(name).catch(() => null);
+        if (!next) return null;
+        dir = next;
+      }
+      path.push({ name, handle: dir });
+    }
+    // A level not listed yet: only if that folder holds the photo.
+    if (unlisted && dir && typeof dir.getFileHandle === 'function'
+        && !(await dir.getFileHandle(imageName(treeId)).catch(() => null))) return null;
+    return path;
+  }
+
+  /** Desktop app: the absolute path of photo `id`'s file, else null. */
+  filePathOf(id: string): string | null {
+    const linked = this._linked.get(id);
+    return desktopPathOf(id, this._handles.get(id) ?? this._pathHandles.get(id) ?? linked ?? null);
   }
 
   // -------------------------------------------------------------------------

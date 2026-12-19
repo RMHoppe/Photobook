@@ -1214,7 +1214,7 @@ function wireRightSidebar() {
   });
 
   const photoPanel = new SidebarPhotoInfoPanel(panelPhoto, sidebar);
-  const frameImagePanel = new FrameImagePanel(panelFrameImage, sidebar);
+  const frameImagePanel = new FrameImagePanel(panelFrameImage, sidebar, () => showLayoutBrowser(false));
 
   const textEditor = new TextElementEditor(
     panelText,
