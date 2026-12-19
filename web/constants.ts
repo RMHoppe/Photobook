@@ -38,8 +38,9 @@ export const DECODE_CONCURRENCY = 4;
 export const HEIC_TILE_WORKERS_MAX = 4;
 
 /** Image file extensions recognised by the sidebar and image-loader modal.
- *  HEIC/HEIF are decoded by libheif (heic.ts), the rest by the browser. */
-export const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.heic', '.heif'] as const;
+ *  HEIC/HEIF are decoded by heic.ts, CR2/CR3 (Canon RAW) are read as the
+ *  JPEG inside them (raw.ts), the rest by the browser. */
+export const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.heic', '.heif', '.cr2', '.cr3'] as const;
 
 /** File name of an image id (a relative or absolute path, `/` or `\\`). */
 export function imageName(id: string): string {

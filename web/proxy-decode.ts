@@ -20,13 +20,18 @@
 // way, except that a HEIC's comes from its embedded thumbnail when that is at
 // least half the size asked for: a few ms instead of the photo's ~1 s. This is
 // the one place where a format chooses its small-proxy source.
+//
+// A RAW photo (CR2, CR3) is decoded and measured as the camera's JPEG inside
+// it (raw.ts `photoBlob`), as everywhere else in the app.
 
 import { PROXY_QUALITY } from './constants.js';
 import { jpegOrientation } from './exif.js';
 import { decodeHeic, encodeJpeg, heicThumbnailFile, heifInfo, isHeic, isHeicBlob, type HeicDecodeOptions } from './heic.js';
+import { photoBlob } from './raw.js';
 
-/** Decode `blob` to a bitmap no larger than `maxSide` × `maxSide`. */
-export async function decodeProxy(blob: Blob, maxSide: number): Promise<ImageBitmap> {
+/** Decode `photo` to a bitmap no larger than `maxSide` × `maxSide`. */
+export async function decodeProxy(photo: Blob, maxSide: number): Promise<ImageBitmap> {
+  const blob = await photoBlob(photo);
   if (await isHeicBlob(blob)) return decodeHeicProxy(blob, maxSide);
   const longest = await readLongestSide(blob);
   let bitmap: ImageBitmap;
@@ -192,11 +197,12 @@ function valid(w: number, h: number): [number, number] | null {
  *  segments and a HEIC's `meta` box. */
 const DIMS_HEAD_BYTES = 256 * 1024;
 
-/** A JPEG's displayed [width, height] from its header and EXIF orientation,
- *  a HEIC's from its boxes (crop and rotation applied), or null for other
- *  formats (and unreadable headers). */
-export async function headerDisplayDims(blob: Blob): Promise<[number, number] | null> {
+/** A JPEG's displayed [width, height] from its header and EXIF orientation
+ *  (a RAW's: its embedded JPEG's), a HEIC's from its boxes (crop and rotation
+ *  applied), or null for other formats (and unreadable headers). */
+export async function headerDisplayDims(photo: Blob): Promise<[number, number] | null> {
   try {
+    const blob = await photoBlob(photo);
     const dv = new DataView(await blob.slice(0, DIMS_HEAD_BYTES).arrayBuffer());
     if (isHeic(dv)) {
       const info = heifInfo(dv);

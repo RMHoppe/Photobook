@@ -19,6 +19,7 @@
 import type { PhotobookEditor } from './pkg/photobook_core.js';
 import { readImageSource, type CeweExportResult, type CeweProduct, type CeweRender } from './types.js';
 import { isHeicBlob, readPhotoBytes } from './heic.js';
+import { photoBlob } from './raw.js';
 import { exportCeweMcf, getPageSizeMm, getUsedImageIds, renderCewePhoto, saveStateWithImageIds } from './wasm-bridge.js';
 import type { CewePhotoReply, CewePhotoRequest } from './cewe-photo-worker.js';
 import { workerClient } from './worker-client.js';
@@ -396,9 +397,10 @@ export class ExportDialog {
       });
 
       const sources = await getFiles(new Set(res.files.map(f => f.imageId)));
-      // A HEIC goes in as a JPEG made in memory (CEWE's file name says .jpg).
+      // A HEIC goes in as a JPEG made in memory, a RAW as the camera's JPEG
+      // inside it (CEWE's file name says .jpg for both).
       const blobs = new Map(await Promise.all(sources.map(async f => {
-        const blob = typeof f.source === 'string' ? new Blob([await readImageSource(f.source)]) : f.source;
+        const blob = await photoBlob(typeof f.source === 'string' ? new Blob([await readImageSource(f.source)]) : f.source);
         return [f.id, await isHeicBlob(blob) ? new Blob([await readPhotoBytes(blob) as BlobPart]) : blob] as const;
       })));
       // Baked photos (turned, mirrored or stretched in their frame): a JPEG

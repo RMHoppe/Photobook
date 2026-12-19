@@ -1,12 +1,15 @@
 // exif.ts — Minimal EXIF reader: capture timestamp + GPS position, plus the
 // embedded JPEG preview used for instant sidebar thumbnails.
 //
-// Handles JPEG (APP1 "Exif" segment), PNG (eXIf chunk) and HEIC (the Exif
-// item its `meta` box points to, read in a second slice). Reads just the
+// Handles JPEG (APP1 "Exif" segment), PNG (eXIf chunk), HEIC (the Exif
+// item its `meta` box points to, read in a second slice) and RAW files (the
+// EXIF of the JPEG raw.ts makes of them). Reads just the
 // file head so opening a 30 MB photo doesn't pull it fully into memory.
 // Anything unparseable yields an empty result — never throws.
 
 import { heifInfo, isHeic } from './heic.js';
+import { photoBlob } from './raw.js';
+import { openTiff, readAscii, type TiffEntry } from './tiff.js';
 
 export interface ExifInfo {
   /** Capture time (DateTimeOriginal, falling back to DateTime), local time. */
@@ -22,8 +25,9 @@ const empty = (): ExifInfo => ({ timestamp: null, location: null });
 /** EXIF must sit near the file start; 512 KB covers even large maker notes. */
 const HEAD_BYTES = 512 * 1024;
 
-export async function readExif(file: Blob): Promise<ExifInfo> {
+export async function readExif(photo: Blob): Promise<ExifInfo> {
   try {
+    const file = await photoBlob(photo);
     const head = new DataView(await file.slice(0, HEAD_BYTES).arrayBuffer());
     const tiff = isHeic(head) ? await heicTiffBlock(file, head) : findTiffBlock(head);
     return tiff ? parseTiff(tiff) : empty();
@@ -117,12 +121,6 @@ async function heicTiffBlock(file: Blob, head: DataView): Promise<DataView | nul
     : null;
 }
 
-function readAscii(dv: DataView, off: number, n: number): string {
-  let s = '';
-  for (let i = 0; i < n && off + i < dv.byteLength; i++) s += String.fromCharCode(dv.getUint8(off + i));
-  return s;
-}
-
 const TAG_DATETIME          = 0x0132;
 const TAG_EXIF_IFD          = 0x8769;
 const TAG_GPS_IFD           = 0x8825;
@@ -134,58 +132,7 @@ const TAG_PIXEL_X           = 0xA002;
 const TAG_PIXEL_Y           = 0xA003;
 const GPS_LAT_REF = 0x0001, GPS_LAT = 0x0002, GPS_LON_REF = 0x0003, GPS_LON = 0x0004;
 
-interface Entry { type: number; count: number; valueOff: number }
-
-interface Tiff {
-  le: boolean;
-  /** Offset of IFD0 from the TIFF start. */
-  ifd0Off: number;
-  readIfd(off: number): Map<number, Entry>;
-  /** Offset of the IFD chained after the one at `off` (0 = none). */
-  nextIfd(off: number): number;
-  /** Follow a pointer tag (Exif/GPS IFD) to its sub-IFD. */
-  subIfd(en: Entry | undefined): Map<number, Entry>;
-  /** A single SHORT or LONG value. */
-  uint(en: Entry | undefined): number | null;
-}
-
-function openTiff(dv: DataView): Tiff | null {
-  if (dv.byteLength < 8) return null;
-  const bom = dv.getUint16(0);
-  const le  = bom === 0x4949;
-  if (!le && bom !== 0x4D4D) return null;
-  if (dv.getUint16(2, le) !== 42) return null;
-
-  const readIfd = (off: number): Map<number, Entry> => {
-    const entries = new Map<number, Entry>();
-    if (off <= 0 || off + 2 > dv.byteLength) return entries;
-    const n = dv.getUint16(off, le);
-    for (let i = 0; i < n; i++) {
-      const e = off + 2 + i * 12;
-      if (e + 12 > dv.byteLength) break;
-      entries.set(dv.getUint16(e, le), {
-        type:     dv.getUint16(e + 2, le),
-        count:    dv.getUint32(e + 4, le),
-        valueOff: e + 8,
-      });
-    }
-    return entries;
-  };
-  const nextIfd = (off: number): number => {
-    if (off <= 0 || off + 2 > dv.byteLength) return 0;
-    const p = off + 2 + dv.getUint16(off, le) * 12;
-    return p + 4 <= dv.byteLength ? dv.getUint32(p, le) : 0;
-  };
-  const subIfd = (en: Entry | undefined): Map<number, Entry> =>
-    en && (en.type === 4 || en.type === 13) ? readIfd(dv.getUint32(en.valueOff, le)) : new Map();
-  const uint = (en: Entry | undefined): number | null => {
-    if (!en || en.count < 1) return null;
-    if (en.type === 3) return dv.getUint16(en.valueOff, le);
-    if (en.type === 4) return dv.getUint32(en.valueOff, le);
-    return null;
-  };
-  return { le, ifd0Off: dv.getUint32(4, le), readIfd, nextIfd, subIfd, uint };
-}
+type Entry = TiffEntry;
 
 function parseThumbnail(dv: DataView): ExifThumbnail | null {
   const t = openTiff(dv);

@@ -24,6 +24,7 @@ import {
   type Box, type Extent, type ItemProperty,
 } from './heif-boxes.js';
 import { decodeHeicHardware } from './heic-webcodecs.js';
+import { isRaw, photoBlob } from './raw.js';
 
 /** Brands of HEIF files with HEVC images. AVIF (also HEIF) is left to the
  *  browser, which decodes it natively. */
@@ -426,9 +427,14 @@ export function withIccProfile(jpeg: Uint8Array, icc: Uint8Array): Uint8Array {
 }
 
 /** A photo's bytes for the export (Rust reads JPEG and PNG): the file as it
- *  is, or for a HEIC a full-size JPEG made in memory. */
+ *  is, for a RAW its embedded JPEG (raw.ts), for a HEIC a full-size JPEG made
+ *  in memory. */
 export async function readPhotoBytes(source: ImageSource): Promise<Uint8Array> {
-  const bytes = new Uint8Array(await readImageSource(source));
+  const blob = typeof source === 'string' ? null : await photoBlob(source);
+  let bytes = new Uint8Array(await readImageSource(blob ?? source));
+  if (!blob && isRaw(new DataView(bytes.buffer, 0, Math.min(bytes.length, 16)))) {
+    bytes = new Uint8Array(await (await photoBlob(new Blob([bytes as BlobPart]))).arrayBuffer());
+  }
   if (!isHeic(new DataView(bytes.buffer, 0, Math.min(bytes.length, 64)))) return bytes;
   const { image, icc } = await decodeHeic(bytes);
   return encodeJpeg(image, EXPORT_JPEG_QUALITY, icc);

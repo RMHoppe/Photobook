@@ -250,8 +250,8 @@ fn argb(s: &str, alpha: f32) -> String {
 }
 
 /// A photo file name that is safe in a folder, unique case-insensitively.
-/// A HEIC/HEIF photo is written as a JPEG (export-dialog.ts converts it), so
-/// its name ends in `.jpg`.
+/// A HEIC/HEIF photo is written as a JPEG (export-dialog.ts converts it), and
+/// a CR2/CR3 RAW as the JPEG inside it (raw.ts), so their names end in `.jpg`.
 fn file_name_for(id: &str, taken: &mut HashSet<String>) -> String {
     let base = id.rsplit(['/', '\\']).next().unwrap_or(id);
     let clean: String = base.chars()
@@ -263,7 +263,7 @@ fn file_name_for(id: &str, taken: &mut HashSet<String>) -> String {
         Some(i) if i > 0 => (clean[..i].to_string(), clean[i..].to_string()),
         _ => (clean.clone(), String::new()),
     };
-    let ext = if [".heic", ".heif"].contains(&ext.to_lowercase().as_str()) { ".jpg".to_string() } else { ext };
+    let ext = if [".heic", ".heif", ".cr2", ".cr3"].contains(&ext.to_lowercase().as_str()) { ".jpg".to_string() } else { ext };
     let mut name = format!("{stem}{ext}");
     let mut n = 2;
     while taken.contains(&name.to_lowercase()) {
@@ -1037,6 +1037,8 @@ mod tests {
         // HEIC photos are written as JPEGs; the new name stays unique.
         assert_eq!(file_name_for("iPhone/IMG_1.HEIC", &mut t), "IMG_1.jpg");
         assert_eq!(file_name_for("Other/IMG_1.heif", &mut t), "IMG_1_2.jpg");
+        assert_eq!(file_name_for("100EOS5D/_07A9400.CR2", &mut t), "_07A9400.jpg");
+        assert_eq!(file_name_for("R5/IMG_2.cr3", &mut t), "IMG_2.jpg");
     }
 
     #[test]

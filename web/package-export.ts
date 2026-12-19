@@ -2,7 +2,8 @@
 // everything it needs, `<name>.photobook` plus `photos/`, every photo a JPEG.
 //
 //   - Only the photos the book uses (frames and background photos).
-//   - A JPEG is copied byte for byte. Anything else (HEIC, PNG, WebP, …) is
+//   - A JPEG is copied byte for byte, a RAW (CR2/CR3) as the camera's JPEG
+//     inside it with the RAW's EXIF (raw.ts). Anything else (HEIC, PNG, WebP, …) is
 //     decoded upright at full size, flattened onto white and encoded at
 //     EXPORT_JPEG_QUALITY with its ICC profile (HEIC) and its EXIF, with the
 //     orientation reset to 1 (capture time and GPS stay for auto-layout).
@@ -18,6 +19,7 @@ import { desktop } from './desktop.js';
 import { exifForUprightCopy, withExif } from './exif.js';
 import { EXPORT_JPEG_QUALITY, isHeic, readPhotoBytes } from './heic.js';
 import { rememberProjectFolder } from './persist.js';
+import { photoBlob } from './raw.js';
 import type { PhotoMetaMap } from './photo-meta.js';
 import { serializeProject } from './project-io.js';
 import { readImageSource, type ImageSource } from './types.js';
@@ -41,7 +43,8 @@ export function packagePhotoNames(ids: readonly string[]): Map<string, string> {
 
 /** A photo as the package's JPEG: a JPEG as it is, anything else converted. */
 export async function packagePhoto(source: ImageSource): Promise<{ data: Blob; converted: boolean }> {
-  const blob = typeof source === 'string' ? new Blob([await readImageSource(source)]) : source;
+  // A RAW photo is its embedded JPEG (with the RAW's EXIF and profile), so it is copied.
+  const blob = await photoBlob(typeof source === 'string' ? new Blob([await readImageSource(source)]) : source);
   const head = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
   if (head[0] === 0xFF && head[1] === 0xD8 && head[2] === 0xFF) return { data: blob, converted: false };
   let jpeg: Uint8Array;

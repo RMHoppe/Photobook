@@ -114,7 +114,10 @@ Select a single frame that contains an image and a details panel appears at the 
 | JPEG | Yes | Yes |
 | PNG | Yes | Yes; transparency rendered on white |
 | HEIC / HEIF (iPhone photos) | Yes | Yes |
+| Canon RAW (CR2, CR3) | Yes, as the camera's JPEG inside the file | Yes, as the camera's JPEG inside the file |
 | WebP, GIF, AVIF | Yes (if the browser can decode them) | **No** — the frame is left empty in the exported PDF |
+
+Canon RAW photos (`.CR2`, `.CR3`) are listed and placed like JPEGs. Every RAW file contains a full-size JPEG that the camera made when it took the photo, and the app uses that JPEG: it looks as it does on the camera's screen, with the camera's colours and picture style. The RAW data itself is not developed, so edits you made in a RAW editor such as Lightroom are not shown; export a JPEG from that program to use an edited version. The capture date, location and camera details come from the RAW file, and photos taken in Adobe RGB keep their colours. The PDF, a CEWE project and a project package use the same JPEG (named `.jpg`). Some older cameras store a smaller JPEG (around 1.5 megapixels); the resolution check then warns when such a photo is placed too large.
 
 HEIC photos are read directly; you don't need to convert them first. Where the computer can decode HEVC video in hardware (most computers from the last several years, in Chrome, Edge and the desktop app), a HEIC photo shows about as quickly as a JPEG. Otherwise the app decodes it itself: the first one takes a moment while the decoder loads, and each photo takes a fraction of a second longer than a JPEG. In the PDF and in a CEWE project it goes in as a high-quality JPEG with its colour profile, and your original files stay as they are.
 

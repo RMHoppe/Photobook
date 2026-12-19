@@ -36,7 +36,7 @@ const WEB_ROOT = app.isPackaged ? path.join(__dirname, 'web') : path.join(__dirn
 let webBundle = null;
 
 /** Photo formats the web app reads (web/constants.ts IMAGE_EXTS). */
-const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.heic', '.heif']);
+const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.heic', '.heif', '.cr2', '.cr3']);
 /** Project files. A `.json` project is only accepted once the user picked it
  *  in a dialog or opened it from the OS (see `grantedProjects`). */
 const PROJECT_EXT = '.photobook';
@@ -60,6 +60,8 @@ const MIME = {
   '.avif': 'image/avif',
   '.heic': 'image/heic',
   '.heif': 'image/heif',
+  '.cr2': 'image/x-canon-cr2',
+  '.cr3': 'image/x-canon-cr3',
   '.ico': 'image/x-icon',
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',

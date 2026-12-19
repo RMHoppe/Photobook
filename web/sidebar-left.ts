@@ -1376,9 +1376,14 @@ export class ImageSidebar {
     const proxy = await this._decodeProxy(buf.slice(0), PROXY_MAX_PX);
     this._proxies.set(id, proxy);
 
-    const bm = await createImageBitmap(new Blob([buf]));
-    this._dims.set(id, [bm.width, bm.height]);
-    bm.close();
+    const dims = await headerDisplayDims(new Blob([buf]));
+    if (dims) {
+      this._dims.set(id, dims);
+    } else {
+      const bm = await createImageBitmap(new Blob([buf]));
+      this._dims.set(id, [bm.width, bm.height]);
+      bm.close();
+    }
   }
 
   /**
