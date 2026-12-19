@@ -3,7 +3,7 @@
 import type { PhotobookEditor } from './pkg/photobook_core.js';
 import type { SpreadSummary } from './types.js';
 import { isSinglePageKind } from './types.js';
-import { getSpreadsInfo, getThumbnailData, getThumbnailBackgrounds, getDirtySpreadIndices, getInteriorPageCount, getPageRuleMax } from './wasm-bridge.js';
+import { getSpreadsInfo, getThumbnailData, getThumbnailBackgrounds, getDirtySpreadIndices, getInteriorPageCount, getPageRuleMax, getPageRuleMultiple } from './wasm-bridge.js';
 import type { CanvasRenderer } from './canvas.js';
 import { isImageDrag, readImageDrop, type ImageDropPayload, type ImageDropTarget } from './image-drop.js';
 
@@ -203,15 +203,24 @@ export class Footer {
     this.spreadCountLabel.textContent = `${count} spread${count === 1 ? '' : 's'}`;
     const pages = getInteriorPageCount(editor);
     this.pageCountLabel.textContent = `${pages} page${pages === 1 ? '' : 's'}`;
-    // Past the print shop's maximum (advisory, adding is never blocked).
+    // Past the print shop's maximum or off its page multiple (both advisory:
+    // spreads are added and removed one at a time; preflight reports them too).
     const max = getPageRuleMax(editor);
-    const over = max > 0 && pages > max;
-    this.spreadCountLabel.classList.toggle('over-limit', over);
-    this.pageCountLabel.classList.toggle('over-limit', over);
-    this.spreadCountLabel.title = over ? `More than the print shop’s maximum of ${max} interior pages` : '';
-    this.pageCountLabel.title = over
-      ? `More than the print shop’s maximum of ${max} interior pages`
-      : 'Interior pages (covers not counted)';
+    const multiple = getPageRuleMultiple(editor);
+    const problems: string[] = [];
+    if (max > 0 && pages > max) problems.push(`More than the print shop’s maximum of ${max} interior pages`);
+    if (multiple > 1 && pages % multiple !== 0) {
+      const add = (multiple - pages % multiple) / 2;
+      const remove = (pages % multiple) / 2;
+      const spreads = (n: number) => `${n} spread${n === 1 ? '' : 's'}`;
+      problems.push(`The print shop needs the interior pages in steps of ${multiple}: `
+        + `add ${spreads(add)} or delete ${spreads(remove)}`);
+    }
+    const flagged = problems.length > 0;
+    this.spreadCountLabel.classList.toggle('over-limit', flagged);
+    this.pageCountLabel.classList.toggle('over-limit', flagged);
+    this.spreadCountLabel.title = problems.join('\n');
+    this.pageCountLabel.title = flagged ? problems.join('\n') : 'Interior pages (covers not counted)';
   }
 
   /** Scrolls the strip just enough to show the current spread's thumbnail

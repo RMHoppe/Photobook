@@ -324,9 +324,9 @@ pub struct PhotobookDocument {
     /// compute the spine themselves and want one PDF of single pages.
     #[serde(default)]
     pub export_cover_pages: bool,
-    /// Page-count rules from the selected print-shop spec. The minimum and
-    /// multiple are enforced when adding/removing spreads; the maximum is
-    /// only flagged (footer, preflight). 0 disables a rule. Counts are
+    /// Page-count rules from the selected print-shop spec. The minimum is
+    /// enforced when removing spreads; the maximum and the multiple are only
+    /// flagged (footer, preflight). 0 disables a rule. Counts are
     /// interior pages (2 per content spread).
     #[serde(default)]
     pub page_rule_min: u32,
@@ -439,23 +439,11 @@ impl PhotobookDocument {
         }
     }
 
-    /// Content spreads one Add inserts: up to the next interior page count on
-    /// the spec's multiple, so a whole step from a count already on it and
-    /// less from one that isn't (a book made before the rule).
-    pub fn spreads_to_add(&self) -> usize {
-        let m = self.page_rule_multiple;
-        if m <= 2 { return 1; }
-        let pages = self.interior_page_count();
-        ((m - pages % m) / 2).max(1) as usize
-    }
-
-    /// Content spreads one Remove takes out: down to the previous interior
-    /// page count on the spec's multiple (see `spreads_to_add`).
-    pub fn spreads_to_remove(&self) -> usize {
-        let m = self.page_rule_multiple;
-        if m <= 2 { return 1; }
-        let rest = self.interior_page_count() % m;
-        ((if rest == 0 { m } else { rest }) / 2).max(1) as usize
+    /// True when the interior page count is off the spec's multiple. Advisory
+    /// like the maximum: spreads are added and removed one at a time, the
+    /// footer and preflight flag the book instead.
+    pub fn off_page_multiple(&self) -> bool {
+        self.page_rule_multiple > 1 && self.interior_page_count() % self.page_rule_multiple != 0
     }
 
     /// True if `step` more content spreads would stay within the spec's

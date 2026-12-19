@@ -124,15 +124,14 @@ impl PhotobookEditor {
     // Spreads
     // -----------------------------------------------------------------------
 
-    /// Add content spreads (one, or up to the next page count on the print
-    /// spec's multiple). The spec's maximum never blocks it (see
-    /// `over_page_max`). Returns whether spreads were added (always true).
+    /// Add one content spread. The spec's maximum and multiple never block
+    /// it: the footer and preflight flag the book instead (see
+    /// `over_page_max`, `off_page_multiple`). Returns true.
     pub fn add_page(&mut self) -> bool {
-        let step = self.doc.spreads_to_add();
         // Insert right after the current spread (kept inside the content
-        // range) and navigate to the first new one.
+        // range) and navigate to it.
         let at = self.doc.current_spread + 1;
-        let first_new = self.doc.insert_blank_spreads(at, step);
+        let first_new = self.doc.insert_blank_spreads(at, 1);
         self.after_spread_list_change(first_new);
         true
     }
@@ -143,9 +142,8 @@ impl PhotobookEditor {
         self.can_remove_pages(vec![spread_idx])
     }
 
-    /// Remove the given spread (plus trailing spreads, down to the previous
-    /// page count on the print spec's multiple). Returns false when the spec's
-    /// minimum page count or the structural minimum blocks it.
+    /// Remove the given spread. Returns false when the spec's minimum page
+    /// count or the structural minimum blocks it.
     pub fn remove_page(&mut self, spread_idx: u32) -> bool {
         self.remove_pages(vec![spread_idx])
     }
@@ -153,63 +151,44 @@ impl PhotobookEditor {
     /// Whether `remove_pages(indices)` would remove them: every index is a
     /// content spread and the book keeps its minimum page count.
     pub fn can_remove_pages(&self, indices: Vec<u32>) -> bool {
-        self.pages_removal(&indices, true).is_some()
+        self.pages_removal(&indices).is_some()
     }
 
     /// Whether `cut_pages(indices)` would remove them.
     pub fn can_cut_pages(&self, indices: Vec<u32>) -> bool {
-        self.pages_removal(&indices, false).is_some()
+        self.can_remove_pages(indices)
     }
 
-    /// Remove exactly the content spreads at `indices` (the cut half of cut
-    /// and paste): like `remove_pages`, but without dropping more spreads to
-    /// keep the page count on the spec's multiple, since the paste brings
-    /// them back. Returns false (and changes nothing) when refused.
+    /// Remove the content spreads at `indices` (the cut half of cut and
+    /// paste); the same as `remove_pages`.
     pub fn cut_pages(&mut self, indices: Vec<u32>) -> bool {
-        let Some(removal) = self.pages_removal(&indices, false) else { return false };
-        self.apply_pages_removal(removal);
-        true
+        self.remove_pages(indices)
     }
 
-    /// Remove the content spreads at `indices` together, plus trailing
-    /// spreads down to the next interior page count on the spec's multiple
-    /// below what is left. All or nothing: returns false (and changes
-    /// nothing) when an index is not a content spread or the spec's minimum
-    /// page count or the structural minimum blocks it.
+    /// Remove exactly the content spreads at `indices`, nothing else: a page
+    /// count off the spec's multiple is only flagged (`off_page_multiple`).
+    /// All or nothing: returns false (and changes nothing) when an index is
+    /// not a content spread or the spec's minimum page count or the
+    /// structural minimum blocks it.
     pub fn remove_pages(&mut self, indices: Vec<u32>) -> bool {
-        let Some(removal) = self.pages_removal(&indices, true) else { return false };
-        self.apply_pages_removal(removal);
-        true
-    }
-
-    fn apply_pages_removal(&mut self, (picked, extra): (Vec<usize>, usize)) {
+        let Some(picked) = self.pages_removal(&indices) else { return false };
         for &i in picked.iter().rev() { self.doc.spreads.remove(i); }
-        // Keep the interior page count on the spec's multiple by also
-        // dropping content spreads from the end of the book.
-        for _ in 0..extra {
-            let last = self.doc.last_content_idx();
-            self.doc.remove_spread(last);
-        }
         // The spread that slid into the first removed one's place is current.
         let cur = picked[0].min(self.doc.last_content_idx());
         self.after_spread_list_change(cur);
+        true
     }
 
-    /// The sorted content-spread indices `remove_pages` takes out, and how
-    /// many more spreads it drops from the end (only with `round`: down to
-    /// the spec's multiple); None when it is refused.
-    fn pages_removal(&self, indices: &[u32], round: bool) -> Option<(Vec<usize>, usize)> {
+    /// The sorted content-spread indices `remove_pages` takes out; None when
+    /// it is refused.
+    fn pages_removal(&self, indices: &[u32]) -> Option<Vec<usize>> {
         let mut picked: Vec<usize> = indices.iter().map(|&i| i as usize).collect();
         picked.sort_unstable();
         picked.dedup();
         // Cover spreads (wraparound or standalone front/back page) are fixed.
         if picked.is_empty() || picked.iter().any(|&i| self.doc.spreads.get(i)
             .is_none_or(|s| s.kind != SpreadKind::Content)) { return None; }
-        let k = picked.len();
-        let m = self.doc.page_rule_multiple;
-        let left = self.doc.interior_page_count().checked_sub(2 * k as u32)?;
-        let extra = if round && m > 2 { (left % m / 2) as usize } else { 0 };
-        self.doc.can_remove_spreads(k + extra).then_some((picked, extra))
+        self.doc.can_remove_spreads(picked.len()).then_some(picked)
     }
 
     /// Store the page-count rules of the selected print-shop spec
@@ -515,6 +494,13 @@ impl PhotobookEditor {
     /// footer shows the counts in red past it, preflight reports it.
     pub fn page_rule_max(&self) -> u32 {
         self.doc.page_rule_max
+    }
+
+    /// The spec's interior page-count multiple (0 or 1 = none). Advisory
+    /// like the maximum: adding and removing go one spread at a time, the
+    /// footer and preflight flag a count off it.
+    pub fn page_rule_multiple(&self) -> u32 {
+        self.doc.page_rule_multiple
     }
 
     /// Phase 1 of the staged export for one output file. `target` selects which

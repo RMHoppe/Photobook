@@ -61,7 +61,7 @@ A paste brings back the spreads as they were when you copied them. Covers cannot
 
 ## Deleting spreads
 
-Click the **− Spread** button in the footer, or select a spread in the footer and press **Delete**. A confirmation dialog appears. Cover spreads cannot be deleted, and at least one content spread must remain (two if endpapers are enabled). A print-shop preset may require more — see [Exporting to PDF](export-pdf.md#export-options). Some presets also want the page count in steps (CEWE: 4 pages), so **+ Spread** inserts two spreads and deleting a spread also removes the last spread of the book.
+Click the **− Spread** button in the footer, or select a spread in the footer and press **Delete**. A confirmation dialog appears. Cover spreads cannot be deleted, and at least one content spread must remain (two if endpapers are enabled). A print-shop preset may require more — see [Exporting to PDF](export-pdf.md#export-options). Some presets also want the page count in steps (CEWE: 4 pages). **+ Spread** and deleting still work one spread at a time; while the count is off the steps, the spread and page counts in the footer turn red (hover them to see how many spreads to add or delete) and the export's checks warn.
 
 ## Spread settings
 

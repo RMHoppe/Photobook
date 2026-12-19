@@ -987,8 +987,8 @@ pub(crate) mod test_impls {
         assert_eq!(order(&ed), vec![ids[0], ids[2], ids[4], ids[1], ids[3], ids[5]]);
     }
 
-    /// Several spreads are removed together, all or nothing, rounding the
-    /// page count down to the spec's multiple like a single removal.
+    /// Several spreads are removed together, all or nothing, and exactly
+    /// those: a spec's page multiple never drops or adds other spreads.
     pub fn remove_pages_removes_a_selection() {
         let mut ed = ed();
         for _ in 0..5 { ed.add_page(); } // cover + content spreads at 1..=6
@@ -1008,19 +1008,18 @@ pub(crate) mod test_impls {
         assert!(!ed.remove_pages(vec![1, 2, 3, 4]));
         assert_eq!(ed.doc.content_spread_count(), 4);
 
-        // Multiple of 4 pages: 8 pages, removing one spread (6 left) also drops
-        // one from the end; removing two lands on 4 exactly.
+        // Multiple of 4 pages (CEWE): 8 pages, removing one spread in the
+        // middle removes only it, leaving the last spread alone (6 pages,
+        // flagged); Add inserts one spread.
         ed.update_page_count_rules(0, 0, 4);
         assert!(ed.remove_pages(vec![1]));
-        assert_eq!(order(&ed), vec![ids[0], ids[3], ids[5]]);
-        ed.add_page(); // one step of 4 pages: 8 again
-        assert_eq!(ed.doc.interior_page_count(), 8);
-        assert!(ed.remove_pages(vec![1, 2]));
-        assert_eq!(ed.doc.interior_page_count(), 4);
-
-        // A cut removes only the picked spread, off the multiple.
+        assert_eq!(order(&ed), vec![ids[0], ids[3], ids[5], ids[6]]);
+        assert!(ed.doc.off_page_multiple());
         ed.add_page();
         assert_eq!(ed.doc.interior_page_count(), 8);
+        assert!(!ed.doc.off_page_multiple());
+
+        // A cut removes only the picked spread too.
         assert!(ed.can_cut_pages(vec![2]));
         assert!(ed.cut_pages(vec![2]));
         assert_eq!(ed.doc.interior_page_count(), 6);

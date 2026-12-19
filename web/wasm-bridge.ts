@@ -63,6 +63,11 @@ export function getPageRuleMax(editor: PhotobookEditor): number {
   return editor.page_rule_max();
 }
 
+/** The print shop's interior page-count multiple (0 or 1 = none). Advisory only. */
+export function getPageRuleMultiple(editor: PhotobookEditor): number {
+  return editor.page_rule_multiple();
+}
+
 export function getExportSettings(editor: PhotobookEditor): ExportSettings {
   return JSON.parse(editor.get_export_settings()) as ExportSettings;
 }
