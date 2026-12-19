@@ -12,7 +12,7 @@ import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
 import { confirmDialog, type ConfirmButton } from './utils.js';
 import { idleMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setMarginAutoBorder, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
-import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, getBoxModel, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, importSpreads, type PageLayoutRequest} from './wasm-bridge.js';
+import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, getBoxModel, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, importSpreads, renameImageIds, type PageLayoutRequest} from './wasm-bridge.js';
 import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets, ImageTarget, PreflightRules } from './types.js';
 import { isSinglePageKind } from './types.js';
 import { getPrintShopSpec, printShopOptionsHtml, specRules } from './print-shop-specs.js';
@@ -27,11 +27,11 @@ import { trackFieldEdits, lastFieldEdit } from './ui-fields.js';
 import { InlineEditor } from './inline-editor.js';
 import { exportPdf } from './export.js';
 import { DocsPanel } from './docs-panel.js';
-import { saveProject, openProject, readProject, writeProjectFile, serializeProject, filePermission, canWriteFiles } from './project-io.js';
-import { readAutosave, writeAutosave, clearAutosave, requestPersistentStorage, recentFolders, rememberFolder, projectFolder, rememberProjectFolder, projectExtraFolders, rememberProjectExtraFolders, folderPermission, readPrefs, writePrefs, recentProjects, rememberProject, forgetProject } from './persist.js';
+import { saveProject, openProject, readProject, parseProject, writeProjectFile, serializeProject, filePermission, canWriteFiles } from './project-io.js';
+import { readAutosave, writeAutosave, clearAutosave, requestPersistentStorage, recentFolders, rememberFolder, projectFolder, rememberProjectFolder, projectExtraFolders, rememberProjectExtraFolders, folderPermission, readPrefs, writePrefs, recentProjects, rememberProject, forgetProject, readLastOpened, writeLastOpened } from './persist.js';
 import type { ExtraPhotoFolder, RecentProject } from './persist.js';
 import { OrderDialog } from './pod/order-dialog.js';
-import { connectDesktop, desktop, droppedImageId, imageHandlesForIds, showDesktopDocument } from './desktop.js';
+import { backupProjectFile, canBackupProjects, connectDesktop, desktop, desktopImageId, droppedImageId, imageHandlesForIds, readProjectBackup, showDesktopDocument } from './desktop.js';
 import { getOrderTarget } from './pod/registry.js';
 import { PAGE_FORMAT_GROUPS } from './sidebar-project-settings.js';
 import { ImageLoaderModal } from './image-loader-modal.js';
@@ -189,6 +189,20 @@ let savedMetaRev = -1;
 /** Set when the file can't be written without a user gesture (permission
  *  lapsed after a reload) or the last write failed; Save resumes it. */
 let fileAutosavePaused = false;
+/** Autosave writes the project file only after the user saved it in this
+ *  session (Save, Save As): opening or restoring a project and editing it
+ *  (relinking photos included) leaves the file as it is until Save, so the
+ *  changes can still be dropped. Until then they are kept in the browser's
+ *  recovery copy (IndexedDB) only. */
+let fileAutosaveArmed = false;
+/** The open project as it was read from its file, for Revert to Last
+ *  Opened (also kept in IndexedDB, see persist.ts `LastOpened`). Null for a
+ *  new book, or a restored session whose file has no record here. */
+let lastOpened: { json: string; photos?: PhotoMetaMap; opened: number } | null = null;
+/** Desktop app: copy the project file to "<file>.bak" before the first write
+ *  of this session (set on Open and Restore, cleared once done or on Save As
+ *  to another file), so the project as it was opened stays on disk. */
+let backupBeforeWrite = false;
 /** File writes run one after another (createWritable swap files). */
 let _fileWrites: Promise<unknown> = Promise.resolve();
 
@@ -237,7 +251,7 @@ function flushAutosave(): void {
     _lastAutosaveMetaRev = photoMeta.revision;
     void writeAutosave(json, projectNamed ? lastSaveName : '', projectFile, projectPhotoMeta());
   }
-  if (projectFile && autosaveToFileEnabled() && !fileAutosavePaused
+  if (projectFile && autosaveToFileEnabled() && fileAutosaveArmed && !fileAutosavePaused
       && (json !== savedJson || photoMeta.revision !== savedMetaRev)) {
     void autosaveFile(projectFile, json === savedJson);
   }
@@ -353,9 +367,18 @@ function writeToFile(file: FileSystemFileHandle, quiet: boolean): Promise<boolea
     const json = editor.save_state();
     const metaRev = photoMeta.revision;
     if (quiet && json === savedJson && metaRev === savedMetaRev) return true; // an earlier queued write covered it
+    if (backupBeforeWrite) {
+      backupBeforeWrite = false;
+      if (await backupProjectFile(file)) console.info(`[save] ${file.name} backed up to ${file.name}.bak`);
+    }
     try {
       await writeProjectFile(file, serializeProject(json, projectPhotoMeta()));
-      if (file === projectFile) { savedJson = json; savedMetaRev = metaRev; fileAutosavePaused = false; }
+      if (file === projectFile) {
+        savedJson = json;
+        savedMetaRev = metaRev;
+        fileAutosavePaused = false;
+        if (!quiet) fileAutosaveArmed = true; // saved by the user: autosave may follow
+      }
       return true;
     } catch (e) {
       console.warn('Saving the project file failed:', e);
@@ -380,7 +403,7 @@ function updateSaveStatus(json = editor.save_state()): void {
   const dirty = json !== savedJson;
   _statusDirty = dirty;
   const fileName = projectFile?.name ?? '';
-  const auto = projectFile !== null && autosaveToFileEnabled();
+  const auto = projectFile !== null && autosaveToFileEnabled() && fileAutosaveArmed;
   let text = '';
   let detail = '';
   let icon = '';
@@ -399,7 +422,7 @@ function updateSaveStatus(json = editor.save_state()): void {
   } else if (dirty) {
     text = projectFile ? 'Unsaved changes' : 'Not saved to a file';
     detail = projectFile
-      ? `Press Save (Ctrl+S) to save to ${fileName}`
+      ? `Press Save (Ctrl+S) to save to ${fileName}${autosaveToFileEnabled() ? ' and save later changes automatically' : ''}`
       : 'Changes are kept in this browser for recovery. Press Save to save a project file.';
     icon = 'ti-circle-dot';
   } else {
@@ -421,9 +444,14 @@ function updateSaveStatus(json = editor.save_state()): void {
 
 /** The current document now belongs to `file` (after Save As, Open, New,
  *  Restore). `json` is the document as in the file; null = unknown.
- *  `name` null = an unnamed project (Save asks for a name). */
-function setProjectFile(file: FileSystemFileHandle | null, json: string | null, name: string | null): void {
+ *  `name` null = an unnamed project (Save asks for a name). `saved`: the
+ *  user just saved it there (Save As), so autosave may write the file. */
+function setProjectFile(file: FileSystemFileHandle | null, json: string | null, name: string | null, saved = false): void {
   projectFile = file;
+  fileAutosaveArmed = saved;
+  backupBeforeWrite = file !== null && !saved; // opened or restored: keep the file as it was
+  if (file === null) lastOpened = null;
+  refreshRevertButton();
   savedJson = json;
   savedMetaRev = json === null ? -1 : photoMeta.revision;
   lastSaveName = name ?? 'project';
@@ -745,6 +773,30 @@ function adoptPickedFolder(folder: FileSystemDirectoryHandle, ids: string[]): vo
   }
 }
 
+/** Desktop app: photos the missing-photo dialog found take the path they are
+ *  at now as their id, so the project saves where they are (a change like
+ *  any other: written by the next Save, not by autosave before the first
+ *  Save, see `fileAutosaveArmed`). The old ids stay linked for this session.
+ *  In the browser, files have no path and ids stay as they are. */
+function renameRelinkedPhotos(found: ReadonlyMap<string, FileSystemFileHandle | File>): void {
+  const renames = new Map<string, string>();
+  const handles = new Map<string, FileSystemFileHandle>();
+  for (const [id, source] of found) {
+    if (source instanceof File) continue;
+    const path = desktopImageId(source);
+    if (!path || path === id) continue;
+    renames.set(id, path);
+    handles.set(path, source);
+  }
+  if (renames.size === 0) return;
+  sidebar.registerFileHandles(handles);
+  photoMeta.rename(renames);
+  const changed = renameImageIds(editor, renames);
+  console.info(`[images] ${renames.size} relinked photos renamed to their paths (${changed} places)`);
+  footer.update(editor, renderer);
+  redraw();
+}
+
 /** Open the missing-photo dialog for `ids`. */
 function openImageLoader(ids: string[]): void {
   modalFolder = null;
@@ -786,6 +838,7 @@ const imageLoaderModal = new ImageLoaderModal(
   (found) => {
     sidebar.linkImages(found);
     if (modalFolder) adoptPickedFolder(modalFolder, [...found.keys()]);
+    renameRelinkedPhotos(found);
   },
   () => {
     checkMissingImages();
@@ -2404,7 +2457,7 @@ async function saveUnderNewFile(name: string): Promise<void> {
   const json = editor.save_state();
   const res = await saveProject(json, name, projectPhotoMeta());
   if (!res.ok) return;
-  setProjectFile(res.handle, json, res.name);
+  setProjectFile(res.handle, json, res.name, true);
   linkProjectFolder();
   if (!res.handle) showToast(`Downloaded ${res.name}.photobook.`, 'info', 2500);
 }
@@ -2453,12 +2506,98 @@ async function saveInPlace(): Promise<void> {
 document.getElementById('btn-save-project')!.addEventListener('click', () => { void saveInPlace(); });
 document.getElementById('doc-name-btn')!.addEventListener('click', saveAs);
 
+/** Before another project replaces the open one: when it has changes that
+ *  autosave won't write to its file (not saved yet this session, no file,
+ *  autosave off or paused), ask whether to save them. False = keep the open
+ *  project (Cancel, Escape, or the save didn't happen). */
+async function keepOrDropUnsavedChanges(): Promise<boolean> {
+  if (!startScreenEl.hidden) return true; // nothing is being edited yet
+  const json = editor.save_state();
+  if (json === savedJson) return true;
+  if (projectFile && autosaveToFileEnabled() && fileAutosaveArmed && !fileAutosavePaused) {
+    return writeToFile(projectFile, true);
+  }
+  const name = projectFile?.name.replace(/\.(photobook|json)$/i, '') ?? (projectNamed ? lastSaveName : 'this project');
+  const choice = await confirmDialog(`Save the changes to “${name}” before opening another project?`, [
+    { id: 'save', label: 'Save', className: 'btn-confirm' },
+    { id: 'discard', label: "Don't Save" },
+    { id: 'cancel', label: 'Cancel' },
+  ]);
+  if (choice === 'discard') return true;
+  if (choice !== 'save') return false;
+  await saveInPlace();
+  return editor.save_state() === savedJson;
+}
+
+/** The version Revert to Last Opened goes back to: the document read when
+ *  the project was opened (this session, or the session restored), else, in
+ *  the desktop app, the project file's ".bak" copy. */
+async function lastOpenedVersion(): Promise<{ json: string; photos?: PhotoMetaMap; when: string } | null> {
+  if (lastOpened) return { json: lastOpened.json, photos: lastOpened.photos, when: new Date(lastOpened.opened).toLocaleString() };
+  if (!projectFile) return null;
+  const text = await readProjectBackup(projectFile);
+  if (text === null) return null;
+  const read = parseProject(text, projectFile, projectFile.name);
+  if (!read.ok) return null;
+  const saved = Date.parse(read.file.saved);
+  return {
+    json: read.documentJson,
+    photos: read.file.photos,
+    when: Number.isFinite(saved) ? new Date(saved).toLocaleString() : `${projectFile.name}.bak`,
+  };
+}
+
+/** The save popover's Revert button: shown while there may be a version to go back to. */
+function refreshRevertButton(): void {
+  document.getElementById('save-revert')!.hidden = !(lastOpened || (projectFile && canBackupProjects()));
+}
+
+/** Revert to Last Opened: the project as it was opened, as one undo step.
+ *  Like any edit it reaches the file with the next Save (or autosave once
+ *  armed); until then the file keeps the later version. */
+async function revertToLastOpened(): Promise<void> {
+  const version = await lastOpenedVersion();
+  const name = projectFile?.name.replace(/\.(photobook|json)$/i, '') ?? lastSaveName;
+  if (!version) {
+    showToast(`There is no opened version of “${name}” to go back to.`, 'info');
+    return;
+  }
+  if (version.json === editor.save_state()) {
+    showToast(`“${name}” is unchanged since it was opened.`, 'info', 2500);
+    return;
+  }
+  const choice = await confirmDialog(
+    `Revert “${name}” to the version opened ${version.when}? The changes since then are removed from the book. You can undo this.`,
+    [{ id: 'revert', label: 'Revert', className: 'btn-danger' }, { id: 'cancel', label: 'Cancel' }],
+  );
+  if (choice !== 'revert') return;
+  inlineEditor.stop();
+  if (!undoManager.replaceState(version.json)) {
+    showToast('Could not read the opened version.', 'error');
+    return;
+  }
+  photoMeta.merge(version.photos, id => id); // details of photos the later version no longer used
+  refreshPageRules();
+  registerRememberedImageSizes();
+  void checkMissingFonts();
+  checkMissingImages();
+  refreshOrderButton();
+  footer.update(editor, renderer);
+  redraw();
+  showToast(`Reverted to the version opened ${version.when}. Save to keep it in the file.`, 'info', 3500);
+}
+
+document.getElementById('save-revert')!.addEventListener('click', () => {
+  document.getElementById('save-popover')!.hidePopover();
+  void revertToLastOpened();
+});
+
 /** Run the open-project picker + load flow. Returns true when a project was
  *  loaded, false on cancel or error (errors surface an alert). Shared by the
  *  toolbar Open button and the start screen. */
 async function runOpenProject(file?: FileSystemFileHandle): Promise<boolean> {
   flushAutosave(); // the current project's last edits reach its file first
-  const result = await openProject(editor, file);
+  const result = await openProject(editor, file, keepOrDropUnsavedChanges);
   if (!result.ok) {
     if (result.reason === 'cancelled') return false;
     if (result.reason === 'version_too_new') {
@@ -2472,7 +2611,11 @@ async function runOpenProject(file?: FileSystemFileHandle): Promise<boolean> {
   }
   refreshPageRules(); // before the baseline: not an unsaved change
   photoMeta.reset(result.file.photos);
-  setProjectFile(result.handle, editor.save_state(), result.name);
+  const openedJson = editor.save_state();
+  setProjectFile(result.handle, openedJson, result.name);
+  lastOpened = { json: openedJson, photos: result.file.photos, opened: Date.now() };
+  if (result.handle) void writeLastOpened({ ...lastOpened, file: result.handle });
+  refreshRevertButton();
   await afterProjectLoaded(result.handle);
   return true;
 }
@@ -3278,6 +3421,16 @@ refreshOrderButton();
       // Keep saving to the file the session was using; whether the file
       // matches the restored state is unknown, so it starts as unsaved.
       setProjectFile(saved.file ?? null, null, saved.name || null);
+      // The version this file had when it was opened, if this browser has it.
+      const file = saved.file ?? null;
+      if (file) {
+        void readLastOpened().then(async (rec) => {
+          if (rec && projectFile === file && await rec.file.isSameEntry(file).catch(() => false)) {
+            lastOpened = { json: rec.json, photos: rec.photos, opened: rec.opened };
+          }
+          refreshRevertButton();
+        });
+      }
       void afterProjectLoaded(saved.file ?? null);
       enterEditor();
     });
@@ -3305,6 +3458,7 @@ refreshOrderButton();
     undo: () => { if (inEditor()) { undoManager.undo(); commit(); } },
     redo: () => { if (inEditor()) { undoManager.redo(); commit(); } },
     docs: () => { void docsPanel.open(); },
+    revert: () => { if (inEditor()) void revertToLastOpened(); },
   });
 }
 

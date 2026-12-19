@@ -86,6 +86,28 @@ export function writeAutosave(json: string, name: string, file: FileSystemFileHa
   return idbSet('autosave', { json, name, saved: Date.now(), file, photos } satisfies Autosave);
 }
 
+/** The open project's document as it was read from its file ("Revert to
+ *  Last Opened"). One record: opening another project replaces it, and a
+ *  restored session uses it when it belongs to the same file. */
+export interface LastOpened {
+  /** The document JSON as read (`editor.save_state()` right after loading). */
+  json: string;
+  /** The `photos` details of the file. */
+  photos?: PhotoMetaMap;
+  /** The project file it was read from. */
+  file: FileSystemFileHandle;
+  /** Epoch ms of the opening. */
+  opened: number;
+}
+
+export async function readLastOpened(): Promise<LastOpened | null> {
+  return (await idbGet<LastOpened>('last-opened')) ?? null;
+}
+
+export function writeLastOpened(rec: LastOpened): Promise<void> {
+  return idbSet('last-opened', rec);
+}
+
 /** Ask the browser not to evict our IndexedDB under storage pressure (granted
  *  silently by most browsers for an engaged site; never prompts in Chromium). */
 export function requestPersistentStorage(): void {

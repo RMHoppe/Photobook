@@ -9,7 +9,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('photobookDesktop', {
-  version: 1,
+  version: 2,
   platform: process.platform,
 
   /** Absolute path of a File dropped from the OS ('' when it has none). */
@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('photobookDesktop', {
   stat: (paths) => ipcRenderer.invoke('fs:stat', Array.from(paths, String)),
   isDirectory: (path) => ipcRenderer.invoke('fs:is-dir', String(path)),
   writeProject: (path, text) => ipcRenderer.invoke('fs:write-project', String(path), String(text)),
+  backupProject: (path) => ipcRenderer.invoke('fs:backup-project', String(path)),
+  readProjectBackup: (path) => ipcRenderer.invoke('fs:read-project-backup', String(path)),
   packageFolderDialog: (suggestedName) => ipcRenderer.invoke('dialog:package-folder', String(suggestedName ?? '')),
   writePackageFile: (dir, rel, bytes) =>
     ipcRenderer.invoke('fs:write-package-file', String(dir), String(rel), new Uint8Array(bytes)),

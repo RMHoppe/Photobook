@@ -114,10 +114,15 @@ export async function saveProject(documentJson: string, name = 'project', photos
 }
 
 /** Open a project: the open picker, or `given` when set (a project the
- *  desktop app was asked to open from Finder or Explorer). */
-export async function openProject(editor: PhotobookEditor, given?: FileSystemFileHandle): Promise<OpenResult> {
+ *  desktop app was asked to open from Finder or Explorer). `beforeLoad` runs
+ *  once the file is read, before the open document is replaced; false
+ *  cancels (unsaved changes the user wants to keep). */
+export async function openProject(
+  editor: PhotobookEditor, given?: FileSystemFileHandle, beforeLoad?: () => Promise<boolean>,
+): Promise<OpenResult> {
   const read = await readProject(given);
   if (!read.ok) return read;
+  if (beforeLoad && !(await beforeLoad())) return { ok: false, reason: 'cancelled' };
   if (!editor.load_state(read.documentJson)) {
     return { ok: false, reason: 'load_failed' };
   }
@@ -171,6 +176,11 @@ export async function readProject(given?: FileSystemFileHandle): Promise<ReadRes
     }
   }
 
+  return parseProject(text, handle, name);
+}
+
+/** Check a project file's text (its envelope) and take out its document. */
+export function parseProject(text: string, handle: FileSystemFileHandle | null, name: string): ReadResult {
   let envelope: unknown;
   try {
     envelope = JSON.parse(text);

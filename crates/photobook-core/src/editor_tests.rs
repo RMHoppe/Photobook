@@ -735,6 +735,21 @@ pub(crate) mod test_impls {
         assert!(!ed.load_state(&json));
     }
 
+    pub fn replace_state_is_one_undo_step() {
+        let mut ed = ed();
+        let opened = ed.save_state();
+        ed.snapshot_undo();
+        ed.add_page();
+        let edited = ed.save_state();
+        assert!(ed.replace_state(&opened));
+        assert_eq!(ed.save_state().len(), opened.len(), "back to the opened document");
+        assert!(ed.can_undo(), "earlier history is kept");
+        assert!(ed.undo());
+        assert_eq!(ed.save_state(), edited, "undo brings the edits back");
+        assert!(!ed.replace_state("not json"));
+        assert_eq!(ed.save_state(), edited, "a document that doesn't load changes nothing");
+    }
+
     // -----------------------------------------------------------------------
     // Divider hover hit-testing
     // -----------------------------------------------------------------------
@@ -1435,6 +1450,7 @@ mod tests {
     #[test] fn layout_clipboard_rejects_nonrectangular_target() { t::layout_clipboard_rejects_nonrectangular_target(); }
     #[test] fn save_and_load_roundtrip() { t::save_and_load_roundtrip(); }
     #[test] fn load_state_rejects_future_schema_version() { t::load_state_rejects_future_schema_version(); }
+    #[test] fn replace_state_is_one_undo_step() { t::replace_state_is_one_undo_step(); }
     #[test] fn cover_pages_mode_splits_cover_into_front_and_back() { t::cover_pages_mode_splits_cover_into_front_and_back(); }
     #[test] fn cover_pages_mode_merges_back_into_wraparound() { t::cover_pages_mode_merges_back_into_wraparound(); }
     #[test] fn cover_pages_mode_moves_cover_text_to_pages() { t::cover_pages_mode_moves_cover_text_to_pages(); }

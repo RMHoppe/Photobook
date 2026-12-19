@@ -14,7 +14,9 @@
 
 Click **Save** in the toolbar or press **Cmd/Ctrl+S**. The first time, your system's save dialog opens, where you choose a name and a place for the `<name>.photobook` file. After that, **Save** writes to the same file without asking. To save under a new file, click the project's name next to the app title or press **Cmd/Ctrl+Shift+S** (**Save As…**). The new file then becomes the project file.
 
-The icon after the project's name shows whether your changes are saved. It is a check for *Saved*, a spinner for *Saving…* and a dotted circle for *Unsaved changes*. Click the icon for details. The same popup holds **Save changes to the project file automatically**, which is on by default. With it on, every change is written to the project file a couple of seconds after you make it. A project you opened, or one restored after a reload, needs your permission before the editor can write to its file. After your first change the browser asks for it the next time you click or press a key. Allow it and autosave carries on. If you decline, the icon turns into a warning sign (*Autosave paused*), and one click on **Save** resumes it.
+The icon after the project's name shows whether your changes are saved. It is a check for *Saved*, a spinner for *Saving…* and a dotted circle for *Unsaved changes*. Click the icon for details. The same popup holds **Save changes to the project file automatically**, which is on by default. With it on, every change is written to the project file a couple of seconds after you make it, once you have saved the project yourself. A project you open, or one restored after a reload, is not written to until you press **Save** (Ctrl+S): until then you can still close it, or open another project, and leave its file as it was. The editor asks before it drops unsaved changes. After that first **Save**, autosave carries on by itself. In the browser, if the permission to write the file lapses later (after a reload), the browser asks for it the next time you click or press a key. If you decline, the icon turns into a warning sign (*Autosave paused*), and one click on **Save** resumes it.
+
+**Revert to last opened…** in the same popup (in the desktop app also under **File**) takes the book back to how it was when you opened the project, even after it has been saved since. It is one step you can undo, and it reaches the file with your next **Save**. The opened version is kept in this browser, and it survives a reload when you restore the session. The [desktop app](desktop.md) also keeps it on disk: before it first writes a project you opened, it copies the file to `<name>.photobook.bak` next to it. To open that copy yourself, rename it to end in `.photobook`.
 
 Saving to a chosen file and saving automatically need Chrome or Edge. Other browsers, such as Firefox and Safari, can't write to a file you opened. There, **Save** downloads a copy to your Downloads folder under the project's name without asking. Only an unnamed project, or **Save As…**, asks for a name first. Your changes between saves are kept only in the [session autosave](#session-restore-autosave). The [desktop app](desktop.md) saves, autosaves and reopens projects and their photos without any of these limits or prompts.
 
@@ -34,7 +36,7 @@ If images cannot be found at their original paths, a banner appears asking you t
 
 ## Session restore (autosave)
 
-While you work, the editor automatically keeps a snapshot of the current document in the browser's local storage (a couple of seconds after each change, and when you switch tabs or close the window). If the tab is closed or crashes before you save, the next visit offers to **Restore your last session**. Restoring also tries to re-attach the project's image folder (or else the last folder you used) — the browser may ask you to confirm folder access — so in most cases the book comes back complete without any file pickers. A restored session keeps saving to the project file it came from.
+While you work, the editor automatically keeps a snapshot of the current document in the browser's local storage (a couple of seconds after each change, and when you switch tabs or close the window). If the tab is closed or crashes before you save, the next visit offers to **Restore your last session**. Restoring also tries to re-attach the project's image folder (or else the last folder you used) — the browser may ask you to confirm folder access — so in most cases the book comes back complete without any file pickers. A restored session stays linked to the project file it came from and saves to it once you press **Save**.
 
 The autosave lives only in this browser on this computer; it is not a substitute for saving your project to a `.photobook` file.
 
@@ -42,7 +44,9 @@ The autosave lives only in this browser on this computer; it is not a substitute
 
 When a project is opened and one or more images are not found, a dialog lists the missing files and offers an **Open image folder** button. Select the folder that contains the images — the editor searches it (including subfolders) and matches files by name. A checkmark appears next to each image as it is found.
 
-You can continue with some images still missing — those frames will appear empty. Dismiss the dialog with **Continue**.
+You can continue with some images still missing — those frames will appear empty. Dismiss the dialog with **Continue**. While the editor is still searching a folder (a large folder on a cloud drive can take a while), **Continue** stops the search.
+
+In the [desktop app](desktop.md), photos found this way are remembered at their new location: the next **Save** writes it to the project file, so the photos aren't missing next time. Until you save, the project file still names the old locations.
 
 The photo sidebar always shows what the folder you are browsing contains. Found photos that live elsewhere (another folder, or the folder of spreads you imported) are listed in **Other project photos** at the top of the opened folder; with no folder open, the sidebar shows them directly.
 

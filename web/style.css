@@ -1570,6 +1570,13 @@ num-input:has(> input:disabled) .num-spin button { cursor: not-allowed; }
 .save-popover-text { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
 .save-autosave-row { display: flex; align-items: center; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); cursor: pointer; }
 .save-autosave-row[hidden] { display: none; }
+.save-revert {
+  display: block; width: 100%; margin-top: 10px; padding: 5px 8px;
+  background: none; color: var(--text); border: 1px solid var(--border); border-radius: 4px;
+  font-size: 12px; cursor: pointer; text-align: center;
+}
+.save-revert:hover { border-color: var(--accent); }
+.save-revert[hidden] { display: none; }
 .ilm-status {
   padding: 10px 16px 6px;
   font-size: 12px;

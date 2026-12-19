@@ -64,6 +64,16 @@ export class UndoManager {
     return ok;
   }
 
+  /** Replace the document with `json` as one undo step (Revert to Last
+   *  Opened). False when it doesn't load; nothing changes then. */
+  replaceState(json: string): boolean {
+    this._mergeKey = null;
+    const ok = this.editor.replace_state(json);
+    this._updateButtons();
+    if (ok) this.afterChange();
+    return ok;
+  }
+
   /** Clear both stacks (called after loading a project file). */
   reset(): void {
     this._mergeKey = null;

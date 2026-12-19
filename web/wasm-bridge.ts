@@ -375,6 +375,12 @@ export function saveStateWithImageIds(editor: PhotobookEditor, renames: Readonly
   return editor.save_state_with_image_ids(JSON.stringify(Object.fromEntries(renames)));
 }
 
+/** Rename photo ids old → new in the open document, its undo history and
+ *  the registered pixel sizes (not an undo step). Returns the places changed. */
+export function renameImageIds(editor: PhotobookEditor, renames: ReadonlyMap<string, string>): number {
+  return editor.rename_image_ids(JSON.stringify(Object.fromEntries(renames)));
+}
+
 // ---------------------------------------------------------------------------
 // Auto layout
 // ---------------------------------------------------------------------------

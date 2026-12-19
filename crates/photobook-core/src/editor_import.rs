@@ -117,6 +117,45 @@ impl PhotobookEditor {
         serde_json::to_string(&doc).unwrap_or_default()
     }
 
+    /// Rename photo ids in place (`renames_json`: JSON object old → new; ids
+    /// not listed stay) in frames and background photos, in the undo and redo
+    /// history too and in the registered pixel sizes, so undo never brings an
+    /// old id back. Not an undo step itself: the desktop app calls it when a
+    /// missing photo is found at another path, so the project saves the path
+    /// the photo is at now. Returns how many places changed.
+    pub fn rename_image_ids(&mut self, renames_json: &str) -> u32 {
+        let renames: HashMap<String, String> = serde_json::from_str(renames_json).unwrap_or_default();
+        let renames: HashMap<String, String> = renames.into_iter().filter(|(a, b)| a != b).collect();
+        if renames.is_empty() { return 0; }
+        let mut rename_doc = |doc: &mut PhotobookDocument| -> u32 {
+            let mut n = 0;
+            for spread in &mut doc.spreads {
+                for image in spread.images_mut() {
+                    if image.image_id.as_ref().is_some_and(|id| renames.contains_key(id)) {
+                        rename_image(image, &renames);
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        let changed = rename_doc(&mut self.doc);
+        for doc in self.undo_stack.iter_mut().chain(self.redo_stack.iter_mut()) { rename_doc(doc); }
+        for (old, new) in &renames {
+            if let Some(size) = self.image_sizes.remove(old) {
+                self.image_sizes.entry(new.clone()).or_insert(size);
+            }
+        }
+        if changed > 0 {
+            self.touch();
+            self.structure_dirty = true;
+            self.leaf_dirty.clear();
+            self.low_dpi_cache = None;
+            self.mark_all_thumbs_dirty();
+        }
+        changed
+    }
+
     /// Photo ids on the spreads with ids `spread_ids_json` (JSON `[u32]`):
     /// frames and background photos, each once. Used on a source project
     /// loaded for import, to resolve its photos before importing.
@@ -403,6 +442,25 @@ pub(crate) mod test_impls {
         assert_eq!(ids, ["photos/a.jpg", "photos/bg.jpg"]);
         assert!(src.get_used_image_ids().contains("\"a.jpg\""), "the open document keeps its ids");
     }
+
+    pub fn rename_image_ids_renames_document_and_history() {
+        let mut src = source();
+        let idx = src.doc.spreads.iter().position(|s| s.kind == SpreadKind::Content).unwrap();
+        src.set_current_spread(idx as u32);
+        src.register_image_size("a.jpg", 4000, 3000);
+        src.snapshot_undo();
+        src.set_bg_image("left", "bg.heic");
+        assert_eq!(src.rename_image_ids(r#"{"a.jpg":"D:/new/a.jpg","bg.heic":"D:/new/bg.heic","x.jpg":"y.jpg"}"#), 2);
+        let mut ids: Vec<String> = serde_json::from_str(&src.get_used_image_ids()).unwrap();
+        ids.sort();
+        assert_eq!(ids, ["D:/new/a.jpg", "D:/new/bg.heic"]);
+        assert_eq!(src.image_sizes.get("D:/new/a.jpg"), Some(&(4000, 3000)));
+        assert!(!src.image_sizes.contains_key("a.jpg"));
+        assert!(src.undo());
+        let ids: Vec<String> = serde_json::from_str(&src.get_used_image_ids()).unwrap();
+        assert_eq!(ids, ["D:/new/a.jpg"], "the undo history is renamed too");
+        assert_eq!(src.rename_image_ids(r#"{"a.jpg":"z.jpg"}"#), 0, "an id no longer used changes nothing");
+    }
 }
 
 #[cfg(test)]
@@ -417,4 +475,5 @@ mod tests {
     #[test] fn import_spreads_keeps_pinwheel_centres() { t::import_spreads_keeps_pinwheel_centres(); }
     #[test] fn spreads_image_ids_lists_frames_and_backgrounds() { t::spreads_image_ids_lists_frames_and_backgrounds(); }
     #[test] fn save_state_with_image_ids_renames_a_copy() { t::save_state_with_image_ids_renames_a_copy(); }
+    #[test] fn rename_image_ids_renames_document_and_history() { t::rename_image_ids_renames_document_and_history(); }
 }

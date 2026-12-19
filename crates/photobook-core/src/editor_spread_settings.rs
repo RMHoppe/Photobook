@@ -615,6 +615,27 @@ impl PhotobookEditor {
         true
     }
 
+    /// Replace the document with `json` (a project document, as `load_state`
+    /// reads it) as one undo step, keeping the history: "Revert to Last
+    /// Opened" goes back to the project as it was opened and can be undone.
+    /// The current spread stays where it was when the document has it.
+    /// Returns false (nothing changed) for a document that doesn't load.
+    pub fn replace_state(&mut self, json: &str) -> bool {
+        let mut doc: crate::page::PhotobookDocument = match serde_json::from_str(json) {
+            Ok(d) => d,
+            Err(_) => return false,
+        };
+        if doc.schema_version > 1 || doc.spreads.is_empty() { return false; }
+        doc.normalize_cover_structure();
+        doc.current_spread = self.doc.current_spread.min(doc.spreads.len() - 1);
+        self.snapshot_undo();
+        let old = std::mem::replace(&mut self.doc, doc);
+        self.selection.clear();
+        self.diff_invalidate(&old);
+        self.low_dpi_cache = None;
+        true
+    }
+
     // -----------------------------------------------------------------------
     // Undo / redo (history lives in Rust to avoid JSON round-trips)
     // -----------------------------------------------------------------------

@@ -32,6 +32,11 @@ export interface DesktopApi {
   stat(paths: string[]): Promise<({ size: number; mtimeMs: number } | null)[]>;
   isDirectory(path: string): Promise<boolean>;
   writeProject(path: string, text: string): Promise<boolean>;
+  /** Copy a project file to "<path>.bak" (false: no file yet). Missing on
+   *  shells before version 2. */
+  backupProject?(path: string): Promise<boolean>;
+  /** The text of "<path>.bak", or null. Missing on shells before version 2. */
+  readProjectBackup?(path: string): Promise<string | null>;
   /** Save dialog for a project package; creates the folder (a free name next
    *  to an existing one) and returns its path. Missing on older shells. */
   packageFolderDialog?(suggestedName: string): Promise<string | null>;
@@ -288,6 +293,42 @@ export async function imageHandlesForIds(
   return out;
 }
 
+/** Desktop app: the byte sizes of the files behind `handles` from one stat
+ *  call, without reading them (null for a missing file). Reading a file just
+ *  for its size would download it from a cloud drive (Google Drive, OneDrive).
+ *  Null in the browser, or when a handle isn't one of the app's, where
+ *  `getFile()` gives the size without reading. */
+export async function desktopFileSizes(handles: readonly (FileSystemFileHandle | File)[]): Promise<(number | null)[] | null> {
+  if (!desktop || !handles.every(h => (h as unknown) instanceof DesktopFileHandle)) return null;
+  const paths = handles.map(h => (h as unknown as DesktopFileHandle).desktopPath);
+  const stats = await desktop.stat(paths).catch(() => null);
+  return stats ? stats.map(s => s?.size ?? null) : null;
+}
+
+/** Desktop app: copy the project file to "<file>.bak" before this session
+ *  first writes it, so the project as it was opened stays on disk. False in
+ *  the browser, on older shells, or when the file couldn't be copied. */
+export async function backupProjectFile(file: FileSystemFileHandle): Promise<boolean> {
+  const f = file as unknown;
+  if (!desktop?.backupProject || !(f instanceof DesktopFileHandle)) return false;
+  return desktop.backupProject(f.desktopPath).catch((e) => {
+    console.warn('Backing up the project file failed:', e);
+    return false;
+  });
+}
+
+/** Desktop app: the text of the project file's "<file>.bak", or null. */
+export async function readProjectBackup(file: FileSystemFileHandle): Promise<string | null> {
+  const f = file as unknown;
+  if (!desktop?.readProjectBackup || !(f instanceof DesktopFileHandle)) return null;
+  return desktop.readProjectBackup(f.desktopPath).catch(() => null);
+}
+
+/** Whether this app can keep a ".bak" copy of project files. */
+export function canBackupProjects(): boolean {
+  return !!desktop?.backupProject;
+}
+
 /** For the PDF export: a URL the export workers read the photo from when its
  *  page comes up (nothing is read now), or null for a browser handle. */
 export function exportUrl(handle: FileSystemFileHandle): string | null {
@@ -318,6 +359,8 @@ export interface DesktopActions {
   undo(): void;
   redo(): void;
   docs(): void;
+  /** Revert to Last Opened (File menu). */
+  revert(): void;
   /** Open this project file (double-clicked in Finder or Explorer). */
   openFile(file: FileSystemFileHandle): void;
 }
@@ -339,6 +382,7 @@ export function connectDesktop(actions: DesktopActions): void {
     'undo': () => { if (editing()) document.execCommand('undo'); else actions.undo(); },
     'redo': () => { if (editing()) document.execCommand('redo'); else actions.redo(); },
     'docs': actions.docs,
+    'revert': actions.revert,
   };
   desktop.onMenuCommand((command) => commands[command]?.());
   desktop.onOpenFile((path) => actions.openFile(projectHandle(path)));

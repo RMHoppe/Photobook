@@ -337,6 +337,34 @@ function registerIpc() {
     return true;
   });
 
+  // The project file as it was before this session first wrote it, copied
+  // to "<file>.bak" next to it ("Revert to Last Opened"; rename it to
+  // .photobook to open it). False when there is no file to copy yet.
+  handle('fs:backup-project', async (_event, webP) => {
+    const p = nativePath(String(webP));
+    if (!path.isAbsolute(p) || !isProjectPath(p)) throw new Error('Only project files can be backed up');
+    const tmp = `${p}.bak.${process.pid}.tmp`;
+    try {
+      await fsp.copyFile(p, tmp);
+    } catch {
+      return false;
+    }
+    try {
+      await fsp.rename(tmp, `${p}.bak`);
+    } catch (e) {
+      await fsp.rm(tmp, { force: true });
+      throw e;
+    }
+    return true;
+  });
+
+  // The backup of a project file (see fs:backup-project), or null.
+  handle('fs:read-project-backup', async (_event, webP) => {
+    const p = nativePath(String(webP));
+    if (!path.isAbsolute(p) || !isProjectPath(p)) return null;
+    return fsp.readFile(`${p}.bak`, 'utf8').catch(() => null);
+  });
+
   // Project package: a save dialog for the folder, which is created here (a
   // free name next to an existing folder or file of that name).
   handle('dialog:package-folder', async (event, suggestedName) => {
@@ -632,6 +660,7 @@ function buildMenu() {
       // The page handles Ctrl/Cmd+S itself; the accelerators are only shown.
       { label: 'Save', accelerator: 'CmdOrCtrl+S', registerAccelerator: false, click: () => sendCommand('save') },
       { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', registerAccelerator: false, click: () => sendCommand('save-as') },
+      { label: 'Revert to Last Opened…', click: () => sendCommand('revert') },
       { type: 'separator' },
       { label: 'Open Image Folder…', click: () => sendCommand('open-folder') },
       { label: 'Export…', accelerator: 'CmdOrCtrl+E', click: () => sendCommand('export') },

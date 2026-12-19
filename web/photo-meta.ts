@@ -17,6 +17,7 @@
 import type { ExifInfo } from './exif.js';
 import { readExif } from './exif.js';
 import { headerDisplayDims } from './proxy-decode.js';
+import { desktopFileSizes } from './desktop.js';
 
 export interface PhotoMeta {
   /** File size in bytes. */
@@ -86,6 +87,17 @@ class PhotoMetaStore {
     }
   }
 
+  /** Move the details of renamed photos (old id → new) to their new ids. */
+  rename(renames: ReadonlyMap<string, string>): void {
+    for (const [from, to] of renames) {
+      const m = this.meta.get(from);
+      if (!m || from === to) continue;
+      this.meta.delete(from);
+      if (!this.meta.has(to)) this.meta.set(to, m);
+      this.revision++;
+    }
+  }
+
   get(id: string): PhotoMeta | undefined {
     return this.meta.get(id);
   }
@@ -142,7 +154,13 @@ export class FileFacts {
   }
 
   bytes(): Promise<number | null> {
-    return this._bytes ??= this.getFile().then(f => f?.size ?? null);
+    return this._bytes ??= desktopFileSizes([this.source]).then(sizes =>
+      sizes ? sizes[0] : this.getFile().then(f => f?.size ?? null));
+  }
+
+  /** The byte size, when the caller already knows it (a batch stat). */
+  knowBytes(bytes: number | null): void {
+    this._bytes ??= Promise.resolve(bytes);
   }
 
   taken(): Promise<string | null> {
