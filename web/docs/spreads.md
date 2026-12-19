@@ -8,6 +8,7 @@
 - [Importing spreads from another project](#importing-spreads-from-another-project)
 - [Navigating spreads](#navigating-spreads)
 - [Reordering spreads](#reordering-spreads)
+- [Copying, cutting and pasting spreads](#copying-cutting-and-pasting-spreads)
 - [Deleting spreads](#deleting-spreads)
 - [Spread settings](#spread-settings)
 - [Background photos](#background-photos)
@@ -45,6 +46,18 @@ Click **Import…** in the toolbar and choose another project file. Its spreads 
 ## Reordering spreads
 
 Drag a spread thumbnail in the footer to a new position to reorder it. Cover spreads — the first spread, and also the last one when *Cover as front & back pages* is enabled — stay fixed.
+
+To move several spreads at once, select them first: **Ctrl**-click (**Cmd**-click on a Mac) adds or removes a spread, and **Shift**-click selects every spread between the last clicked one and this one. The selected spreads are outlined. Dragging any of them moves all of them together, in their book order, to the drop position. Selected covers stay where they are. **Delete** (or the **− Spread** button) deletes all selected spreads at once.
+
+## Copying, cutting and pasting spreads
+
+Click a spread thumbnail in the footer (select several with **Ctrl**/**Cmd** or **Shift**, see above), then:
+
+- **Ctrl+C** (**Cmd+C**) copies the selected spreads.
+- **Ctrl+X** (**Cmd+X**) cuts them: they are removed from the book until you paste them.
+- **Ctrl+V** (**Cmd+V**) pastes the copied spreads after the current spread, with their layouts, photos, text, colours and background photos. The pasted spreads are selected, so you can drag them somewhere else straight away.
+
+A paste brings back the spreads as they were when you copied them. Covers cannot be copied, and pasted spreads always go inside the endpapers. A paste that would exceed the print shop preset's page limit is refused. Unlike **Delete**, a cut removes only the selected spreads, without rounding the page count to the preset's multiple, so cut and paste leaves the page count as it was. Opening another project empties the spread clipboard. Every cut and paste can be undone.
 
 ## Deleting spreads
 

@@ -19,6 +19,11 @@
 | `N` | Add a new spread after the current one |
 | `←` / `↑` | Previous spread |
 | `→` / `↓` | Next spread |
+| `Ctrl/Cmd+Click` / `Shift+Click` on a footer thumbnail | Add a spread to the selection / select a range of spreads |
+| `Ctrl/Cmd+C` (footer focused) | Copy the selected spreads |
+| `Ctrl/Cmd+X` (footer focused) | Cut the selected spreads |
+| `Ctrl/Cmd+V` (footer focused) | Paste the copied spreads after the current one |
+| `Delete` / `Backspace` (footer focused) | Delete the selected spreads |
 
 ## Canvas navigation
 

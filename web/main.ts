@@ -1325,9 +1325,9 @@ const footer = new Footer(
     commit();
     footerSpreadSelected = true;
   },
-  (from, to) => {
+  (indices, gap) => {
     undoManager.snapshot();
-    editor.move_spread(from, to);
+    editor.move_spreads(Uint32Array.from(indices), gap);
     redraw();
   },
   (target, payload) => {
@@ -1424,19 +1424,28 @@ function addPageChecked(): boolean {
 
 let deleteSpreadDialogOpen = false;
 
-/** Ask before deleting the current spread, then delete it. */
+/** Content spreads the footer has selected (the current spread at least):
+ *  what Delete, the remove button and spread copy/cut act on. Covers are left out. */
+function selectedContentSpreads(): number[] {
+  const spreads = getSpreadsInfo(editor);
+  return footer.selectedIndices().filter(i => spreads[i]?.kind === 'content');
+}
+
+/** Ask before deleting the selected spreads, then delete them. */
 async function confirmDeleteSpread(): Promise<void> {
   if (deleteSpreadDialogOpen) return;
+  const indices = selectedContentSpreads();
+  if (indices.length === 0) return;
   deleteSpreadDialogOpen = true;
-  const choice = await confirmDialog('Delete this spread?', [
+  const question = indices.length === 1 ? 'Delete this spread?' : `Delete ${indices.length} spreads?`;
+  const choice = await confirmDialog(question, [
     { id: 'cancel', label: 'Cancel' },
     { id: 'delete', label: 'Delete', className: 'btn-danger' },
   ]);
   deleteSpreadDialogOpen = false;
   if (choice !== 'delete') return;
-  const idx = footer.currentIdx;
   undoManager.snapshot();
-  if (!editor.remove_page(idx)) {
+  if (!editor.remove_pages(Uint32Array.from(indices))) {
     showToast('Minimum page count reached for the selected print shop preset.', 'error');
   }
   footerSpreadSelected = false;
@@ -1484,21 +1493,22 @@ function showFontAccessWarning(code: 'not_supported' | 'denied'): void {
     [{ id: 'ok', label: 'OK' }]);
 }
 
-/** Why the current spread can't be deleted, or null when deletion is allowed. */
+/** Why the selected spreads can't be deleted, or null when deletion is allowed. */
 function spreadDeleteBlockReason(): string | null {
-  const spreads = getSpreadsInfo(editor);
-  if (spreads[footer.currentIdx]?.kind !== 'content') {
+  const indices = selectedContentSpreads();
+  if (indices.length === 0) {
     return 'Cover pages cannot be deleted.';
   }
-  if (!editor.can_remove_page(footer.currentIdx)) {
+  const several = indices.length > 1;
+  if (!editor.can_remove_pages(Uint32Array.from(indices))) {
     // Determine whether the print-shop spec or the structural minimum is binding.
     const spec = getPrintShopSpec(editor.get_print_spec_id());
     const specMinPages = projectRules().min_interior_pages;
     const structuralMin = editor.get_endpapers() ? 2 : 1;
     if (specMinPages > 0 && specMinPages > structuralMin * 2) {
-      return `This spread cannot be deleted — "${spec!.name}" requires at least ${specMinPages} interior pages.`;
+      return `${several ? 'These spreads' : 'This spread'} cannot be deleted — "${spec!.name}" requires at least ${specMinPages} interior pages.`;
     }
-    return `This spread cannot be deleted — the book must have at least ${structuralMin} content spread${structuralMin === 1 ? '' : 's'}.`;
+    return `${several ? 'These spreads' : 'This spread'} cannot be deleted — the book must have at least ${structuralMin} content spread${structuralMin === 1 ? '' : 's'}.`;
   }
   return null;
 }
@@ -1529,6 +1539,64 @@ function snapshotFieldEdit(scope: string): void {
 // Layout clipboard is deliberately app-local: image IDs refer to resources in
 // the currently open project and are not portable browser clipboard data.
 let layoutClipboard: string | null = null;
+
+/** Spreads copied or cut in the footer: the document as it was then, read by
+ *  `import_spreads` like another project's, and the picked spreads' ids. So a
+ *  paste brings them back as they were copied, with fresh ids, even after
+ *  they were cut or changed. App-local for the same reason as above. */
+let spreadClipboard: { documentJson: string; spreadIds: number[] } | null = null;
+
+/** Ctrl/Cmd+C or +X with the footer focused: copy (or cut) the selected spreads. */
+function copySpreads(cut: boolean): void {
+  const indices = selectedContentSpreads();
+  if (indices.length === 0) {
+    showToast('Cover pages cannot be copied.', 'info');
+    return;
+  }
+  const n = indices.length;
+  const noun = `${n} spread${n === 1 ? '' : 's'}`;
+  if (cut && !editor.can_cut_pages(Uint32Array.from(indices))) {
+    const structuralMin = editor.get_endpapers() ? 2 : 1;
+    const specMin = projectRules().min_interior_pages;
+    showToast(specMin > structuralMin * 2
+      ? `Cannot cut ${noun} — the print shop preset requires at least ${specMin} interior pages.`
+      : `Cannot cut ${noun} — the book must keep at least ${structuralMin} content spread${structuralMin === 1 ? '' : 's'}.`, 'error', 5000);
+    return;
+  }
+  const spreads = getSpreadsInfo(editor);
+  spreadClipboard = { documentJson: editor.save_state(), spreadIds: indices.map(i => spreads[i].id) };
+  if (cut) {
+    inlineEditor.stop();
+    undoManager.snapshot();
+    editor.cut_pages(Uint32Array.from(indices));
+    commit();
+  }
+  showToast(`${cut ? 'Cut' : 'Copied'} ${noun}.`);
+}
+
+/** Ctrl/Cmd+V with the footer focused: insert the copied spreads after the
+ *  current one (inside the endpapers when they are on), selected. */
+function pasteSpreads(): void {
+  if (!spreadClipboard) return;
+  inlineEditor.stop();
+  undoManager.snapshot();
+  const res = importSpreads(editor, spreadClipboard.documentJson, {
+    spread_ids: spreadClipboard.spreadIds,
+    insert_at: footer.currentIdx + 1,
+    colours: true, backgrounds: true, text: true, image_ids: {},
+  });
+  if (!res.ok) {
+    showToast(res.error === 'page_limit'
+      ? 'Page limit reached for the selected print shop preset.'
+      : 'Could not paste the spreads.', 'error');
+    return;
+  }
+  footer.selectAfterUpdate(res.first, res.count);
+  footerSpreadSelected = true;
+  commit();
+  showToast(`Pasted ${res.count} spread${res.count === 1 ? '' : 's'}.`);
+  for (const w of res.warnings) showToast(w, 'info', 8000);
+}
 
 
 // ---------------------------------------------------------------------------
@@ -2150,6 +2218,12 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.shiftKey && e.key === 'z'))) {
     undoManager.redo(); commit(); e.preventDefault(); return;
   }
+  // With the footer focused, copy / cut / paste act on whole spreads.
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && footerSpreadSelected) {
+    const key = e.key.toLowerCase();
+    if (key === 'c' || key === 'x') { copySpreads(key === 'x'); e.preventDefault(); return; }
+    if (key === 'v' && spreadClipboard) { pasteSpreads(); e.preventDefault(); return; }
+  }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !e.shiftKey) {
     const result = copySelectedLayout(editor);
     if (result.ok && result.clipboard) {
@@ -2244,7 +2318,7 @@ document.addEventListener('keydown', (e) => {
     }
     case 'Delete':
     case 'Backspace': {
-      if (footerSpreadSelected && editor.can_remove_page(footer.currentIdx)) {
+      if (footerSpreadSelected && editor.can_remove_pages(Uint32Array.from(selectedContentSpreads()))) {
         void confirmDeleteSpread();
         break;
       }
@@ -2505,6 +2579,7 @@ openRecentPopover.addEventListener('toggle', (e) => {
 async function afterProjectLoaded(file: FileSystemFileHandle | null): Promise<void> {
   sidebar.clearLoadedImages(); // discard images from any previous project session
   layoutClipboard = null;      // copied image IDs belong to the previous project
+  spreadClipboard = null;
   undoManager.reset();
   refreshBoxModel();
   checkMissingFonts();

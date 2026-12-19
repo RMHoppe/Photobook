@@ -140,29 +140,76 @@ impl PhotobookEditor {
     /// Whether the spread at `spread_idx` can be removed without violating any
     /// structural or spec-defined minimum. Mirrors the check inside `remove_page`.
     pub fn can_remove_page(&self, spread_idx: u32) -> bool {
-        if self.doc.spreads.get(spread_idx as usize)
-            .is_none_or(|s| s.kind != SpreadKind::Content) { return false; }
-        self.doc.can_remove_spreads(self.doc.spreads_to_remove())
+        self.can_remove_pages(vec![spread_idx])
     }
 
     /// Remove the given spread (plus trailing spreads, down to the previous
     /// page count on the print spec's multiple). Returns false when the spec's
     /// minimum page count or the structural minimum blocks it.
     pub fn remove_page(&mut self, spread_idx: u32) -> bool {
-        // Cover spreads (wraparound or standalone front/back page) are fixed.
-        if self.doc.spreads.get(spread_idx as usize)
-            .is_none_or(|s| s.kind != SpreadKind::Content) { return false; }
-        let step = self.doc.spreads_to_remove();
-        if !self.doc.can_remove_spreads(step) { return false; }
-        self.doc.remove_spread(spread_idx as usize);
+        self.remove_pages(vec![spread_idx])
+    }
+
+    /// Whether `remove_pages(indices)` would remove them: every index is a
+    /// content spread and the book keeps its minimum page count.
+    pub fn can_remove_pages(&self, indices: Vec<u32>) -> bool {
+        self.pages_removal(&indices, true).is_some()
+    }
+
+    /// Whether `cut_pages(indices)` would remove them.
+    pub fn can_cut_pages(&self, indices: Vec<u32>) -> bool {
+        self.pages_removal(&indices, false).is_some()
+    }
+
+    /// Remove exactly the content spreads at `indices` (the cut half of cut
+    /// and paste): like `remove_pages`, but without dropping more spreads to
+    /// keep the page count on the spec's multiple, since the paste brings
+    /// them back. Returns false (and changes nothing) when refused.
+    pub fn cut_pages(&mut self, indices: Vec<u32>) -> bool {
+        let Some(removal) = self.pages_removal(&indices, false) else { return false };
+        self.apply_pages_removal(removal);
+        true
+    }
+
+    /// Remove the content spreads at `indices` together, plus trailing
+    /// spreads down to the next interior page count on the spec's multiple
+    /// below what is left. All or nothing: returns false (and changes
+    /// nothing) when an index is not a content spread or the spec's minimum
+    /// page count or the structural minimum blocks it.
+    pub fn remove_pages(&mut self, indices: Vec<u32>) -> bool {
+        let Some(removal) = self.pages_removal(&indices, true) else { return false };
+        self.apply_pages_removal(removal);
+        true
+    }
+
+    fn apply_pages_removal(&mut self, (picked, extra): (Vec<usize>, usize)) {
+        for &i in picked.iter().rev() { self.doc.spreads.remove(i); }
         // Keep the interior page count on the spec's multiple by also
         // dropping content spreads from the end of the book.
-        for _ in 1..step {
+        for _ in 0..extra {
             let last = self.doc.last_content_idx();
             self.doc.remove_spread(last);
         }
-        self.after_spread_list_change(self.doc.current_spread);
-        true
+        // The spread that slid into the first removed one's place is current.
+        let cur = picked[0].min(self.doc.last_content_idx());
+        self.after_spread_list_change(cur);
+    }
+
+    /// The sorted content-spread indices `remove_pages` takes out, and how
+    /// many more spreads it drops from the end (only with `round`: down to
+    /// the spec's multiple); None when it is refused.
+    fn pages_removal(&self, indices: &[u32], round: bool) -> Option<(Vec<usize>, usize)> {
+        let mut picked: Vec<usize> = indices.iter().map(|&i| i as usize).collect();
+        picked.sort_unstable();
+        picked.dedup();
+        // Cover spreads (wraparound or standalone front/back page) are fixed.
+        if picked.is_empty() || picked.iter().any(|&i| self.doc.spreads.get(i)
+            .is_none_or(|s| s.kind != SpreadKind::Content)) { return None; }
+        let k = picked.len();
+        let m = self.doc.page_rule_multiple;
+        let left = self.doc.interior_page_count().checked_sub(2 * k as u32)?;
+        let extra = if round && m > 2 { (left % m / 2) as usize } else { 0 };
+        self.doc.can_remove_spreads(k + extra).then_some((picked, extra))
     }
 
     /// Store the page-count rules of the selected print-shop spec
@@ -185,34 +232,46 @@ impl PhotobookEditor {
     }
 
     pub fn move_spread(&mut self, from_idx: u32, to_idx: u32) {
-        let from = from_idx as usize;
-        let to   = to_idx   as usize;
-        let n    = self.doc.spreads.len();
-        if from == 0 || to == 0 || from == to || from >= n || to >= n { return; }
-        // Only content spreads move, and never past the back cover.
-        let last_content = self.doc.last_content_idx();
-        if self.doc.spreads[from].kind != SpreadKind::Content
-            || from > last_content || to > last_content { return; }
+        if from_idx == to_idx || to_idx as usize >= self.doc.spreads.len() { return; }
+        // Index after the move → gap before the move.
+        let gap = if to_idx > from_idx { to_idx + 1 } else { to_idx };
+        self.move_spreads(vec![from_idx], gap);
+    }
 
-        let spread = self.doc.spreads.remove(from);
-        self.doc.spreads.insert(to, spread);
+    /// Move the spreads at `indices` together to the gap `gap` (0..=count,
+    /// the position before which they land, counted before the move), in
+    /// their book order. Only content spreads move, and never in front of the
+    /// cover or past the back cover; otherwise nothing changes. Returns
+    /// whether the order changed. The current spread stays the same spread.
+    pub fn move_spreads(&mut self, indices: Vec<u32>, gap: u32) -> bool {
+        let n = self.doc.spreads.len();
+        let mut picked: Vec<usize> = indices.iter().map(|&i| i as usize).collect();
+        picked.sort_unstable();
+        picked.dedup();
+        let gap = gap as usize;
+        let last_content = self.doc.last_content_idx();
+        if picked.is_empty() || gap == 0 || gap > last_content + 1 { return false; }
+        if picked.iter().any(|&i| i == 0 || i >= n || i > last_content
+            || self.doc.spreads[i].kind != SpreadKind::Content) { return false; }
+
+        let current_id = self.doc.spreads.get(self.doc.current_spread).map(|s| s.id);
+        let before: Vec<u32> = self.doc.spreads.iter().map(|s| s.id).collect();
+        let at = gap - picked.iter().filter(|&&i| i < gap).count();
+        let mut block = Vec::with_capacity(picked.len());
+        for &i in picked.iter().rev() { block.push(self.doc.spreads.remove(i)); }
+        block.reverse();
+        self.doc.spreads.splice(at..at, block);
+        if self.doc.spreads.iter().map(|s| s.id).eq(before.iter().copied()) { return false; }
 
         // Keep current_spread pointing at the same spread after the move.
-        let cur = self.doc.current_spread;
-        let cur = if cur == from {
-            to
-        } else if from < to && cur > from && cur <= to {
-            cur - 1
-        } else if from > to && cur >= to && cur < from {
-            cur + 1
-        } else {
-            cur
-        };
-
+        let cur = current_id
+            .and_then(|id| self.doc.spreads.iter().position(|s| s.id == id))
+            .unwrap_or(self.doc.current_spread);
         // Thumbnails are keyed by spread id: reordering only reshapes the
         // strip. Moving a spread to or from either end of the interior
         // changes which spreads are the endpapers.
         self.after_spread_list_change(cur);
+        true
     }
 
     pub fn set_current_spread(&mut self, spread_idx: u32) {

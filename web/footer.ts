@@ -16,7 +16,9 @@ export class Footer {
   private spreadCountLabel: HTMLElement;
   private pageCountLabel: HTMLElement;
   private onSwitch: (idx: number) => void;
-  private onReorder: ((from: number, to: number) => void) | null;
+  /** Moves the spreads at `indices` (book order) to the gap `gap`, counted
+   *  before the move. */
+  private onReorder: ((indices: number[], gap: number) => void) | null;
   private onImageDrop: ((target: ImageDropTarget, payload: ImageDropPayload) => void) | null;
   /** Thumbnail elements in strip order (parallel to `_spreads`). */
   private _thumbDivs: HTMLElement[] = [];
@@ -30,7 +32,16 @@ export class Footer {
    *  thumbnail repaints, so steady-state redraws never serialize the list. */
   private _spreads: SpreadSummary[] = [];
   private _indicator: HTMLElement;
-  private _dragSourceIdx = -1;
+  /** Strip indices of the spreads being dragged (book order); empty when no
+   *  spread drag is in progress. */
+  private _dragIndices: number[] = [];
+  /** Spreads selected in the strip, by id (Ctrl/Cmd-click toggles, Shift-click
+   *  selects a range from `_anchorId`). The current spread is always one of
+   *  them; navigating elsewhere selects only the new current spread. */
+  private _selected = new Set<number>();
+  private _anchorId: number | null = null;
+  /** Strip range to select at the next update (after a paste). */
+  private _pendingSelect: { first: number; count: number } | null = null;
   /** Thumbnail highlighted as an image-drop re-flow target. */
   private _reflowThumb: HTMLElement | null = null;
   /** Thumbnail repaint throttle: dirty spread ids accumulate here and are
@@ -65,7 +76,7 @@ export class Footer {
     spreadCountLabel: HTMLElement,
     pageCountLabel: HTMLElement,
     onSwitch: (idx: number) => void,
-    onReorder?: (from: number, to: number) => void,
+    onReorder?: (indices: number[], gap: number) => void,
     onImageDrop?: (target: ImageDropTarget, payload: ImageDropPayload) => void,
   ) {
     this.thumbsEl        = thumbsEl;
@@ -87,11 +98,11 @@ export class Footer {
     this._indicator.hidden = true;
 
     // Two kinds of drag land here: a spread thumbnail being reordered
-    // (_dragSourceIdx ≥ 0) and images from the sidebar / OS, which insert
+    // (_dragIndices non-empty) and images from the sidebar / OS, which insert
     // new auto-laid-out spreads at a gap or re-flow the spread under the
     // pointer (middle of a content thumbnail).
     thumbsEl.addEventListener('dragover', (e) => {
-      if (this._dragSourceIdx >= 0) {
+      if (this._dragIndices.length > 0) {
         e.preventDefault();
         e.dataTransfer!.dropEffect = 'move';
         this._showIndicator(this._clampGap(this._hitTestGap(e.clientX), this._reorderRange()));
@@ -111,12 +122,14 @@ export class Footer {
     thumbsEl.addEventListener('drop', (e) => {
       e.preventDefault();
       this._hideDropFeedback();
-      if (this._dragSourceIdx >= 0) {
-        const from = this._dragSourceIdx;
-        const gapIdx = this._clampGap(this._hitTestGap(e.clientX), this._reorderRange());
-        const to = from < gapIdx ? gapIdx - 1 : gapIdx;
-        this._dragSourceIdx = -1;
-        if (from !== to && to > 0 && this.onReorder) this.onReorder(from, to);
+      if (this._dragIndices.length > 0) {
+        const indices = this._dragIndices;
+        const gap = this._clampGap(this._hitTestGap(e.clientX), this._reorderRange());
+        this._endSpreadDrag();
+        // Dropped onto its own place (a contiguous block next to itself): no move.
+        const contiguous = indices.every((v, k) => v === indices[0] + k);
+        const inPlace = contiguous && gap >= indices[0] && gap <= indices[indices.length - 1] + 1;
+        if (!inPlace && this.onReorder) this.onReorder(indices, gap);
         return;
       }
       if (!this.onImageDrop) return;
@@ -137,10 +150,20 @@ export class Footer {
     const stripChanged = editor.take_strip_changed() || count !== this._thumbDivs.length;
     const painted = stripChanged ? this._syncStrip() : new Set<number>();
 
-    // Update active class.
-    for (let i = 0; i < this._thumbDivs.length; i++) {
-      this._thumbDivs[i].classList.toggle('active', i === this.currentIdx);
+    if (this._pendingSelect) {
+      const { first, count } = this._pendingSelect;
+      this._pendingSelect = null;
+      const ids = this._spreads.slice(first, first + count).map(s => s.id);
+      if (ids.length > 0) { this._selected = new Set(ids); this._anchorId = ids[0]; }
     }
+    // The selection always holds the current spread: navigating elsewhere
+    // (buttons, keys, canvas) selects only the new current spread.
+    const currentId = this._spreads[this.currentIdx]?.id;
+    if (currentId !== undefined && !this._selected.has(currentId)) {
+      this._selected = new Set([currentId]);
+      this._anchorId = currentId;
+    }
+    this._paintSelection();
     if (this.currentIdx !== prevIdx || stripChanged) this._revealCurrent();
 
     // Spreads whose content changed. Right after a structural edit they are
@@ -240,6 +263,8 @@ export class Footer {
     }
     for (const id of painted) this._pendingThumbs.delete(id);
     this._thumbs = next;
+    for (const id of this._selected) if (!next.has(id)) this._selected.delete(id);
+    if (this._anchorId !== null && !next.has(this._anchorId)) this._anchorId = null;
     const orderChanged = divs.length !== this._thumbDivs.length
       || divs.some((d, i) => d !== this._thumbDivs[i]);
     if (orderChanged) {
@@ -271,24 +296,88 @@ export class Footer {
 
     const id = spread.id;
     const index = () => this._indexById.get(id) ?? -1;
-    div.addEventListener('click', () => { const i = index(); if (i >= 0) this.onSwitch(i); });
+    div.addEventListener('click', (e) => { const i = index(); if (i >= 0) this._onThumbClick(id, i, e); });
 
     // Only content spreads are draggable (covers keep their position).
     if (spread.kind === 'content' && this.onReorder) {
       div.draggable = true;
       div.addEventListener('dragstart', (e) => {
-        this._dragSourceIdx = index();
+        const i = index();
+        if (i < 0) { e.preventDefault(); return; }
+        // A selected spread drags the whole selection (its content spreads);
+        // any other spread drags alone.
+        this._dragIndices = this._selected.has(id)
+          ? this.selectedIndices().filter(k => this._spreads[k]?.kind === 'content')
+          : [i];
         e.dataTransfer!.effectAllowed = 'move';
-        e.dataTransfer!.setData('text/plain', String(this._dragSourceIdx));
-        div.classList.add('dragging');
+        e.dataTransfer!.setData('text/plain', this._dragIndices.join(','));
+        for (const k of this._dragIndices) this._thumbDivs[k]?.classList.add('dragging');
       });
-      div.addEventListener('dragend', () => {
-        div.classList.remove('dragging');
-        this._indicator.hidden = true;
-        this._dragSourceIdx = -1;
-      });
+      div.addEventListener('dragend', () => this._endSpreadDrag());
     }
     return { div, canvas, label, key };
+  }
+
+  /** Click on a thumbnail: plain selects only that spread, Ctrl/Cmd toggles
+   *  it in the selection, Shift selects the range from the last plain or
+   *  Ctrl/Cmd click (added to the selection with Ctrl/Cmd too). The clicked
+   *  spread becomes current unless a Ctrl/Cmd-click just deselected it. */
+  private _onThumbClick(id: number, idx: number, e: MouseEvent): void {
+    const toggle = e.ctrlKey || e.metaKey;
+    const anchorIdx = this._anchorId !== null ? (this._indexById.get(this._anchorId) ?? -1) : -1;
+    if (e.shiftKey && anchorIdx >= 0) {
+      if (!toggle) this._selected.clear();
+      const [lo, hi] = anchorIdx < idx ? [anchorIdx, idx] : [idx, anchorIdx];
+      for (let k = lo; k <= hi; k++) this._selected.add(this._spreads[k].id);
+    } else if (toggle) {
+      this._anchorId = id;
+      if (this._selected.has(id) && this._selected.size > 1) {
+        this._selected.delete(id);
+        if (idx === this.currentIdx) {
+          // Hand "current" to the nearest spread still selected.
+          const rest = this.selectedIndices();
+          const next = rest.reduce((a, b) => Math.abs(b - idx) < Math.abs(a - idx) ? b : a);
+          this.onSwitch(next);
+        }
+        this._paintSelection();
+        return;
+      }
+      this._selected.add(id);
+    } else {
+      this._selected = new Set([id]);
+      this._anchorId = id;
+    }
+    this._paintSelection();
+    this.onSwitch(idx);
+  }
+
+  /** Select `count` spreads from strip index `first` at the next update
+   *  (once the strip holds them). */
+  selectAfterUpdate(first: number, count: number): void {
+    this._pendingSelect = { first, count };
+  }
+
+  /** Strip indices of the selected spreads, in book order (covers included). */
+  selectedIndices(): number[] {
+    return [...this._selected]
+      .map(id => this._indexById.get(id) ?? -1)
+      .filter(i => i >= 0)
+      .sort((a, b) => a - b);
+  }
+
+  private _paintSelection(): void {
+    for (let i = 0; i < this._thumbDivs.length; i++) {
+      const id = this._spreads[i]?.id;
+      this._thumbDivs[i].classList.toggle('active', i === this.currentIdx);
+      this._thumbDivs[i].classList.toggle('selected',
+        i !== this.currentIdx && id !== undefined && this._selected.has(id));
+    }
+  }
+
+  private _endSpreadDrag(): void {
+    for (const d of this._thumbDivs) d.classList.remove('dragging');
+    this._indicator.hidden = true;
+    this._dragIndices = [];
   }
 
   /** Paint queued dirty thumbnails at most once per interval. The spread

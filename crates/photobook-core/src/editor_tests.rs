@@ -944,6 +944,101 @@ pub(crate) mod test_impls {
         assert_eq!(old.layout.faces.len(), 2, "former endpaper is split at the fold again");
     }
 
+    /// Several spreads move together, in book order, to one gap; covers and
+    /// out-of-range gaps are refused, and the current spread stays the same.
+    pub fn move_spreads_moves_a_block() {
+        let mut ed = ed();
+        for _ in 0..4 { ed.add_page(); } // cover + content spreads at 1..=5
+        let ids: Vec<u32> = ed.doc.spreads.iter().map(|s| s.id).collect();
+        let order = |ed: &PhotobookEditor| ed.doc.spreads.iter().map(|s| s.id).collect::<Vec<u32>>();
+        ed.doc.current_spread = 4;
+
+        // 2 and 4 to the end of the interior (gap 6), unsorted and duplicated input.
+        assert!(ed.move_spreads(vec![4, 2, 4], 6));
+        assert_eq!(order(&ed), vec![ids[0], ids[1], ids[3], ids[5], ids[2], ids[4]]);
+        assert_eq!(ed.doc.spreads[ed.doc.current_spread].id, ids[4], "current spread follows");
+
+        // Back to the front (gap 1).
+        assert!(ed.move_spreads(vec![4, 5], 1));
+        assert_eq!(order(&ed), vec![ids[0], ids[2], ids[4], ids[1], ids[3], ids[5]]);
+
+        // A block dropped onto its own place changes nothing.
+        assert!(!ed.move_spreads(vec![1, 2], 3));
+        assert!(!ed.move_spreads(vec![1, 2], 1));
+        // The cover never moves; nothing lands in front of it.
+        assert!(!ed.move_spreads(vec![0, 3], 5));
+        assert!(!ed.move_spreads(vec![3], 0));
+        assert!(!ed.move_spreads(vec![3], 7));
+        assert_eq!(order(&ed), vec![ids[0], ids[2], ids[4], ids[1], ids[3], ids[5]]);
+    }
+
+    /// Several spreads are removed together, all or nothing, rounding the
+    /// page count down to the spec's multiple like a single removal.
+    pub fn remove_pages_removes_a_selection() {
+        let mut ed = ed();
+        for _ in 0..5 { ed.add_page(); } // cover + content spreads at 1..=6
+        let ids: Vec<u32> = ed.doc.spreads.iter().map(|s| s.id).collect();
+        let order = |ed: &PhotobookEditor| ed.doc.spreads.iter().map(|s| s.id).collect::<Vec<u32>>();
+
+        assert!(!ed.can_remove_pages(vec![0, 2]), "a cover in the selection refuses it");
+        assert!(!ed.remove_pages(vec![0, 2]));
+        assert_eq!(order(&ed), ids);
+
+        assert!(ed.remove_pages(vec![4, 2]));
+        assert_eq!(order(&ed), vec![ids[0], ids[1], ids[3], ids[5], ids[6]]);
+        assert_eq!(ed.doc.current_spread, 2, "the spread after the first removed one is current");
+
+        // Removing every content spread would go below the minimum.
+        assert!(!ed.can_remove_pages(vec![1, 2, 3, 4]));
+        assert!(!ed.remove_pages(vec![1, 2, 3, 4]));
+        assert_eq!(ed.doc.content_spread_count(), 4);
+
+        // Multiple of 4 pages: 8 pages, removing one spread (6 left) also drops
+        // one from the end; removing two lands on 4 exactly.
+        ed.update_page_count_rules(0, 0, 4);
+        assert!(ed.remove_pages(vec![1]));
+        assert_eq!(order(&ed), vec![ids[0], ids[3], ids[5]]);
+        ed.add_page(); // one step of 4 pages: 8 again
+        assert_eq!(ed.doc.interior_page_count(), 8);
+        assert!(ed.remove_pages(vec![1, 2]));
+        assert_eq!(ed.doc.interior_page_count(), 4);
+
+        // A cut removes only the picked spread, off the multiple.
+        ed.add_page();
+        assert_eq!(ed.doc.interior_page_count(), 8);
+        assert!(ed.can_cut_pages(vec![2]));
+        assert!(ed.cut_pages(vec![2]));
+        assert_eq!(ed.doc.interior_page_count(), 6);
+        assert!(!ed.cut_pages(vec![0]));
+    }
+
+    /// Cut and paste of spreads within one book (main.ts: the clipboard is the
+    /// document as saved plus the picked spread ids, pasted by import_spreads):
+    /// the spreads come back with their layout under fresh ids.
+    pub fn cut_and_paste_spreads_round_trip() {
+        let mut ed = ed();
+        for _ in 0..3 { ed.add_page(); } // cover + content spreads at 1..=4
+        ed.doc.current_spread = 2;
+        let first = first_face(&ed);
+        assert!(ed.split_face_into_n(first, "h", 3));
+        let frames = ed.doc.spreads[2].layout.faces.len();
+        let picked = [ed.doc.spreads[2].id, ed.doc.spreads[3].id];
+
+        let clipboard = ed.save_state();
+        assert!(ed.cut_pages(vec![2, 3]));
+        assert_eq!(ed.doc.content_spread_count(), 2);
+        let req = serde_json::json!({
+            "spread_ids": picked, "insert_at": 2,
+            "colours": true, "backgrounds": true, "text": true, "image_ids": {},
+        }).to_string();
+        let res: serde_json::Value = serde_json::from_str(&ed.import_spreads(&clipboard, &req)).unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["count"], 2);
+        assert_eq!(ed.doc.content_spread_count(), 4);
+        assert_eq!(ed.doc.spreads[2].layout.faces.len(), frames, "layout kept");
+        assert!(!picked.contains(&ed.doc.spreads[2].id), "fresh spread ids");
+    }
+
     /// Inserting, removing and reordering spreads keeps the other spreads'
     /// thumbnails: only the strip changes and only edited spreads are dirty.
     pub fn structural_edits_dirty_only_changed_thumbnails() {
@@ -1345,6 +1440,9 @@ mod tests {
     #[test] fn cover_pages_mode_moves_cover_text_to_pages() { t::cover_pages_mode_moves_cover_text_to_pages(); }
     #[test] fn add_page_inserts_after_current_spread() { t::add_page_inserts_after_current_spread(); }
     #[test] fn structural_edits_dirty_only_changed_thumbnails() { t::structural_edits_dirty_only_changed_thumbnails(); }
+    #[test] fn move_spreads_moves_a_block() { t::move_spreads_moves_a_block(); }
+    #[test] fn remove_pages_removes_a_selection() { t::remove_pages_removes_a_selection(); }
+    #[test] fn cut_and_paste_spreads_round_trip() { t::cut_and_paste_spreads_round_trip(); }
     #[test] fn thumbnail_matches_canvas_on_endpapers_and_cover() { t::thumbnail_matches_canvas_on_endpapers_and_cover(); }
     #[test] fn spread_list_changes_reset_selection_and_endpapers() { t::spread_list_changes_reset_selection_and_endpapers(); }
     #[test] fn cover_pages_back_cover_stays_last_when_adding_spreads() { t::cover_pages_back_cover_stays_last_when_adding_spreads(); }

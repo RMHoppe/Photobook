@@ -1012,6 +1012,8 @@ num-input:has(> input:disabled) .num-spin button { cursor: not-allowed; }
   overflow: hidden;
 }
 .spread-thumb.active { border-color: var(--accent); }
+/* Also selected (Ctrl/Cmd- or Shift-click); dragging one moves them all. */
+.spread-thumb.selected { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
 .spread-thumb.dragging { opacity: 0.35; }
 /* Image drag over the middle of a thumbnail: re-lay out that spread. */
 .spread-thumb.drop-reflow { border-color: var(--accent); }
