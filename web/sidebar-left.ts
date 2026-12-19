@@ -111,7 +111,8 @@ export class ImageSidebar {
   private _placedVersion = -1;
   private _handles      = new Map<string, FileSystemFileHandle>();
   /** Desktop app: photos the book uses, by absolute-path id, wherever they
-   *  are (registered on project load and on drops; kept across folders). */
+   *  are (registered on project load and on drops, plus the photos of every
+   *  folder opened before the current one; kept across folders). */
   private _pathHandles  = new Map<string, FileSystemFileHandle>();
   /** Photos the image-loader dialog found for a project, by project id: a
    *  file handle or a File, read only when needed (kept across folders; their
@@ -320,13 +321,14 @@ export class ImageSidebar {
   /** Load a directory handle already acquired via showDirectoryPicker. */
   async openFolderHandle(dirHandle: FileSystemDirectoryHandle): Promise<void> {
     this._showBrowser();
-    for (const id of [...this._handles.keys(), ...this._fallbackFiles.keys()]) {
-      this._proxies.delete(id);
-      this._smallProxies.delete(id);
-      this._dims.delete(id);
-      this._exif.delete(id);
-      this._sizes.delete(id);
+    // Desktop app: the previous folder's photos are named by absolute path, so
+    // they stay available by path (and keep their caches): photos placed from
+    // it must not turn missing when another folder is opened.
+    for (const [id, handle] of this._handles) {
+      if (isAbsoluteImageId(id)) { this._pathHandles.set(id, handle); continue; }
+      this._dropCached(id);
     }
+    for (const id of this._fallbackFiles.keys()) this._dropCached(id);
     this._handles.clear();
     this._fallbackFiles.clear();
     // _buffers kept intentionally: buffer-loaded entries stay for export.
@@ -344,13 +346,7 @@ export class ImageSidebar {
    */
   async openFolderFallback(files: FileList): Promise<void> {
     this._showBrowser();
-    for (const id of [...this._handles.keys(), ...this._fallbackFiles.keys()]) {
-      this._proxies.delete(id);
-      this._smallProxies.delete(id);
-      this._dims.delete(id);
-      this._exif.delete(id);
-      this._sizes.delete(id);
-    }
+    for (const id of [...this._handles.keys(), ...this._fallbackFiles.keys()]) this._dropCached(id);
     this._handles.clear();
     this._fallbackFiles.clear();
 
@@ -367,6 +363,16 @@ export class ImageSidebar {
     this._breadcrumb = [{ name: rootName, handle: null }];
     this._linkVersion++;
     await this._loadCurrentDir();
+  }
+
+  /** Forget what was read of a photo of the folder being replaced (a relative
+   *  id may name another file in the next folder). */
+  private _dropCached(id: string): void {
+    this._proxies.delete(id);
+    this._smallProxies.delete(id);
+    this._dims.delete(id);
+    this._exif.delete(id);
+    this._sizes.delete(id);
   }
 
   // -------------------------------------------------------------------------
