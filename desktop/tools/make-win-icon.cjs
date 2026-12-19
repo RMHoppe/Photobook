@@ -6,8 +6,8 @@
 // margin; on Windows that makes the icon look small, and electron-builder's
 // downscaled .ico blurs the gaps between the rectangles. So each size here is
 // drawn on its own pixel grid: the tile fills the square, every rectangle edge
-// lands on a whole pixel and every gap is at least one pixel wide. A slightly
-// lighter rim keeps the dark tile visible on a dark taskbar. No dependencies.
+// lands on a whole pixel and every gap is at least one pixel wide. No rim: a
+// lighter edge reads as a white outline at small sizes. No dependencies.
 
 'use strict';
 const fs = require('fs');
@@ -22,7 +22,6 @@ const SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
 const MARK_UNITS = 64;  // logo-mark.svg viewBox
 const MARK_GAP = 4;     // gap between the mark's rectangles, in mark units
 const TILE = '#2a2a2a';
-const RIM = '#555555';
 
 /** Rectangles of the mark (the background rect is skipped). */
 function readMark() {
@@ -62,10 +61,8 @@ function render(size, mark) {
   const markRad = size >= 64 ? Math.max(1, size / 256 * 2.5) : 0;
 
   const tileRad = size * 0.2;
-  const rimW = Math.max(1, size / 128);
   const shapes = [
-    { x0: 0, y0: 0, x1: size, y1: size, rad: tileRad, color: rgb(RIM) },
-    { x0: rimW, y0: rimW, x1: size - rimW, y1: size - rimW, rad: tileRad - rimW, color: rgb(TILE) },
+    { x0: 0, y0: 0, x1: size, y1: size, rad: tileRad, color: rgb(TILE) },
     ...mark.map((r) => ({
       x0: cell(r.x), y0: cell(r.y),
       x1: cell(r.x + r.w + MARK_GAP) - gap, y1: cell(r.y + r.h + MARK_GAP) - gap,
