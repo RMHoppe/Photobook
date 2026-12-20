@@ -497,9 +497,10 @@ export interface SplitPreview {
   ys: number[];
 }
 
+/** The swap source frames on the current spread: the frame being dragged
+ *  (its target is shown as an `ImageDropPreview`) or the marked selection. */
 export interface SwapOverlay {
-  sourceId: number;
-  targetId: number | null;
+  sourceIds: number[];
 }
 
 export type DropZone = 'center' | 'top' | 'right' | 'bottom' | 'left';

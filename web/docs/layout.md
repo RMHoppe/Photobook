@@ -11,6 +11,7 @@ The canvas is divided into **frames** — the rectangular cells that hold images
 - [Deleting frames](#deleting-frames)
 - [Working with dividers](#working-with-dividers)
 - [Dropping images to split](#dropping-images-to-split)
+- [Adding an empty frame](#adding-an-empty-frame)
 - [Page layouts](#page-layouts)
 
 ## What is a frame?
@@ -97,6 +98,12 @@ You can also create new frames by dragging an image from the sidebar and droppin
 - Drop in the **centre** → replaces the existing image without splitting.
 
 Drag **multiple images** at once and drop them onto a frame to automatically split it into a grid — one cell per image.
+
+The **Swap** tool uses the same zones for photos already on the page: drag a photo onto the centre of another frame to swap the two, or onto its edge to split that frame and move the photo into the new half (see [Swapping two images](image-adjustments.md#swapping-two-images)).
+
+## Adding an empty frame
+
+Press **N** (or click the **New frame** button in the toolbar) to activate the New frame tool. Move the pointer over a frame: the half nearest the pointer is highlighted. Click to split the frame there; the highlighted half becomes a new, empty frame and the photo stays in the other half. The tool stays active until you click the button again or press **Escape**.
 
 ## Page layouts
 

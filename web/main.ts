@@ -10,10 +10,10 @@ import type { ProjectSettingsData, SpreadSettingsData } from './sidebar-right.js
 import { Footer } from './footer.js';
 import { NULL_ID, ZOOM_MIN, ZOOM_MAX } from './constants.js';
 import { confirmDialog, type ConfirmButton } from './utils.js';
-import { idleMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setMarginAutoBorder, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
+import { idleMode, cutToolMode, textPlaceMode, dividerDragMode, getSelectedTwinEdgeId, setSwapToolActive, setNewFrameToolActive, getSwapMark, setSwapMark, swapSourceOverlay, dropTargetAt, showDropPreview, setMarginAutoBorder, setBgAdjustActive, isBgAdjustActive } from './interaction.js';
 import type { InteractionMode, ModeState, InteractionContext } from './interaction.js';
 import { getSpreadInfo, getSpreadsInfo, getTextElements, addTextElement, deleteTextElement, updateTextElement, getAllSelected, getPageSizeMm, getExportSettings, getPreflightReport, getUsedImageIds, getBoxModel, splitFaceForMultiDrop, getRenderList, getFrameTransform, getSelectedSegmentHalfGaps, getEdgePairHalfGaps, setSelectedSegmentHalfGapAAxis, setSelectedSegmentHalfGapBAxis, setSelectionOuterMargins, setSelectionInnerGaps, clearSelectionGaps, selectionHasTransformations, getBoundaryChainGap, isSelectedSegmentBoundary, getInnerEdgeOffsets, setSelectionOuterMarginsAndAdjust, getSelectionOuterMargins, copySelectedLayout, getLayoutPasteError, pasteLayout, getFrameImageInfo, insertAutoLayoutSpreads, reflowAutoLayoutSpread, planImageIds, getSpreadSpacing, getLayoutPages, getPageLayout, pageLayoutDropPreview, applyPageLayout, applyFrameOps, getBgImages, getImageTransform, setImageTransform, getPageNumbers, getDefaultPageNumbers, setPageNumbers, importSpreads, renameImageIds, getInteriorPageCount, getPageRuleMax, type PageLayoutRequest} from './wasm-bridge.js';
-import type { Overlays, DropZone, Rect, PreflightIssue, MarginInsets, ImageTarget, PreflightRules } from './types.js';
+import type { Overlays, PreflightIssue, MarginInsets, ImageTarget, PreflightRules } from './types.js';
 import { isSinglePageKind } from './types.js';
 import { getPrintShopSpec, printShopOptionsHtml, specRules } from './print-shop-specs.js';
 import { OuterMarginDialog } from './outer-margin-dialog.js';
@@ -144,6 +144,7 @@ let previewRenderer: CanvasRenderer | null = null;
 let previewActive = false;
 
 function redraw(): void {
+  overlays.swapOverlay = swapSourceOverlay(editor);
   renderer.draw(editor, overlays);
   // Photos arriving (and other redraws) must reach the preview too.
   if (previewActive) renderPreview();
@@ -502,18 +503,6 @@ window.addEventListener('resize', () => {
 /** The editable layout window in canvas px (one page on endpaper spreads). */
 function spreadRect() {
   return renderer.layoutWindow(getSpreadInfo(editor)).layout;
-}
-
-function computeDropZone(mx: number, my: number, faceRect: Rect): DropZone {
-  const rx = (mx - faceRect.x) / faceRect.w;
-  const ry = (my - faceRect.y) / faceRect.h;
-  const dl = rx, dr = 1 - rx, dt = ry, db = 1 - ry;
-  const minEdge = Math.min(dl, dr, dt, db);
-  if (minEdge > 0.25) return 'center';
-  if (minEdge === dl) return 'left';
-  if (minEdge === dr) return 'right';
-  if (minEdge === dt) return 'top';
-  return 'bottom';
 }
 
 // ---------------------------------------------------------------------------
@@ -1808,24 +1797,7 @@ canvasEl.addEventListener('dragover', (e) => {
     }
     return;
   }
-  const hitId = editor.hit_test(relX, relY, layoutRect.w, layoutRect.h);
-
-  if (hitId === NULL_ID) {
-    if (overlays.imageDropPreview !== null) { overlays.imageDropPreview = null; redraw(); }
-    return;
-  }
-
-  const frame = renderer.getFrameById(hitId);
-  if (!frame) { overlays.imageDropPreview = null; return; }
-
-  const hasExistingImage = frame.image_id !== undefined;
-  const zone = computeDropZone(relX, relY, frame.face_rect);
-
-  const prev = overlays.imageDropPreview;
-  if (!prev || prev.zone !== zone || prev.frameRect !== frame.face_rect) {
-    overlays.imageDropPreview = { frameRect: frame.face_rect, zone, hasExistingImage };
-    redraw();
-  }
+  if (showDropPreview(overlays, dropTargetAt(editor, renderer, relX, relY, layoutRect.w, layoutRect.h))) redraw();
 });
 
 canvasEl.addEventListener('dragleave', () => {
@@ -1870,25 +1842,15 @@ canvasEl.addEventListener('drop', async (e) => {
   if (imageIds.length === 1) {
     const id = imageIds[0];
     const zone = dropPreview?.zone ?? 'center';
-    const existingImageId = renderer.getFrameById(hitId)?.image_id;
 
     const proxy = sidebar.getProxy(id);
     if (proxy) renderer.cacheImage(id, proxy);
 
-    if (zone !== 'center') {
-      // Edge drop: split and place new image bordering the chosen edge.
-      const preferVertical = zone === 'left' || zone === 'right';
-      const faceIds = splitFaceForMultiDrop(editor, hitId, 2, preferVertical);
-      // faceIds[0] = leading (left or top), retains the existing image.
-      // faceIds[1] = trailing (right or bottom), starts empty.
-      if (zone === 'left' || zone === 'top') {
-        if (existingImageId) editor.assign_image(faceIds[1], existingImageId);
-        editor.assign_image(faceIds[0], id);
-        editor.select_face(faceIds[0]);
-      } else {
-        editor.assign_image(faceIds[1], id);
-        editor.select_face(faceIds[1]);
-      }
+    // Edge drop: split the frame and place the photo in the new half there.
+    const newId = zone === 'center' ? NULL_ID : editor.insert_frame_at_edge(hitId, zone);
+    if (newId !== NULL_ID) {
+      editor.assign_image(newId, id);
+      editor.select_face(newId);
     } else {
       // Center drop or empty frame: replace.
       editor.assign_image(hitId, id);
@@ -1956,6 +1918,29 @@ function updateSwapToolButton(active: boolean): void {
   _swapToolActive = active;
   setSwapToolActive(active);
   document.getElementById('btn-swap-tool')!.classList.toggle('active', active);
+}
+
+let _newFrameToolActive = false;
+
+function updateNewFrameToolButton(active: boolean): void {
+  _newFrameToolActive = active;
+  setNewFrameToolActive(active);
+  if (!active) overlays.imageDropPreview = null;
+  document.getElementById('btn-new-frame')!.classList.toggle('active', active);
+}
+
+/** Turns off the canvas tools that take over clicks on frames (cut, swap,
+ *  new frame, margin edit), before another one is switched on. */
+function deactivateCanvasTools(): void {
+  if (_swapToolActive) updateSwapToolButton(false);
+  if (_newFrameToolActive) updateNewFrameToolButton(false);
+  setMarginEdit(false);
+  if (currentMode === cutToolMode) {
+    overlays.splitPreview = null;
+    setMode(idleMode, {});
+    updateCutToolButton(false);
+  }
+  canvasEl.style.cursor = 'default';
 }
 
 const _layoutTransformBtnIds = ['btn-flip-h', 'btn-flip-v', 'btn-rotate-cw', 'btn-rotate-ccw'] as const;
@@ -2109,13 +2094,7 @@ function setMarginEdit(active: boolean): void {
 document.getElementById('btn-margin-edit')!.addEventListener('click', () => {
   if (renderer.marginEdit) { setMarginEdit(false); return; }
   _deactivateAllLayoutDialogTools();
-  if (_swapToolActive) updateSwapToolButton(false);
-  if (currentMode === cutToolMode) {
-    overlays.splitPreview = null;
-    canvasEl.style.cursor = 'default';
-    setMode(idleMode, {});
-    updateCutToolButton(false);
-  }
+  deactivateCanvasTools();
   setMarginEdit(true);
 });
 
@@ -2244,6 +2223,7 @@ document.getElementById('btn-randomize-layout')!.addEventListener('click', () =>
 const TOOL_HOTKEYS: Record<string, string> = {
   'k':       'btn-cut-tool',
   's':       'btn-swap-tool',
+  'n':       'btn-new-frame',
   'shift+h': 'btn-flip-h',
   'shift+v': 'btn-flip-v',
   'r':       'btn-rotate-cw',
@@ -2256,6 +2236,52 @@ const TOOL_HOTKEYS: Record<string, string> = {
   'g':       'btn-inner-gap',
   'x':       'btn-randomize-layout',
 };
+
+/** Swap command, Ctrl/Cmd+Shift+<key>: the first press marks the selected
+ *  frames (a rectangular selection), the second, with another rectangular
+ *  selection (on any spread), swaps the two regions: frames, photos and
+ *  styling, each fitted into the other's outline. Two single frames swap
+ *  only their photos. Pressed again on the marked frames, it unmarks them. */
+const SWAP_COMMAND_KEY = 'x';
+const SWAP_COMMAND_LABEL = 'Ctrl/Cmd+Shift+X';
+
+function swapCommand(): void {
+  const faceIds = getAllSelected(editor);
+  if (faceIds.length === 0) {
+    showToast(`Select frames, then press ${SWAP_COMMAND_LABEL} to swap them with another selection.`, 'info');
+    return;
+  }
+  const here = { spreadId: editor.get_current_spread_id(), faceIds };
+  const mark = getSwapMark();
+  if (!mark) {
+    const copy = copySelectedLayout(editor);
+    if (!copy.ok) { showToast(copy.error ?? 'The selected frames cannot be swapped.', 'error', 5000); return; }
+    setSwapMark(here);
+    showToast(`Marked. Select other frames, on any spread, and press ${SWAP_COMMAND_LABEL} again to swap them.`, 'info');
+    redraw();
+    return;
+  }
+  const sameFrames = mark.spreadId === here.spreadId && mark.faceIds.length === faceIds.length
+    && mark.faceIds.every(id => faceIds.includes(id));
+  if (sameFrames) { setSwapMark(null); redraw(); return; }
+  if (mark.faceIds.length === 1 && faceIds.length === 1) {
+    setSwapMark(null);
+    undoManager.snapshot();
+    if (editor.move_photo(mark.spreadId, mark.faceIds[0], faceIds[0], 'center') === NULL_ID) {
+      showToast('The marked frame no longer exists.', 'error');
+    }
+    commit();
+    return;
+  }
+  const marked = Uint32Array.from(mark.faceIds);
+  const error = editor.get_swap_regions_error(mark.spreadId, marked);
+  if (error) { showToast(`Cannot swap: ${error}`, 'error', 5000); return; }
+  setSwapMark(null);
+  undoManager.snapshot();
+  editor.swap_regions(mark.spreadId, marked);
+  renderer.selectedTextIds.clear();
+  commit();
+}
 
 /** The toolbar button `e` presses, if any: only without Ctrl/Cmd/Alt, not on
  *  auto-repeat, outside form fields and modal dialogs, and not mid-drag. */
@@ -2304,6 +2330,9 @@ document.addEventListener('keydown', (e) => {
     const key = e.key.toLowerCase();
     if (key === 'c' || key === 'x') { copySpreads(key === 'x'); e.preventDefault(); return; }
     if (key === 'v' && spreadClipboard) { pasteSpreads(); e.preventDefault(); return; }
+  }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === SWAP_COMMAND_KEY) {
+    swapCommand(); e.preventDefault(); return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !e.shiftKey) {
     const result = copySelectedLayout(editor);
@@ -2358,7 +2387,6 @@ document.addEventListener('keydown', (e) => {
   let handled = true;
 
   switch (e.key) {
-    case 'n':
     case 'N': {
       undoManager.snapshot();
       addPageChecked();
@@ -2375,7 +2403,10 @@ document.addEventListener('keydown', (e) => {
     case 'Escape': {
       if (isBgAdjustActive()) { setBgAdjust(false); break; }
       if (renderer.marginEdit) { setMarginEdit(false); break; }
+      // A frame marked for swapping is unmarked first.
+      if (getSwapMark()) { setSwapMark(null); redraw(); break; }
       if (_swapToolActive) { updateSwapToolButton(false); canvasEl.style.cursor = 'default'; redraw(); }
+      if (_newFrameToolActive) { updateNewFrameToolButton(false); canvasEl.style.cursor = 'default'; redraw(); }
       if (currentMode === cutToolMode) {
         overlays.splitPreview = null;
         canvasEl.style.cursor = 'default';
@@ -2932,8 +2963,7 @@ document.getElementById('btn-cut-tool')!.addEventListener('click', () => {
     setMode(idleMode, {});
     updateCutToolButton(false);
   } else {
-    if (_swapToolActive) updateSwapToolButton(false);
-    setMarginEdit(false);
+    deactivateCanvasTools();
     setMode(cutToolMode, { numCuts: 1, nodeId: NULL_ID, axis: null, ratio: null });
     canvasEl.style.cursor = 'crosshair';
     updateCutToolButton(true);
@@ -2945,14 +2975,19 @@ document.getElementById('btn-swap-tool')!.addEventListener('click', () => {
   if (_swapToolActive) {
     updateSwapToolButton(false);
   } else {
-    if (currentMode === cutToolMode) {
-      overlays.splitPreview = null;
-      canvasEl.style.cursor = 'default';
-      setMode(idleMode, {});
-      updateCutToolButton(false);
-    }
-    setMarginEdit(false);
+    deactivateCanvasTools();
     updateSwapToolButton(true);
+  }
+  redraw();
+});
+
+document.getElementById('btn-new-frame')!.addEventListener('click', () => {
+  if (_newFrameToolActive) {
+    updateNewFrameToolButton(false);
+    canvasEl.style.cursor = 'default';
+  } else {
+    deactivateCanvasTools();
+    updateNewFrameToolButton(true);
   }
   redraw();
 });

@@ -270,6 +270,11 @@ impl PhotobookEditor {
         self.doc.current_spread as u32
     }
 
+    /// The current spread's stable id (survives inserts and reorders).
+    pub fn get_current_spread_id(&self) -> u32 {
+        self.doc.current_spread().id
+    }
+
     pub fn get_spreads_info(&self) -> String {
         #[derive(serde::Serialize)]
         struct SpreadInfo<'a> { id: u32, label: &'a str, kind: &'static str, width_mm: f32, height_mm: f32, endpaper_side: Option<&'static str> }

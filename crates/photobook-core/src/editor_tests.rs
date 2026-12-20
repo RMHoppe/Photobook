@@ -1405,6 +1405,135 @@ pub(crate) mod test_impls {
         let issues: serde_json::Value = serde_json::from_str(&ed.get_preflight_report(rules)).unwrap();
         assert!(!issues.as_array().unwrap().iter().any(|i| i["code"] == "low-dpi"), "{issues}");
     }
+
+    // -----------------------------------------------------------------------
+    // Edge drops: new frames and moved photos
+    // -----------------------------------------------------------------------
+
+    fn photo(ed: &PhotobookEditor, spread_idx: usize, face: u32) -> Option<String> {
+        ed.doc.spreads[spread_idx].layout.faces[&face].image.image_id.clone()
+    }
+
+    /// The new half sits on the dropped side; the photo stays in the other.
+    pub fn insert_frame_at_edge_puts_the_new_frame_on_that_side() {
+        for zone in ["left", "right", "top", "bottom"] {
+            let mut ed = ed();
+            let f = first_face(&ed);
+            ed.assign_image(f, "a");
+            let new_id = ed.insert_frame_at_edge(f, zone);
+            assert_ne!(new_id, u32::MAX, "{zone}");
+            assert_eq!(face_count(&ed), 2);
+            let layout = &ed.doc.current_spread().layout;
+            let other = *layout.faces.keys().find(|&&id| id != new_id).unwrap();
+            assert_eq!(photo(&ed, ed.doc.current_spread, new_id), None, "{zone}");
+            assert_eq!(photo(&ed, ed.doc.current_spread, other).as_deref(), Some("a"), "{zone}");
+            let (nx, ny, _, _) = layout.face_rect(new_id).unwrap();
+            let (ox, oy, _, _) = layout.face_rect(other).unwrap();
+            let new_first = match zone { "left" => nx < ox, "right" => nx > ox, "top" => ny < oy, _ => ny > oy };
+            assert!(new_first, "{zone}");
+        }
+        let mut ed = ed();
+        assert_eq!(ed.insert_frame_at_edge(first_face(&ed), "center"), u32::MAX);
+        assert_eq!(face_count(&ed), 1);
+    }
+
+    /// A centre drop swaps across spreads; an edge drop splits the target,
+    /// moves the photo into the new half and empties the source.
+    pub fn move_photo_swaps_or_splits_across_spreads() {
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 0.0);
+        ed.add_page();
+        ed.set_current_spread(1);
+        let a = first_face(&ed);
+        ed.assign_image(a, "a");
+        let src_spread = ed.get_current_spread_id();
+        ed.set_current_spread(2);
+        let b = first_face(&ed);
+        ed.assign_image(b, "b");
+        let faces_before = face_count(&ed);
+
+        assert_eq!(ed.move_photo(src_spread, a, b, "center"), b);
+        assert_eq!(photo(&ed, 2, b).as_deref(), Some("a"));
+        assert_eq!(photo(&ed, 1, a).as_deref(), Some("b"));
+        assert_eq!(face_count(&ed), faces_before);
+
+        let new_id = ed.move_photo(src_spread, a, b, "right");
+        assert_ne!(new_id, u32::MAX);
+        assert_eq!(face_count(&ed), faces_before + 1);
+        assert_eq!(photo(&ed, 2, new_id).as_deref(), Some("b"));
+        assert_eq!(photo(&ed, 2, b).as_deref(), Some("a"));
+        assert_eq!(photo(&ed, 1, a), None);
+
+        // A frame onto itself, or a frame that is gone, changes nothing.
+        let here = ed.get_current_spread_id();
+        assert_eq!(ed.move_photo(here, b, b, "left"), u32::MAX);
+        assert_eq!(ed.move_photo(here, 9999, b, "center"), u32::MAX);
+        assert_eq!(photo(&ed, 2, b).as_deref(), Some("a"));
+    }
+    /// The frame of spread `idx` whose rect holds the point at fractions
+    /// (fx, fy) of the layout's bounds.
+    fn face_at_frac(ed: &PhotobookEditor, idx: usize, fx: f32, fy: f32) -> u32 {
+        let layout = &ed.doc.spreads[idx].layout;
+        let rects: Vec<(u32, (f32, f32, f32, f32))> =
+            layout.faces.keys().map(|&id| (id, layout.face_rect(id).unwrap())).collect();
+        let x0 = rects.iter().map(|r| r.1.0).fold(f32::INFINITY, f32::min);
+        let y0 = rects.iter().map(|r| r.1.1).fold(f32::INFINITY, f32::min);
+        let x1 = rects.iter().map(|r| r.1.0 + r.1.2).fold(f32::NEG_INFINITY, f32::max);
+        let y1 = rects.iter().map(|r| r.1.1 + r.1.3).fold(f32::NEG_INFINITY, f32::max);
+        let (px, py) = (x0 + fx * (x1 - x0), y0 + fy * (y1 - y0));
+        rects.iter().find(|(_, (x, y, w, h))| px >= *x && px <= x + w && py >= *y && py <= y + h).unwrap().0
+    }
+
+    /// Two rectangular regions with different frame counts trade places,
+    /// photos included, and the arrived frames are selected.
+    pub fn swap_regions_trades_rectangles_on_one_spread() {
+        let mut ed = ed();
+        let c = ed.doc.current_spread;
+        let f = first_face(&ed);
+        assert!(ed.split_face_at(f, "v", 0.5));
+        let right = face_at_frac(&ed, c, 0.75, 0.5);
+        assert!(ed.split_face_at(right, "h", 0.5));
+        let (l, rt, rb) = (face_at_frac(&ed, c, 0.25, 0.5), face_at_frac(&ed, c, 0.75, 0.25), face_at_frac(&ed, c, 0.75, 0.75));
+        ed.assign_image(l, "a");
+        ed.assign_image(rt, "b");
+        ed.assign_image(rb, "c");
+        let spread = ed.get_current_spread_id();
+        ed.select_face(rt);
+        ed.toggle_selection(rb);
+        // Overlapping selections are refused.
+        assert!(!ed.get_swap_regions_error(spread, vec![rt]).is_empty());
+        assert_eq!(ed.get_swap_regions_error(spread, vec![l]), "");
+        assert!(ed.swap_regions(spread, vec![l]));
+        assert_eq!(face_count(&ed), 3);
+        let p = |fx, fy| photo(&ed, c, face_at_frac(&ed, c, fx, fy));
+        assert_eq!(p(0.75, 0.5).as_deref(), Some("a"));
+        assert_eq!(p(0.25, 0.25).as_deref(), Some("b"));
+        assert_eq!(p(0.25, 0.75).as_deref(), Some("c"));
+        assert_eq!(ed.selection, vec![face_at_frac(&ed, c, 0.75, 0.5)]);
+    }
+
+    pub fn swap_regions_works_across_spreads() {
+        let mut ed = PhotobookEditor::new(210.0, 297.0, 0.0);
+        ed.add_page();
+        ed.set_current_spread(1);
+        let a = face_at_frac(&ed, 1, 0.25, 0.5);
+        ed.assign_image(a, "a");
+        let src = ed.get_current_spread_id();
+        ed.set_current_spread(2);
+        let (b, c) = (face_at_frac(&ed, 2, 0.25, 0.5), face_at_frac(&ed, 2, 0.75, 0.5));
+        ed.assign_image(b, "b");
+        ed.assign_image(c, "c");
+        ed.select_face(b);
+        ed.toggle_selection(c);
+        assert!(ed.swap_regions(src, vec![a]));
+        assert_eq!(ed.doc.spreads[2].layout.faces.len(), 1);
+        assert_eq!(photo(&ed, 2, face_at_frac(&ed, 2, 0.5, 0.5)).as_deref(), Some("a"));
+        // Spread 1's left page now holds both frames; its right page is unchanged.
+        assert_eq!(ed.doc.spreads[1].layout.faces.len(), 3);
+        assert_eq!(photo(&ed, 1, face_at_frac(&ed, 1, 0.1, 0.5)).as_deref(), Some("b"));
+        assert_eq!(photo(&ed, 1, face_at_frac(&ed, 1, 0.4, 0.5)).as_deref(), Some("c"));
+        // Marked frames that are gone are reported, not swapped.
+        assert!(!ed.get_swap_regions_error(src, vec![a]).is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -1456,6 +1585,10 @@ mod tests {
     #[test] fn add_page_inserts_after_current_spread() { t::add_page_inserts_after_current_spread(); }
     #[test] fn structural_edits_dirty_only_changed_thumbnails() { t::structural_edits_dirty_only_changed_thumbnails(); }
     #[test] fn move_spreads_moves_a_block() { t::move_spreads_moves_a_block(); }
+    #[test] fn insert_frame_at_edge_puts_the_new_frame_on_that_side() { t::insert_frame_at_edge_puts_the_new_frame_on_that_side(); }
+    #[test] fn move_photo_swaps_or_splits_across_spreads() { t::move_photo_swaps_or_splits_across_spreads(); }
+    #[test] fn swap_regions_trades_rectangles_on_one_spread() { t::swap_regions_trades_rectangles_on_one_spread(); }
+    #[test] fn swap_regions_works_across_spreads() { t::swap_regions_works_across_spreads(); }
     #[test] fn remove_pages_removes_a_selection() { t::remove_pages_removes_a_selection(); }
     #[test] fn cut_and_paste_spreads_round_trip() { t::cut_and_paste_spreads_round_trip(); }
     #[test] fn thumbnail_matches_canvas_on_endpapers_and_cover() { t::thumbnail_matches_canvas_on_endpapers_and_cover(); }

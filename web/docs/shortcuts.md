@@ -16,7 +16,7 @@
 
 | Shortcut | Action |
 |----------|--------|
-| `N` | Add a new spread after the current one |
+| `Shift+N` | Add a new spread after the current one |
 | `←` / `↑` | Previous spread |
 | `→` / `↓` | Next spread |
 | `Ctrl/Cmd+Click` / `Shift+Click` on a footer thumbnail | Add a spread to the selection / select a range of spreads |
@@ -48,7 +48,9 @@
 | Press and drag (several cuts) | Shift all cuts; with `Shift`, crowd them toward the drag |
 | `T` | Enter text placement mode |
 | `S` | Toggle swap tool |
+| `Ctrl/Cmd+Shift+X` | Mark the selected frames (a rectangle) for swapping; again on another selection (any spread) swaps the two |
 | `Alt` (hold) | Temporarily enable swap mode — drag from one frame to another to swap images |
+| `N` | Toggle new frame tool — click near a frame's edge to split off an empty frame |
 | `M` | Toggle margin edit tool |
 
 ## Frame tools
@@ -92,7 +94,7 @@ These work on the selected frames, like the buttons below the canvas.
 | Scroll wheel over frame | Scale image in/out |
 | `Shift` + scroll wheel over frame | Rotate image (±0.5° per step) |
 | Drag inside frame | Pan image within frame |
-| `Alt` + drag from frame to frame | Swap images between two frames |
+| `Alt` + drag from frame to frame | Swap images between two frames (onto an edge: split the target and move the photo there) |
 
 ## Text editing
 

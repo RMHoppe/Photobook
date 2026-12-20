@@ -24,6 +24,73 @@ impl PhotobookEditor {
         self.mark_structure_dirty();
     }
 
+    /// Split `face_id` on the current spread in half toward `zone` (`"left"`,
+    /// `"right"`, `"top"`, `"bottom"`) and return the new, empty frame on that
+    /// side; the frame's photo stays in the other half. `u32::MAX` when the
+    /// frame does not exist, the zone is unknown or the frame cannot be split.
+    /// The image drop's edge zones, the new-frame tool and `move_photo` share it.
+    pub fn insert_frame_at_edge(&mut self, face_id: u32, zone: &str) -> u32 {
+        let (axis, leading) = match zone {
+            "left"   => (SplitAxis::Vertical, true),
+            "right"  => (SplitAxis::Vertical, false),
+            "top"    => (SplitAxis::Horizontal, true),
+            "bottom" => (SplitAxis::Horizontal, false),
+            _ => return u32::MAX,
+        };
+        let layout = &mut self.doc.current_spread_mut().layout;
+        let Some((rx, ry, rw, rh)) = layout.face_rect(face_id) else { return u32::MAX };
+        let pos = match axis {
+            SplitAxis::Vertical   => rx + rw / 2.0,
+            SplitAxis::Horizontal => ry + rh / 2.0,
+        };
+        // The original face keeps the left/top half and the photo.
+        let Some(second) = layout.split_face(face_id, pos, axis) else { return u32::MAX };
+        let new_id = if leading {
+            let image = layout.faces.get_mut(&face_id).map(|f| std::mem::take(&mut f.image)).unwrap_or_default();
+            if let Some(f) = layout.faces.get_mut(&second) { f.image = image; }
+            face_id
+        } else {
+            second
+        };
+        self.mark_structure_dirty();
+        new_id
+    }
+
+    /// Move the photo of frame `src_face` on the spread with id `src_spread_id`
+    /// (any spread) to frame `target_face` on the current spread, as an image
+    /// drop does: `zone` `"center"` swaps the two frames' photos (pan, zoom and
+    /// turn travel with them); an edge zone splits the target toward that edge
+    /// (`insert_frame_at_edge`), moves the photo into the new half and leaves
+    /// the source frame empty. Returns the frame that now holds the photo, or
+    /// `u32::MAX` when nothing changed (a frame missing, source = target).
+    pub fn move_photo(&mut self, src_spread_id: u32, src_face: u32, target_face: u32, zone: &str) -> u32 {
+        let Some(src_idx) = self.doc.spreads.iter().position(|s| s.id == src_spread_id) else { return u32::MAX };
+        let cur = self.doc.current_spread;
+        if src_idx == cur && src_face == target_face { return u32::MAX; }
+        if !self.doc.spreads[src_idx].layout.faces.contains_key(&src_face)
+            || !self.doc.spreads[cur].layout.faces.contains_key(&target_face) {
+            return u32::MAX;
+        }
+        let dest = if zone == "center" {
+            target_face
+        } else {
+            let id = self.insert_frame_at_edge(target_face, zone);
+            if id == u32::MAX { return u32::MAX; }
+            id
+        };
+        let photo = std::mem::take(&mut self.doc.spreads[src_idx].layout.faces.get_mut(&src_face).unwrap().image);
+        let dest_face = self.doc.spreads[cur].layout.faces.get_mut(&dest).unwrap();
+        let displaced = std::mem::replace(&mut dest_face.image, photo);
+        // A centre drop swaps; a split's new frame was empty anyway.
+        self.doc.spreads[src_idx].layout.faces.get_mut(&src_face).unwrap().image = displaced;
+        if src_idx != cur {
+            let id = self.doc.spreads[src_idx].id;
+            self.mark_thumb_dirty(id);
+        }
+        self.mark_structure_dirty();
+        dest
+    }
+
     pub fn assign_image(&mut self, node_id: u32, image_id: &str) {
         if let Some(face) = self.doc.current_spread_mut().layout.faces.get_mut(&node_id) {
             face.image.place(image_id);

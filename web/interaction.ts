@@ -19,7 +19,7 @@ import { imagePanAfterDrag, getRenderList, getDividers, getFrameTransform, getSp
          getImageTransform, setImageTransform, fitSelectionOuterMargins, setSelectionOuterMargins,
          applyAutoBackgroundBorders, cutRatios } from './wasm-bridge.js';
 import type { PhotobookEditor } from './pkg/photobook_core.js';
-import type { SpreadRect, Overlays, TextElement, ResolvedTextElement, TwinHandle, XJunction, SpreadInfo, ImageTarget, FrameTransform, MarginInsets, Rect, SplitPreview } from './types.js';
+import type { SpreadRect, Overlays, TextElement, ResolvedTextElement, TwinHandle, XJunction, SpreadInfo, ImageTarget, FrameTransform, MarginInsets, Rect, SplitPreview, DropZone, SwapOverlay } from './types.js';
 import type { CanvasRenderer, MarginHandle } from './canvas.js';
 
 // ---------------------------------------------------------------------------
@@ -141,7 +141,10 @@ interface ImagePanState {
   frameRotationDeg: number;
   hasMoved: boolean;
 }
-interface ImageSwapState      { sourceId: number; targetId: number | null; }
+interface ImageSwapState {
+  /** The frame whose photo moves. */
+  source: PhotoRef;
+}
 // When a twin handle is selected: chain rep ID and specific edge ID of the selected twin.
 let _selectedTwinChainId: number | null = null;
 let _selectedTwinEdgeId: number | null = null;
@@ -154,9 +157,93 @@ export function getSelectedTwinEdgeId(): number | null { return _selectedTwinEdg
 let _marginAutoBorder = true;
 export function setMarginAutoBorder(v: boolean): void { _marginAutoBorder = v; }
 
+/** A frame on any spread: spread by id, which survives inserts and reorders. */
+export interface PhotoRef { spreadId: number; faceId: number; }
+
 // Whether the canvas-toolbar swap tool is active (toggled by main.ts).
 let _swapToolActive = false;
 export function setSwapToolActive(v: boolean): void { _swapToolActive = v; }
+
+/** Frames marked by the swap command: a rectangular selection on a spread. */
+export interface SwapMark { spreadId: number; faceIds: number[]; }
+
+// The selection marked by the swap command (Ctrl/Cmd+Shift+X in main.ts):
+// the same command on another selection, on any spread, swaps the two.
+let _swapMark: SwapMark | null = null;
+export function getSwapMark(): SwapMark | null { return _swapMark; }
+export function setSwapMark(mark: SwapMark | null): void { _swapMark = mark; }
+// The source of the swap drag in progress.
+let _swapDrag: PhotoRef | null = null;
+
+/** The swap source to highlight on the current spread: the frame being
+ *  dragged, else the marked frames, when they are on this spread. */
+export function swapSourceOverlay(editor: PhotobookEditor): SwapOverlay | null {
+  const here = editor.get_current_spread_id();
+  if (_swapDrag) return _swapDrag.spreadId === here ? { sourceIds: [_swapDrag.faceId] } : null;
+  if (_swapMark) return _swapMark.spreadId === here ? { sourceIds: _swapMark.faceIds } : null;
+  return null;
+}
+
+// Whether the new-frame tool is active (toggled by main.ts): a click on a
+// frame splits it and puts an empty frame on the nearest edge's side.
+let _newFrameToolActive = false;
+export function setNewFrameToolActive(v: boolean): void { _newFrameToolActive = v; }
+
+// ---------------------------------------------------------------------------
+// Drop zones — shared by image drops (main.ts), the swap tool and the new-frame
+// tool: the centre replaces/swaps, an edge splits the frame in half there.
+// ---------------------------------------------------------------------------
+
+/** The drop zone of point (mx, my) in `faceRect`: within a quarter of the
+ *  frame from an edge, that edge, else the centre. `edgesOnly`: always the
+ *  nearest edge. */
+export function computeDropZone(mx: number, my: number, faceRect: Rect, edgesOnly = false): DropZone {
+  const rx = (mx - faceRect.x) / faceRect.w;
+  const ry = (my - faceRect.y) / faceRect.h;
+  const dl = rx, dr = 1 - rx, dt = ry, db = 1 - ry;
+  const minEdge = Math.min(dl, dr, dt, db);
+  if (!edgesOnly && minEdge > 0.25) return 'center';
+  if (minEdge === dl) return 'left';
+  if (minEdge === dr) return 'right';
+  if (minEdge === dt) return 'top';
+  return 'bottom';
+}
+
+export interface DropTarget {
+  id: number;
+  zone: DropZone;
+  frameRect: Rect;
+  hasExistingImage: boolean;
+}
+
+/** The frame under layout-local point (relX, relY) and its drop zone. */
+export function dropTargetAt(
+  editor: PhotobookEditor, renderer: CanvasRenderer,
+  relX: number, relY: number, w: number, h: number, edgesOnly = false,
+): DropTarget | null {
+  if (relX < 0 || relY < 0 || relX > w || relY > h) return null;
+  const id = editor.hit_test(relX, relY, w, h);
+  if (id === NULL_ID) return null;
+  const frame = renderer.getFrameById(id);
+  if (!frame) return null;
+  return {
+    id, zone: computeDropZone(relX, relY, frame.face_rect, edgesOnly),
+    frameRect: frame.face_rect, hasExistingImage: frame.image_id !== undefined,
+  };
+}
+
+/** Show `target` as the drop preview; true when the preview changed. */
+export function showDropPreview(overlays: Overlays, target: DropTarget | null): boolean {
+  const prev = overlays.imageDropPreview;
+  if (!prev && !target) return false;
+  if (prev && target && prev.zone === target.zone
+    && prev.frameRect.x === target.frameRect.x && prev.frameRect.y === target.frameRect.y
+    && prev.frameRect.w === target.frameRect.w && prev.frameRect.h === target.frameRect.h) return false;
+  overlays.imageDropPreview = target
+    ? { frameRect: target.frameRect, zone: target.zone, hasExistingImage: target.hasExistingImage }
+    : null;
+  return true;
+}
 
 // "Adjust background" (spread settings panel): canvas drags pan the page
 // background photo under the pointer instead of selecting frames.
@@ -289,15 +376,33 @@ function idleHandleDividerHit(e: MouseEvent, ctx: InteractionContext, geo: IdleG
 }
 
 function idleHandleImageSwapHit(e: MouseEvent, ctx: InteractionContext, geo: IdleGeo): boolean {
-  const { editor, overlays, setMode } = ctx;
+  const { editor, setMode } = ctx;
   const { relX, relY, sr } = geo;
   editor.set_mouse_pos(relX, relY);
   const hitId = editor.hit_test(relX, relY, sr.w, sr.h);
   if (hitId === NULL_ID) return false;
-  overlays.swapOverlay = { sourceId: hitId, targetId: null };
-  setMode(imageSwapMode, { sourceId: hitId, targetId: null } as ImageSwapState);
+  const source = { spreadId: editor.get_current_spread_id(), faceId: hitId };
+  _swapDrag = source;
+  setMode(imageSwapMode, { source } as ImageSwapState);
   e.preventDefault();
   return true;
+}
+
+/** New-frame tool: split the frame under the pointer toward its nearest edge
+ *  and select the new, empty half. */
+function idleHandleNewFrame(e: MouseEvent, ctx: InteractionContext, geo: IdleGeo): void {
+  const { editor, renderer, overlays, snapshot, commit, redraw } = ctx;
+  e.preventDefault();
+  const target = dropTargetAt(editor, renderer, geo.relX, geo.relY, geo.sr.w, geo.sr.h, true);
+  overlays.imageDropPreview = null;
+  if (!target) { redraw(); return; }
+  snapshot();
+  const id = editor.insert_frame_at_edge(target.id, target.zone);
+  if (id !== NULL_ID) {
+    renderer.selectedTextIds.clear();
+    editor.select_face(id);
+  }
+  commit();
 }
 
 function idleHandleTextHit(e: MouseEvent, ctx: InteractionContext, geo: IdleGeo): boolean {
@@ -441,6 +546,7 @@ export const idleMode: InteractionMode = {
     const { sr, relX, relY } = geo;
 
     if (_bgAdjustActive) { idleHandleBackgroundHit(e, ctx, geo); return; }
+    if (_newFrameToolActive) { idleHandleNewFrame(e, ctx, geo); return; }
 
     // Margin edit box handles come first: they sit on the frames' edges.
     const marginHandle = renderer.marginHandleAt(geo.canvasX, geo.canvasY);
@@ -503,6 +609,18 @@ export const idleMode: InteractionMode = {
 
     if (_bgAdjustActive) {
       canvasEl.style.cursor = renderer.backgroundAt(cx, cy) ? 'grab' : 'default';
+      return;
+    }
+
+    // New-frame tool: preview the split under the pointer.
+    if (_newFrameToolActive) {
+      const hadHover = renderer.hoveredDivider !== null || renderer.hoveredTwinHandle !== null || renderer.hoveredXJunction !== null;
+      renderer.hoveredDivider = null;
+      renderer.hoveredTwinHandle = null;
+      renderer.hoveredXJunction = null;
+      const target = dropTargetAt(editor, renderer, cx - sr.x, cy - sr.y, sr.w, sr.h, true);
+      canvasEl.style.cursor = target ? 'copy' : 'default';
+      if (showDropPreview(ctx.overlays, target) || hadHover) redraw();
       return;
     }
 
@@ -583,6 +701,7 @@ export const idleMode: InteractionMode = {
     renderer.hoveredDivider = null;
     renderer.hoveredTwinHandle = null;
     renderer.hoveredXJunction = null;
+    ctx.overlays.imageDropPreview = null;
     canvasEl.style.cursor = 'default';
     redraw();
   },
@@ -760,44 +879,54 @@ export const marginDragMode: InteractionMode = {
 // Image swap mode
 // ---------------------------------------------------------------------------
 
+/** The frame the swap would drop on at `e`, and where: like an image drop,
+ *  the centre swaps the photos and an edge splits the target. */
+function swapTargetAt(e: MouseEvent, ctx: InteractionContext, source: PhotoRef): DropTarget | null {
+  const { sr, relX, relY } = ctx.toSpread(e);
+  const target = dropTargetAt(ctx.editor, ctx.renderer, relX, relY, sr.w, sr.h);
+  if (!target || isSwapSource(ctx.editor, source, target.id)) return null;
+  return target;
+}
+
+function isSwapSource(editor: PhotobookEditor, source: PhotoRef, faceId: number): boolean {
+  return source.spreadId === editor.get_current_spread_id() && faceId === source.faceId;
+}
+
+function endImageSwap(ctx: InteractionContext): void {
+  _swapDrag = null;
+  ctx.overlays.imageDropPreview = null;
+  ctx.canvasEl.style.cursor = 'default';
+  ctx.setMode(idleMode, {});
+}
+
 export const imageSwapMode: InteractionMode = {
   onMouseDown(_e, _ctx) {},
 
   onMouseMove(e, ctx) {
-    const { editor, overlays, toSpread, redraw, canvasEl, modeState } = ctx;
-    const state = modeState as ImageSwapState;
-    const { sr, relX, relY } = toSpread(e);
-
-    editor.set_mouse_pos(relX, relY);
-    const hitId = editor.hit_test(relX, relY, sr.w, sr.h);
-    const targetId = (hitId !== NULL_ID && hitId !== state.sourceId) ? hitId : null;
-
-    state.targetId = targetId;
-    overlays.swapOverlay = { sourceId: state.sourceId, targetId };
-    canvasEl.style.cursor = 'grabbing';
-    redraw();
+    const state = ctx.modeState as ImageSwapState;
+    showDropPreview(ctx.overlays, swapTargetAt(e, ctx, state.source));
+    ctx.canvasEl.style.cursor = 'grabbing';
+    ctx.redraw();
   },
 
-  onMouseUp(_e, ctx) {
-    const { editor, overlays, canvasEl, snapshot, refreshBoxModel, redraw, setMode } = ctx;
+  onMouseUp(e, ctx) {
+    const { editor, renderer, snapshot, commit, redraw } = ctx;
     const state = ctx.modeState as ImageSwapState;
-    if (state.targetId !== null) {
-      snapshot();
-      editor.swap_images(state.sourceId, state.targetId);
-      refreshBoxModel();
+    const target = swapTargetAt(e, ctx, state.source);
+    endImageSwap(ctx);
+    if (!target) { redraw(); return; }
+    snapshot();
+    const placed = editor.move_photo(state.source.spreadId, state.source.faceId, target.id, target.zone);
+    if (placed !== NULL_ID) {
+      renderer.selectedTextIds.clear();
+      editor.select_face(placed);
     }
-    overlays.swapOverlay = null;
-    canvasEl.style.cursor = 'default';
-    setMode(idleMode, {});
-    redraw();
+    commit();
   },
 
   onMouseLeave(_e, ctx) {
-    const { overlays, canvasEl, redraw, setMode } = ctx;
-    overlays.swapOverlay = null;
-    canvasEl.style.cursor = 'default';
-    setMode(idleMode, {});
-    redraw();
+    endImageSwap(ctx);
+    ctx.redraw();
   },
 };
 

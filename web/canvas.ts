@@ -752,31 +752,15 @@ export class CanvasRenderer {
       ctx.setLineDash([]);
       ctx.restore();
     }
-    if (swapOverlay) {
-      const { sourceId, targetId } = swapOverlay;
-      for (const frame of renderList) {
-        if (frame.id !== sourceId && frame.id !== targetId) continue;
-        const fx = spreadRect.x + frame.rect.x;
-        const fy = spreadRect.y + frame.rect.y;
-        const fw = frame.rect.w;
-        const fh = frame.rect.h;
-        if (frame.id === sourceId) {
-          ctx.fillStyle = 'rgba(74, 144, 226, 0.20)';
-          ctx.fillRect(fx, fy, fw, fh);
-          ctx.strokeStyle = SELECTED_COLOR;
-          ctx.lineWidth = 2;
-          ctx.setLineDash([5, 3]);
-          ctx.strokeRect(fx, fy, fw, fh);
-          ctx.setLineDash([]);
-        } else {
-          ctx.fillStyle = 'rgba(74, 144, 226, 0.35)';
-          ctx.fillRect(fx, fy, fw, fh);
-          ctx.strokeStyle = SELECTED_COLOR;
-          ctx.lineWidth = 2.5;
-          ctx.setLineDash([]);
-          ctx.strokeRect(fx, fy, fw, fh);
-        }
-      }
+    for (const source of swapOverlay ? renderList.filter(f => swapOverlay.sourceIds.includes(f.id)) : []) {
+      const { x, y, w, h } = source.rect;
+      ctx.fillStyle = 'rgba(74, 144, 226, 0.20)';
+      ctx.fillRect(spreadRect.x + x, spreadRect.y + y, w, h);
+      ctx.strokeStyle = SELECTED_COLOR;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 3]);
+      ctx.strokeRect(spreadRect.x + x, spreadRect.y + y, w, h);
+      ctx.setLineDash([]);
     }
     if (imageDropPreview) {
       this._drawImageDropPreview(ctx, spreadRect, imageDropPreview);
