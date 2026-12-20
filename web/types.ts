@@ -63,6 +63,7 @@ export interface SpreadInfo {
 /** Lightweight summary used in the footer thumbnail strip. */
 export interface SpreadSummary {
   id: number;
+  /** "Cover", "Front Cover", "Back Cover" or "Spread N" by position (`PhotobookDocument::spread_label`). */
   label: string;
   kind: SpreadKind;
   width_mm: number;

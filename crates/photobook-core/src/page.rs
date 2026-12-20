@@ -511,6 +511,19 @@ impl PhotobookDocument {
         self.content_spread_count() as u32 * 2
     }
 
+    /// The name of spread `spread_idx` shown to the user (footer, import
+    /// dialog, preflight): the cover's kind, or "Spread N" by its position, so
+    /// it follows inserts and moves. The stored `Spread::label` does not (it
+    /// holds the id it was created with) and is not shown.
+    pub fn spread_label(&self, spread_idx: usize) -> String {
+        match self.spreads.get(spread_idx).map(|s| s.kind) {
+            Some(SpreadKind::Cover)      => "Cover".into(),
+            Some(SpreadKind::CoverFront) => "Front Cover".into(),
+            Some(SpreadKind::CoverBack)  => "Back Cover".into(),
+            _                            => format!("Spread {}", spread_idx),
+        }
+    }
+
     /// Returns "left", "right", or None for the given spread index.
     /// "left"  → left page is non-printable (first content spread with endpapers enabled).
     /// "right" → right page is non-printable (last content spread with endpapers enabled).

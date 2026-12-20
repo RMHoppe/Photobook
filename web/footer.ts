@@ -298,7 +298,6 @@ export class Footer {
    *  the removed ones. Returns the ids painted. */
   private _syncStrip(): Set<number> {
     this._spreads = getSpreadsInfo(this._editor);
-    const count = this._spreads.length;
     const painted = new Set<number>();
     const next = new Map<number, Thumb>();
     const divs: HTMLElement[] = [];
@@ -311,7 +310,7 @@ export class Footer {
         thumb = this._createThumb(spread, key);
         painted.add(spread.id);
       }
-      const label = this._spreadLabel(spread, i, count);
+      const label = spread.label;
       if (thumb.label.textContent !== label) {
         thumb.label.textContent = label;
         thumb.div.title = label;
@@ -536,13 +535,6 @@ export class Footer {
   // -------------------------------------------------------------------------
   // Rendering
   // -------------------------------------------------------------------------
-
-  private _spreadLabel(spread: SpreadSummary, _idx: number, _total: number): string {
-    if (spread.kind === 'cover')       return 'Cover';
-    if (spread.kind === 'cover-front') return 'Front Cover';
-    if (spread.kind === 'cover-back')  return 'Back Cover';
-    return `Spread ${_idx}`;
-  }
 
   private _renderThumbnail(spreadId: number): void {
     const thumb = this._thumbs.get(spreadId);

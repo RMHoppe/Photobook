@@ -1406,6 +1406,24 @@ pub(crate) mod test_impls {
         assert!(!issues.as_array().unwrap().iter().any(|i| i["code"] == "low-dpi"), "{issues}");
     }
 
+    /// Spreads are named by position (footer, import dialog, preflight), not
+    /// by the id they were created with, so a moved spread is renamed.
+    pub fn spread_labels_follow_position() {
+        let mut ed = ed();
+        for _ in 0..2 { ed.add_page(); } // cover + content spreads at 1..=3
+        let moved = ed.doc.spreads[3].id;
+        assert!(ed.move_spreads(vec![3], 1));
+        let info: serde_json::Value = serde_json::from_str(&ed.get_spreads_info()).unwrap();
+        let labels: Vec<&str> = info.as_array().unwrap().iter().map(|s| s["label"].as_str().unwrap()).collect();
+        assert_eq!(labels, ["Cover", "Spread 1", "Spread 2", "Spread 3"]);
+        assert_eq!(info[1]["id"], moved);
+        // Preflight names the moved spread by its new place.
+        let issues: serde_json::Value = serde_json::from_str(&ed.get_preflight_report("{}")).unwrap();
+        let empty = issues.as_array().unwrap().iter()
+            .find(|i| i["code"] == "empty-frame" && i["spread_idx"] == 1).expect("empty frames on spread 1");
+        assert!(empty["message"].as_str().unwrap().starts_with("Spread 1:"), "{empty}");
+    }
+
     // -----------------------------------------------------------------------
     // Edge drops: new frames and moved photos
     // -----------------------------------------------------------------------
@@ -1585,6 +1603,7 @@ mod tests {
     #[test] fn add_page_inserts_after_current_spread() { t::add_page_inserts_after_current_spread(); }
     #[test] fn structural_edits_dirty_only_changed_thumbnails() { t::structural_edits_dirty_only_changed_thumbnails(); }
     #[test] fn move_spreads_moves_a_block() { t::move_spreads_moves_a_block(); }
+    #[test] fn spread_labels_follow_position() { t::spread_labels_follow_position(); }
     #[test] fn insert_frame_at_edge_puts_the_new_frame_on_that_side() { t::insert_frame_at_edge_puts_the_new_frame_on_that_side(); }
     #[test] fn move_photo_swaps_or_splits_across_spreads() { t::move_photo_swaps_or_splits_across_spreads(); }
     #[test] fn swap_regions_trades_rectangles_on_one_spread() { t::swap_regions_trades_rectangles_on_one_spread(); }

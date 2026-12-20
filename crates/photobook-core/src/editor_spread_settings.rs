@@ -277,11 +277,11 @@ impl PhotobookEditor {
 
     pub fn get_spreads_info(&self) -> String {
         #[derive(serde::Serialize)]
-        struct SpreadInfo<'a> { id: u32, label: &'a str, kind: &'static str, width_mm: f32, height_mm: f32, endpaper_side: Option<&'static str> }
+        struct SpreadInfo { id: u32, label: String, kind: &'static str, width_mm: f32, height_mm: f32, endpaper_side: Option<&'static str> }
         let h = self.doc.page_size.height_mm;
         let info: Vec<_> = self.doc.spreads.iter().enumerate().map(|(i, s)| SpreadInfo {
             id: s.id,
-            label: &s.label,
+            label: self.doc.spread_label(i),
             kind: kind_str(s.kind),
             width_mm: self.doc.spread_width_mm(s),
             height_mm: h,

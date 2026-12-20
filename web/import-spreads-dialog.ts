@@ -186,7 +186,7 @@ export class ImportSpreadsDialog {
       canvas.width = Math.round(THUMB_H * (s.width_mm / s.height_mm));
       const label = document.createElement('span');
       label.className = 'import-thumb-label';
-      label.textContent = s.label;
+      label.textContent = s.label; // by position in the source book, as its footer shows it
       item.append(canvas, label);
       item.addEventListener('click', () => {
         if (!this.selected.delete(s.id)) this.selected.add(s.id);

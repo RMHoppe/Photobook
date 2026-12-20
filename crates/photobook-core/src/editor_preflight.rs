@@ -84,6 +84,7 @@ impl PhotobookEditor {
         // --- Per-spread checks ------------------------------------------------
         for (i, spread) in doc.spreads.iter().enumerate() {
             let spread_w = doc.spread_width_mm(spread);
+            let label = doc.spread_label(i);
             // Frames are checked in layout-local coords, so only the width matters.
             let (_, layout_w) = doc.layout_window_mm(i);
 
@@ -123,9 +124,9 @@ impl PhotobookEditor {
             if !empty_frame_ids.is_empty() {
                 let count = empty_frame_ids.len();
                 let msg = if count == 1 {
-                    format!("{}: 1 frame has no image.", spread.label)
+                    format!("{}: 1 frame has no image.", label)
                 } else {
-                    format!("{}: {} frames have no image.", spread.label, count)
+                    format!("{}: {} frames have no image.", label, count)
                 };
                 issues.push(PreflightIssue {
                     severity: "warning", code: "empty-frame",
@@ -141,7 +142,7 @@ impl PhotobookEditor {
                 issues.push(PreflightIssue {
                     severity: "warning", code: "low-dpi",
                     message: format!("{}: {} prints at ~{} dpi (shop minimum {} dpi).",
-                                     spread.label, what, dpi, rules.min_effective_dpi.round() as u32),
+                                     label, what, dpi, rules.min_effective_dpi.round() as u32),
                     spread_idx: Some(i), face_id,
                 });
             }
@@ -156,7 +157,7 @@ impl PhotobookEditor {
                     issues.push(PreflightIssue {
                         severity: "warning", code: "text-missing-glyphs",
                         message: format!("{}: text \u{201c}{}\u{201d} uses {} character{} missing from {}, printed as empty boxes.",
-                                         spread.label, snippet, missing, if missing == 1 { "" } else { "s" },
+                                         label, snippet, missing, if missing == 1 { "" } else { "s" },
                                          l.font_family),
                         spread_idx: Some(i), face_id: None,
                     });
@@ -198,7 +199,7 @@ impl PhotobookEditor {
                         issues.push(PreflightIssue {
                             severity: "warning", code: "text-safe-zone",
                             message: format!("{}: text \u{201c}{}\u{201d} reaches into the safe zone and may be trimmed.",
-                                             spread.label, snippet),
+                                             label, snippet),
                             spread_idx: Some(i), face_id: None,
                         });
                     }
