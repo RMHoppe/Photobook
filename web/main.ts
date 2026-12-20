@@ -578,7 +578,7 @@ const imageLoader = (() => {
   /** A load queue: at most `concurrency` loads at once, urgent ones first,
    *  failures not retried for RETRY_MS. */
   const loadQueue = (concurrency: number, load: (id: string) => Promise<ImageBitmap | null>,
-    hooks: { added(): void; loaded(id: string, bitmap: ImageBitmap): void; settled(failed: boolean): void; idle(): void }) => {
+    hooks: { added(): void; loaded(id: string, bitmap: ImageBitmap): void; settled(id: string, failed: boolean): void; idle(): void }) => {
     const queue: string[] = [];
     const queued = new Set<string>();
     const failedAt = new Map<string, number>();
@@ -596,9 +596,10 @@ const imageLoader = (() => {
           .catch(() => { failed = true; })
           .finally(() => {
             if (failed) failedAt.set(id, performance.now());
+            else failedAt.delete(id);
             active--;
             queued.delete(id);
-            hooks.settled(failed);
+            hooks.settled(id, failed);
             pump();
             if (active === 0 && queue.length === 0) hooks.idle();
           });
@@ -617,6 +618,10 @@ const imageLoader = (() => {
         queued.add(id);
         if (urgent) queue.unshift(id); else queue.push(id);
         pump();
+      },
+      /** The last load of `id` failed (it stays so while it is retried). */
+      failed(id: string): boolean {
+        return failedAt.has(id);
       },
       /** Forget failures; false when there were none. */
       clearFailures(): boolean {
@@ -654,9 +659,9 @@ const imageLoader = (() => {
       renderer.cacheImage(id, proxy);
       scheduleRedraw();
     },
-    settled(failed) {
+    settled(_id, failed) {
       batchDone++;
-      if (failed) batchFailed++;
+      if (failed) { batchFailed++; scheduleRedraw(); }
       if (!progressEl.hidden) showProgress();
     },
     idle() {
@@ -676,7 +681,12 @@ const imageLoader = (() => {
       footer.imageArrived(id);
       scheduleRedraw();
     },
-    settled() {},
+    settled(id, failed) {
+      // Repaint the waiting thumbnails (and the canvas) with the "missing" placeholder.
+      if (!failed) return;
+      footer.imageArrived(id);
+      scheduleRedraw();
+    },
     idle() {},
   });
 
@@ -695,6 +705,10 @@ const imageLoader = (() => {
     prioritiseSmall(ids: string[]): void {
       for (let i = ids.length - 1; i >= 0; i--) small.request(ids[i], true);
     },
+    /** Photo `id` can't be loaded (its last attempt failed). */
+    failed(id: string): boolean {
+      return proxies.failed(id) || small.failed(id);
+    },
     /** New photos are available: forget earlier failures and ask again for
      *  what the canvas and the footer thumbnails still lack. */
     retryFailed(): void {
@@ -707,6 +721,7 @@ const imageLoader = (() => {
 })();
 renderer.onImageMissing = (id) => imageLoader.request(id, true);
 renderer.standIn = (id) => sidebar.getSmallProxy(id);
+renderer.unavailable = (id) => imageLoader.failed(id);
 sidebar.onImagesAdded = () => { imageLoader.retryFailed(); void refreshPhotoMeta(); };
 
 // ---------------------------------------------------------------------------
@@ -3128,6 +3143,7 @@ function openPreview(): void {
     // The preview's page loads first (latest request ahead of pages flicked past).
     previewRenderer.onImageMissing = (id) => imageLoader.request(id, true);
     previewRenderer.standIn = (id) => sidebar.getSmallProxy(id);
+    previewRenderer.unavailable = (id) => imageLoader.failed(id);
   }
   previewRenderer.imageCache = renderer.imageCache;
   resizePreviewCanvas();

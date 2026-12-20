@@ -549,7 +549,8 @@ export class Footer {
     const spreadIdx = this._indexById.get(spreadId);
     if (!thumb || spreadIdx === undefined) return;
     drawSpreadThumbnail(thumb.canvas, this._editor, this._renderer, spreadIdx, this._spreads[spreadIdx],
-      (imageId) => this.photo?.(imageId), (imageId) => this._awaitImage(imageId, spreadId));
+      (imageId) => this.photo?.(imageId), (imageId) => this._awaitImage(imageId, spreadId),
+      (imageId) => this._renderer.unavailable?.(imageId) ?? false);
   }
 }
 
@@ -612,10 +613,14 @@ export function drawSpreadThumbnail(
     if (img) {
       renderer._drawImageCover(ctx, img, x, y, w, h,
         frame.pan_x, frame.pan_y, frame.object_fit, frame.scale, frame.rotation_deg);
-    } else if (frame.image_id && unavailable?.(frame.image_id)) {
-      drawPhotoPlaceholder(ctx, x, y, w, h);
+    } else if (frame.image_id) {
+      // Still told when unavailable, so a later retry repaints this thumbnail.
+      onMissing(frame.image_id);
+      // The canvas's loading/missing placeholders; the icon box is 1.6× the
+      // shorter side, so the glyph (its middle quarter) spans 40 % of it.
+      renderer.drawPlaceholder(ctx, unavailable?.(frame.image_id) ? 'missing' : 'loading',
+        x, y, w, h, Math.min(w, h) * 1.6);
     } else {
-      if (frame.image_id) onMissing(frame.image_id);
       ctx.fillStyle = 'rgba(70, 70, 70, 0.45)';
       ctx.fillRect(x, y, w, h);
     }
@@ -646,35 +651,6 @@ export function drawSpreadThumbnail(
     ctx.stroke();
     ctx.setLineDash([]);
   }
-}
-
-/** A frame whose photo can't be loaded: a light fill with a small picture
- *  glyph (frame, mountain, sun), so it reads as "a photo, not available"
- *  rather than as an empty frame or one still loading. */
-function drawPhotoPlaceholder(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
-  ctx.fillStyle = '#d4d4d4';
-  ctx.fillRect(x, y, w, h);
-  const size = Math.min(w, h) * 0.4;
-  if (size < 6) return;
-  const gw = size, gh = size * 0.78;
-  const gx = x + (w - gw) / 2, gy = y + (h - gh) / 2;
-  ctx.strokeStyle = '#8c8c8c';
-  ctx.fillStyle = '#8c8c8c';
-  ctx.lineWidth = Math.max(1, size / 14);
-  ctx.lineJoin = 'round';
-  ctx.strokeRect(gx, gy, gw, gh);
-  ctx.beginPath();
-  ctx.moveTo(gx, gy + gh);
-  ctx.lineTo(gx + gw * 0.38, gy + gh * 0.45);
-  ctx.lineTo(gx + gw * 0.62, gy + gh * 0.75);
-  ctx.lineTo(gx + gw * 0.78, gy + gh * 0.58);
-  ctx.lineTo(gx + gw, gy + gh * 0.85);
-  ctx.lineTo(gx + gw, gy + gh);
-  ctx.closePath();
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(gx + gw * 0.74, gy + gh * 0.28, gw * 0.09, 0, Math.PI * 2);
-  ctx.fill();
 }
 
 /** A spread's thumbnail in the strip. */

@@ -117,8 +117,26 @@ const SAFE_COLOR  = 'rgba(0, 150, 255, 0.65)';
 const FOLD_COLOR  = 'rgba(0, 180, 255, 0.85)';
 const SPINE_COLOR = 'rgba(255, 160, 0, 0.85)';
 const FRAME_EMPTY_COLOR   = '#ccc';
-/** Opacity of the empty-frame placeholder fill and icon. */
+/** Opacity of the frame placeholders' fill and icon on the canvas. */
 const EMPTY_FRAME_ALPHA   = 0.6;
+
+/** A frame without a drawable image: no photo assigned, its photo still
+ *  loading, or its photo unavailable. */
+export type PlaceholderKind = 'empty' | 'loading' | 'missing';
+const PLACEHOLDER_SRC: Record<PlaceholderKind, string> = {
+  empty: './placeholder.svg',
+  loading: './placeholder-loading.svg',
+  missing: './placeholder-missing.svg',
+};
+/** Fill behind each placeholder icon: a missing photo is a dark red icon
+ *  on faint red. */
+const PLACEHOLDER_BG: Record<PlaceholderKind, string> = {
+  empty: '#DDDFE4',
+  loading: '#DDDFE4',
+  missing: '#E9A19B',
+};
+/** Largest placeholder icon square on the canvas, in CSS px. */
+const PLACEHOLDER_ICON_PX = 150;
 const DIVIDER_HOVER_COLOR = '#aaa';
 const SELECTED_COLOR = '#4a90e2';
 const TEXT_HANDLE_RADIUS = 6;
@@ -170,13 +188,17 @@ export class CanvasRenderer {
   /** A lower-resolution image of a photo whose proxy isn't cached (the
    *  sidebar's small proxy), drawn until the proxy arrives. */
   standIn: ((id: string) => ImageBitmap | null) | null = null;
+  /** True for a photo that can't be loaded (no file, or its decode failed):
+   *  its frame shows the red "missing" placeholder instead of the hourglass. */
+  unavailable: ((id: string) => boolean) | null = null;
   hoveredDivider: number | null = null;
   hoveredTwinHandle: TwinHandle | null = null;
   /** True when the current segment selection was made by clicking a twin handle (not the full-chain divider). */
   twinSegmentSelected = false;
   hoveredLeaf: number;
   private _hatchPattern: CanvasPattern | null = null;
-  private _placeholderImg: HTMLImageElement | null = null;
+  /** Placeholder icons by state, once their SVG has loaded. */
+  private _placeholderIcons: Partial<Record<PlaceholderKind, HTMLImageElement>> = {};
   showBleed = true;
   showSafeZone = true;
   showRulers = true;
@@ -239,9 +261,11 @@ export class CanvasRenderer {
     this.dpr = window.devicePixelRatio || 1;
     this.hoveredLeaf = NULL_ID;
 
-    const ph = new Image();
-    ph.onload = () => { this._placeholderImg = ph; onPlaceholderLoad?.(); };
-    ph.src = './placeholder.svg';
+    for (const [kind, src] of Object.entries(PLACEHOLDER_SRC) as [PlaceholderKind, string][]) {
+      const icon = new Image();
+      icon.onload = () => { this._placeholderIcons[kind] = icon; onPlaceholderLoad?.(); };
+      icon.src = src;
+    }
   }
 
   resize(cssW: number, cssH: number): void {
@@ -1004,11 +1028,13 @@ export class CanvasRenderer {
     if (img) {
       this._drawImageCover(ctx, img, rx, ry, rw, rh, frame.pan_x, frame.pan_y, frame.object_fit, frame.scale, frame.rotation_deg, frame.flip_h, frame.flip_v);
     } else {
-      if (frame.image_id) {
-        this._drawLoadingFramePlaceholder(ctx, rx, ry, rw, rh);
-      } else {
-        this._drawEmptyFramePlaceholder(ctx, rx, ry, rw, rh);
-      }
+      // Translucent, so page colours and background photos show through
+      // (the placeholder is an editor aid; it doesn't print).
+      ctx.save();
+      ctx.globalAlpha *= EMPTY_FRAME_ALPHA;
+      this.drawPlaceholder(ctx, this.placeholderKind(frame.image_id), rx, ry, rw, rh,
+        Math.min(PLACEHOLDER_ICON_PX, rw, rh));
+      ctx.restore();
     }
 
     ctx.restore();
@@ -1082,41 +1108,29 @@ export class CanvasRenderer {
     ctx.restore();
   }
 
-  private _drawEmptyFramePlaceholder(
-    ctx: CanvasRenderingContext2D,
-    rx: number, ry: number, rw: number, rh: number,
-  ): void {
-    const BG = '#DDDFE4';
-    const ICON_SIZE = 150; // px at which to render the SVG icon
-
-    // Translucent, so page colours and background photos show through empty
-    // frames (the placeholder is an editor aid; empty frames don't print).
-    ctx.save();
-    ctx.globalAlpha *= EMPTY_FRAME_ALPHA;
-    ctx.fillStyle = BG;
-    ctx.fillRect(rx, ry, rw, rh);
-
-    if (this._placeholderImg) {
-      // Draw the SVG centred, capped at ICON_SIZE, never stretched.
-      const sz = Math.min(ICON_SIZE, rw, rh);
-      const ix = rx + (rw - sz) / 2;
-      const iy = ry + (rh - sz) / 2;
-      ctx.drawImage(this._placeholderImg, ix, iy, sz, sz);
-    }
-    ctx.restore();
+  /** Which placeholder a frame without a drawable image shows: empty (no
+   *  photo assigned), missing (the photo can't be loaded) or loading. */
+  placeholderKind(imageId: string | null | undefined): PlaceholderKind {
+    if (!imageId) return 'empty';
+    return this.unavailable?.(imageId) ? 'missing' : 'loading';
   }
 
-  /** A frame whose photo is not loaded yet (or can't be found): a plain
-   *  tone without the empty frame's "add a photo" icon. */
-  private _drawLoadingFramePlaceholder(
+  /** Fill a frame's rect with the placeholder tone and centre the `kind`
+   *  icon on it as an `iconPx` square (the glyph fills the middle quarter of
+   *  its SVG, so the square may overhang a small rect; the caller clips and
+   *  sets the opacity). Below 16 px the glyph would be a smudge: fill only.
+   *  Shared by the canvas and the spread thumbnails. */
+  drawPlaceholder(
     ctx: CanvasRenderingContext2D,
-    rx: number, ry: number, rw: number, rh: number,
+    kind: PlaceholderKind,
+    x: number, y: number, w: number, h: number,
+    iconPx: number,
   ): void {
-    ctx.save();
-    ctx.globalAlpha *= EMPTY_FRAME_ALPHA;
-    ctx.fillStyle = '#B9BDC6';
-    ctx.fillRect(rx, ry, rw, rh);
-    ctx.restore();
+    ctx.fillStyle = PLACEHOLDER_BG[kind];
+    ctx.fillRect(x, y, w, h);
+    const icon = this._placeholderIcons[kind];
+    if (!icon || iconPx < 16) return;
+    ctx.drawImage(icon, x + (w - iconPx) / 2, y + (h - iconPx) / 2, iconPx, iconPx);
   }
 
   private _drawDpiWarning(

@@ -11,8 +11,8 @@
 // The thumbnails draw those photos too: each one found on disk is decoded
 // small (PHOTO_PX) in the sidebar's decode worker, a few at a time in spread
 // order, and only the thumbnails waiting for it are repainted. A photo that
-// can't be loaded (not found, unreadable, or no known source folder) gets a
-// placeholder; one still loading keeps the plain grey tone.
+// can't be loaded (not found, unreadable, or no known source folder) gets the
+// "missing" placeholder (red); one still loading, the hourglass.
 
 import { PhotobookEditor } from './pkg/photobook_core.js';
 import type { ImportSpreadsRequest, SpreadSummary } from './types.js';
