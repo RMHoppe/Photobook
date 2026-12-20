@@ -39,12 +39,12 @@ With a CEWE preset, also choose the **Book** (cover, paper and binding) below it
 | --- | --- |
 | Frames and photos, including pan and zoom | Photo frames with the same crop |
 | Frame rotation, opacity | Rotation, transparency |
-| Borders (inner, centred, outer) | Border. CEWE has one width, so a frame with an uneven border round its photo gets a coloured area under it instead: the border is exact, but in CEWE it is a separate area. |
+| Borders (inner, centred, outer) | Border. CEWE has one width, so a frame with an uneven border round its photo gets an area of the border colour under it instead (a plain photo of that colour, since CEWE always puts text boxes above photos): the border is exact, but in CEWE it is a separate area. |
 | Page-background borders | An area under the frame showing the page colour and background photo, exact. On a rotated frame only the page colour. |
 | Rounded corners | Round corners |
 | Drop shadows | Shadows, always black |
 | Text: font, size, colour, bold/italic/underline, alignment, line height | Text box. CEWE uses the font if it is installed. |
-| Page background colours | A coloured box behind the page |
+| Page background colours | The page's background, as a plain photo of that colour (`fill_<colour>.jpg` in the photo folder). Under an opaque background photo the colour is left out, since it doesn't show. Under a translucent one the colour is the background and the photo becomes an ordinary photo area over it. |
 | Background photos | Background photos |
 | Wraparound cover, or front and back cover pages | Cover. CEWE sets the spine width. |
 

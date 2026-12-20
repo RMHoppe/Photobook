@@ -954,6 +954,9 @@ export interface CeweExportResult {
   /** Photos to copy into imageDir, under these names; with `render`, a JPEG
    *  rendered from the photo instead of the photo itself. */
   files: { imageId: string; name: string; render?: CeweRender }[];
+  /** Solid-colour JPEGs to write into imageDir (`renderCeweFill`): CEWE
+   *  draws text boxes above photos, so colours are photos too. */
+  fills: { name: string; color: string; pxW: number; pxH: number }[];
   warnings: string[];
   normalPages: number;
 }

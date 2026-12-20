@@ -20,7 +20,7 @@ import type { PhotobookEditor } from './pkg/photobook_core.js';
 import { readImageSource, type CeweExportResult, type CeweProduct, type CeweRender } from './types.js';
 import { isHeicBlob, readPhotoBytes } from './heic.js';
 import { photoBlob } from './raw.js';
-import { exportCeweMcf, getPageSizeMm, getUsedImageIds, renderCewePhoto, saveStateWithImageIds } from './wasm-bridge.js';
+import { exportCeweMcf, getPageSizeMm, getUsedImageIds, renderCeweFill, renderCewePhoto, saveStateWithImageIds } from './wasm-bridge.js';
 import type { CewePhotoReply, CewePhotoRequest } from './cewe-photo-worker.js';
 import { workerClient } from './worker-client.js';
 import {
@@ -424,6 +424,8 @@ export class ExportDialog {
           const d = data(f);
           return d ? [{ name: `${imageDir}/${f.name}`, data: d }] : [];
         }),
+        // Colours (page colours, pieces of split borders) as solid-colour photos.
+        ...res.fills.map(f => ({ name: `${imageDir}/${f.name}`, data: new Blob([renderCeweFill(f) as BlobPart], { type: 'image/jpeg' }) })),
       ];
       const zip = await buildZip(entries, f => setProgress(0.4 + 0.6 * f), signal);
 

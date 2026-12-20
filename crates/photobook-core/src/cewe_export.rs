@@ -27,6 +27,10 @@
 //! list asks for a new JPEG of exactly what the frame shows (`CeweRender`,
 //! made by `render_photo` from the photo's bytes), and the area shows that
 //! file 1:1.
+//!
+//! CEWE always draws text boxes above photos, so colours (page colours and
+//! the pieces of split borders) are photos too: a solid-colour JPEG per
+//! colour (`CeweFill`, made by `solid_jpeg`), shown at the print resolution.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -130,6 +134,18 @@ pub struct CeweRender {
     pub px_h: u32,
 }
 
+/// A solid-colour JPEG of `px_w × px_h` at the print resolution, large
+/// enough for every area that shows it (each from its top-left corner).
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CeweFill {
+    pub name: String,
+    /// "#rrggbb".
+    pub color: String,
+    pub px_w: u32,
+    pub px_h: u32,
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CeweExport {
@@ -137,6 +153,8 @@ pub struct CeweExport {
     /// `folderid.xml`, written into `image_dir` (CEWE matches it to the .mcf).
     pub folder_id_xml: String,
     pub files: Vec<CeweFile>,
+    /// Solid-colour JPEGs to write into `image_dir` (`cewe_render_fill`).
+    pub fills: Vec<CeweFill>,
     /// Things that could not be carried over exactly, for the user.
     pub warnings: Vec<String>,
     pub normal_pages: u32,
@@ -290,6 +308,7 @@ struct Ctx<'a> {
     names: HashMap<String, String>,
     taken: HashSet<String>,
     files: Vec<CeweFile>,
+    fills: Vec<CeweFill>,
     warn: Warnings,
 }
 
@@ -330,6 +349,29 @@ impl Ctx<'_> {
         self.names.insert(key, name.clone());
         self.files.push(CeweFile { image_id: id.to_string(), name: name.clone(), render: Some(render) });
         name
+    }
+
+    /// The solid-colour file for `color` and its cutout for a w × h mm area:
+    /// one file per colour at the print resolution, grown to the largest area.
+    fn fill(&mut self, color: &str, w: f32, h: f32) -> (String, (f32, f32, f32)) {
+        let (r, g, b) = parse_hex_color(color).unwrap_or(WHITE);
+        let hex = format!("{r:02x}{g:02x}{b:02x}");
+        let key = format!("fill\n{hex}");
+        let name = match self.names.get(&key) {
+            Some(n) => n.clone(),
+            None => {
+                let n = file_name_for(&format!("fill_{hex}.jpg"), &mut self.taken);
+                self.names.insert(key, n.clone());
+                self.fills.push(CeweFill { name: n.clone(), color: format!("#{hex}"), px_w: 1, px_h: 1 });
+                n
+            }
+        };
+        let ppmm = self.dpi.max(72.0) / 25.4;
+        let px = |mm: f32| ((mm.max(0.0) * ppmm).ceil() as u32 + 1).min(65535);
+        let f = self.fills.iter_mut().find(|f| f.name == name).expect("fill registered above");
+        f.px_w = f.px_w.max(px(w));
+        f.px_h = f.px_h.max(px(h));
+        (name, (0.0, 0.0, u(1.0 / ppmm)))
     }
 
     /// The file and `<image>`/`<imagebackground>` cutout for `im` fitted
@@ -461,6 +503,88 @@ pub fn cewe_render_photo(render_json: &str, bytes: &[u8]) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+/// A baseline JPEG of one colour, written directly: every 8 × 8 block
+/// holds only its DC coefficient (quantiser 1, so the colour is exact to
+/// 1/8 of a level), and every block after the first repeats it, which costs
+/// 3 bits per block and component. Fast and small even at poster size.
+pub fn solid_jpeg((r, g, b): (u8, u8, u8), w: u32, h: u32) -> Vec<u8> {
+    let (w, h) = (w.clamp(1, 65535), h.clamp(1, 65535));
+    let (rf, gf, bf) = (r as f32, g as f32, b as f32);
+    let ycc = [
+        0.299 * rf + 0.587 * gf + 0.114 * bf,
+        128.0 - 0.168_736 * rf - 0.331_264 * gf + 0.5 * bf,
+        128.0 + 0.5 * rf - 0.418_688 * gf - 0.081_312 * bf,
+    ];
+    // An 8 × 8 block of level v has DC 8·(v − 128).
+    let dc = ycc.map(|v| (8.0 * (v.clamp(0.0, 255.0) - 128.0)).round() as i32);
+
+    let mut o = vec![0xFF, 0xD8];
+    o.extend([0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
+    o.extend([0xFF, 0xDB, 0, 67, 0]);
+    o.extend([1u8; 64]);
+    o.extend([0xFF, 0xC0, 0, 17, 8, (h >> 8) as u8, h as u8, (w >> 8) as u8, w as u8, 3,
+              1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+    // DC table 0: the standard luminance table (categories 0–11); AC table
+    // 0: only end-of-block, code "0".
+    const DC_BITS: [u8; 16] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
+    o.extend([0xFF, 0xC4, 0, 2 + 17 + 12 + 17 + 1, 0x00]);
+    o.extend(DC_BITS);
+    o.extend(0..12u8);
+    o.push(0x10);
+    o.extend([1u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    o.push(0x00);
+    o.extend([0xFF, 0xDA, 0, 12, 3, 1, 0x00, 2, 0x00, 3, 0x00, 0, 63, 0]);
+
+    // Canonical codes of the DC table: (code, length) by category.
+    let mut dc_codes = [(0u32, 0u32); 12];
+    let (mut code, mut sym) = (0u32, 0usize);
+    for (len, &n) in DC_BITS.iter().enumerate() {
+        for _ in 0..n { dc_codes[sym] = (code, len as u32 + 1); code += 1; sym += 1; }
+        code <<= 1;
+    }
+    // Bits, most significant first; a 0xFF byte is followed by a stuffed 0.
+    struct Bits { acc: u64, n: u32 }
+    impl Bits {
+        fn put(&mut self, o: &mut Vec<u8>, bits: u32, len: u32) {
+            self.acc = (self.acc << len) | bits as u64;
+            self.n += len;
+            while self.n >= 8 {
+                self.n -= 8;
+                let byte = (self.acc >> self.n) as u8;
+                o.push(byte);
+                if byte == 0xFF { o.push(0); }
+            }
+            self.acc &= (1u64 << self.n) - 1;
+        }
+    }
+    let mut bits = Bits { acc: 0, n: 0 };
+    let mcus = w.div_ceil(8) as u64 * h.div_ceil(8) as u64;
+    for i in 0..mcus {
+        for &d in &dc {
+            let diff = if i == 0 { d } else { 0 };
+            let cat = 32 - diff.unsigned_abs().leading_zeros();
+            let (c, l) = dc_codes[cat as usize];
+            bits.put(&mut o, c, l);
+            if cat > 0 {
+                let extra = if diff >= 0 { diff as u32 } else { (diff - 1) as u32 & ((1 << cat) - 1) };
+                bits.put(&mut o, extra, cat);
+            }
+            bits.put(&mut o, 0, 1); // end of block
+        }
+    }
+    // Pad the last byte with ones.
+    let pad = (8 - bits.n % 8) % 8;
+    if pad > 0 { bits.put(&mut o, (1 << pad) - 1, pad); }
+    o.extend([0xFF, 0xD9]);
+    o
+}
+
+/// The JPEG of a `CeweFill` ("#rrggbb", px size).
+#[wasm_bindgen]
+pub fn cewe_render_fill(color: &str, px_w: u32, px_h: u32) -> Vec<u8> {
+    solid_jpeg(parse_hex_color(color).unwrap_or(WHITE), px_w, px_h)
+}
+
 fn position_xml(x: f32, y: f32, w: f32, h: f32, rotation_cw: f32, z: u32) -> String {
     format!(r#"<position height="{}" left="{}" rotation="{}" top="{}" width="{}" zposition="{}"/>"#,
         num(u(h)), num(u(x)), num(rotation_cw.rem_euclid(360.0)), num(u(y)), num(u(w)), z)
@@ -575,30 +699,24 @@ fn text_area(t: &TextElement, pl: &Placement, ctx: &mut Ctx, z: u32) -> String {
         (t.line_height * 100.0).round() as i32)
 }
 
-/// An empty Qt rich-text document (CEWE never stores an empty text body).
-fn empty_text_html() -> &'static str {
-    "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\"><html><head><meta name=\"qrichtext\" content=\"1\" /><style type=\"text/css\">p, li { white-space: pre-wrap; }</style></head><body style=\" font-family:'Noto Sans'; font-size:12pt; font-weight:400; font-style:normal;\"><p style=\"-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\"><br /></p></body></html>"
-}
-
-/// A page-filling colour: an empty text box with that background colour,
-/// the only CEWE element that paints an arbitrary colour.
-fn colour_area(color: &str, x0: f32, x1: f32, y0: f32, y1: f32, z: u32) -> Option<String> {
-    if parse_hex_color(color).unwrap_or(WHITE) == WHITE { return None; } // CEWE's default paper
-    Some(colour_area_xml(color, &position_xml(x0, y0, x1 - x0, y1 - y0, 0.0, z), "<decoration/>"))
-}
-
-/// A colour area (see `colour_area`) at `position` with `decoration`.
-fn colour_area_xml(color: &str, position: &str, decoration: &str) -> String {
-    let (r, g, b) = parse_hex_color(color).unwrap_or(WHITE);
-    let argb_int = 0xFF00_0000u32 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
-    format!(
-        r##"<area areatype="textarea" backgroundcolor="{}">{position}{decoration}<text applySpotColor="0" areaTextType="content"><![CDATA[{}]]><outline width="0"/><textFormat Alignment="ALIGNTOP,ALIGNLEFT" IndentMargin="0" VerticalIndentMargin="0" backgroundColor="#00000000" font="Noto Sans,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1" foregroundColor="#ff000000" hasOutline="0" hyphenation="0" letterSpacing="0" lineHeight="100"/></text></area>"##,
-        argb_int, empty_text_html())
-}
-
 /// An image area showing photo file `name` through `cutout` (left, top, scale).
 fn image_area_xml(position: &str, decoration: &str, name: &str, (cl, ct, cs): (f32, f32, f32)) -> String {
     format!(r#"<area areatype="imagearea">{position}{decoration}<image filename="safecontainer:/{}" useABK="0"><cutout left="{}" scale="{}" top="{}"/></image></area>"#,
+        esc(name), num(cl), num(cs), num(ct))
+}
+
+/// A colour shown as a photo (see `CeweFill`): an image area of `color`
+/// over the CEWE rect `q` at `position`.
+fn fill_area_xml(ctx: &mut Ctx, color: &str, q: Span4, position: &str, decoration: &str) -> String {
+    let (name, cut) = ctx.fill(color, q.2 - q.0, q.3 - q.1);
+    image_area_xml(position, decoration, &name, cut)
+}
+
+/// A page background (`imagebackgroundarea`) showing `name` through `cutout`;
+/// `pos` is CEWE's page side (LEFT_OR_TOP, RIGHT_OR_BOTTOM or BUNDLE).
+fn background_area_xml(position: &str, opacity: f32, pos: &str, name: &str, (cl, ct, cs): (f32, f32, f32)) -> String {
+    let alpha = if opacity < 0.999 { format!(r#" alpha="{}""#, num(opacity)) } else { String::new() };
+    format!(r#"<area areatype="imagebackgroundarea">{position}<decoration{alpha}/><imagebackground backgroundPosition="{pos}" filename="safecontainer:/{}" useABK="0"><cutout left="{}" scale="{}" top="{}"/></imagebackground></area>"#,
         esc(name), num(cl), num(cs), num(ct))
 }
 
@@ -642,38 +760,57 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
         BgSpan::Spread => (halves[0].0, halves[1].1),
     };
 
-    // Background colours (`bg_fills_mm`: one per page, one on a single-page
-    // spread), on the page's CEWE range; never on an endpaper blank.
+    // Page colours (`bg_fills_mm`: one per page, one on a single-page
+    // spread) and background photos, on the page's CEWE range; never on an
+    // endpaper blank. A colour is a background area showing a solid-colour
+    // photo, so it can't also be a page's background photo: a colour under
+    // an opaque background photo is left out (it doesn't show), and a
+    // translucent photo over a colour becomes an ordinary image area.
     let fills: Vec<_> = doc.bg_fills_mm(spread_idx, doc.bleed_mm).into_iter().filter(|f| f.printed).collect();
+    let page_pos = |span: BgSpan| match span {
+        _ if single => "BUNDLE",
+        BgSpan::Left => "LEFT_OR_TOP",
+        BgSpan::Right => "RIGHT_OR_BOTTOM",
+        BgSpan::Spread => "BUNDLE",
+    };
+    // Background photos: (span, file, cutout, opacity).
+    let mut photos = Vec::new();
+    for bg in &spread.bg_images {
+        if bg.image.image_id.is_none() || bg.opacity <= 0.0 || doc.bg_on_endpaper(spread_idx, bg.span) { continue }
+        let span = if single { BgSpan::Spread } else { spread.normalize_bg_span(bg.span) };
+        let (a, b) = span_x(span);
+        let Some((name, cut)) = ctx.photo(&bg.image, b - a, y1 - y0) else { continue };
+        photos.push((span, name, cut, bg.opacity));
+    }
+    let covers = |photo: BgSpan, page: BgSpan| photo == BgSpan::Spread || photo == page;
+    let mut over_colour = vec![false; photos.len()];
     for fill in &fills {
+        if parse_hex_color(&fill.color).unwrap_or(WHITE) == WHITE { continue } // CEWE's default paper
+        let under: Vec<usize> = (0..photos.len()).filter(|&i| covers(photos[i].0, fill.span)).collect();
+        if under.iter().any(|&i| photos[i].3 >= 0.999) { continue }
+        for &i in &under { over_colour[i] = true; }
         let (a, b) = span_x(fill.span);
-        if let Some(xml) = colour_area(&fill.color, a, b, y0, y1, 1 + areas.len() as u32) {
-            areas.push(Area { z: 1 + areas.len() as u32, xml });
-        }
+        let z = 1 + areas.len() as u32;
+        let (name, cut) = ctx.fill(&fill.color, b - a, y1 - y0);
+        areas.push(Area { z, xml: background_area_xml(&position_xml(a, y0, b - a, y1 - y0, 0.0, z), 1.0, page_pos(fill.span), &name, cut) });
     }
     let mut page: Vec<PagePiece> = (if single { vec![BgSpan::Spread] } else { vec![BgSpan::Left, BgSpan::Right] })
         .into_iter().map(|span| PagePiece::Colour {
             x: span_x(span),
             color: fills.iter().find(|f| f.span == span).map_or_else(|| "#ffffff".to_string(), |f| f.color.clone()),
         }).collect();
-
-    // Background photos.
-    for bg in &spread.bg_images {
-        if bg.image.image_id.is_none() || bg.opacity <= 0.0 || doc.bg_on_endpaper(spread_idx, bg.span) { continue }
-        let span = spread.normalize_bg_span(bg.span);
-        let ((a, b), pos) = match span {
-            _ if single => ((halves[0].0, halves[1].1), "BUNDLE"),
-            BgSpan::Left => (halves[0], "LEFT_OR_TOP"),
-            BgSpan::Right => (halves[1], "RIGHT_OR_BOTTOM"),
-            BgSpan::Spread => ((halves[0].0, halves[1].1), "BUNDLE"),
-        };
-        let Some((name, (cl, ct, cs))) = ctx.photo(&bg.image, b - a, y1 - y0) else { continue };
+    for ((span, name, cut, opacity), over) in photos.into_iter().zip(over_colour) {
+        let (a, b) = span_x(span);
         let z = 10 + areas.len() as u32;
-        let alpha = if bg.opacity < 0.999 { format!(r#" alpha="{}""#, num(bg.opacity)) } else { String::new() };
-        areas.push(Area { z, xml: format!(
-            r#"<area areatype="imagebackgroundarea">{}<decoration{alpha}/><imagebackground backgroundPosition="{pos}" filename="safecontainer:/{}" useABK="0"><cutout left="{}" scale="{}" top="{}"/></imagebackground></area>"#,
-            position_xml(a, y0, b - a, y1 - y0, 0.0, z), esc(&name), num(cl), num(cs), num(ct)) });
-        page.push(PagePiece::Photo { x: (a, b), name, cutout: (cl, ct, cs), opacity: bg.opacity });
+        let position = position_xml(a, y0, b - a, y1 - y0, 0.0, z);
+        let xml = if over {
+            let alpha = if opacity < 0.999 { format!(r#" alpha="{}""#, num(opacity)) } else { String::new() };
+            image_area_xml(&position, &format!("<decoration{alpha}/>"), &name, cut)
+        } else {
+            background_area_xml(&position, opacity, page_pos(span), &name, cut)
+        };
+        areas.push(Area { z, xml });
+        page.push(PagePiece::Photo { x: (a, b), name, cutout: cut, opacity });
     }
 
     // Frames, lowest z first (as the PDF paints them).
@@ -751,7 +888,8 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
         if !b.background {
             let deco = piece_decoration(ring.outer.radii, shadow, bm.opacity, scale, &mut ctx.warn);
             let zk = next_z();
-            areas.push(Area { z: zk, xml: colour_area_xml(&b.color, &place(under, zk), &deco) });
+            let xml = fill_area_xml(ctx, &b.color, under, &place(under, zk), &deco);
+            areas.push(Area { z: zk, xml });
         } else if rotated {
             // A turned piece would turn the page's photo with it: one
             // colour, the page's under the frame's centre.
@@ -766,7 +904,8 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
             if !exact { ctx.warn.add("A rotated frame's background border shows the page colour only in CEWE"); }
             let deco = piece_decoration(ring.outer.radii, shadow, bm.opacity, scale, &mut ctx.warn);
             let zk = next_z();
-            areas.push(Area { z: zk, xml: colour_area_xml(&colour, &place(under, zk), &deco) });
+            let xml = fill_area_xml(ctx, &colour, under, &place(under, zk), &deco);
+            areas.push(Area { z: zk, xml });
         } else {
             // What the page shows under the ring: its colours (with the
             // shadow), then its background photo over the same rect.
@@ -777,7 +916,7 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
                 let xml = match p {
                     PagePiece::Colour { color, .. } => {
                         let deco = piece_decoration(corners(q), shadow, bm.opacity, scale, &mut ctx.warn);
-                        colour_area_xml(color, &place(q, zk), &deco)
+                        fill_area_xml(ctx, color, q, &place(q, zk), &deco)
                     }
                     PagePiece::Photo { name, cutout: (cl, ct, cs), opacity, .. } => {
                         // The background's pixels stay put: shift the cutout
@@ -820,7 +959,8 @@ fn spread_areas(doc: &PhotobookDocument, spread: &Spread, spread_idx: usize, pl:
 pub fn build_mcf(doc: &PhotobookDocument, sizes: &HashMap<String, (u32, u32)>, fonts: &FontRegistry,
                  req: &CeweRequest) -> CeweExport {
     let p = &req.product;
-    let mut ctx = Ctx { sizes, fonts, dpi: doc.print_dpi, names: HashMap::new(), taken: HashSet::new(), files: Vec::new(), warn: Warnings::default() };
+    let mut ctx = Ctx { sizes, fonts, dpi: doc.print_dpi, names: HashMap::new(), taken: HashSet::new(),
+                        files: Vec::new(), fills: Vec::new(), warn: Warnings::default() };
 
     let (pw, ph) = (doc.page_size.width_mm, doc.page_size.height_mm);
     let content: Vec<usize> = (0..doc.spreads.len()).filter(|&i| doc.spreads[i].kind == SpreadKind::Content).collect();
@@ -915,7 +1055,9 @@ pub fn build_mcf(doc: &PhotobookDocument, sizes: &HashMap<String, (u32, u32)>, f
         // Keep the two single cover pages' areas apart in z.
         let base = if spread.kind == SpreadKind::CoverFront { 5000 } else { 0 };
         for mut a in spread_areas(doc, spread, si, &pl, halves, &mut ctx) {
-            a.z += base;
+            let z = a.z + base;
+            a.xml = a.xml.replacen(&format!(r#"zposition="{}""#, a.z), &format!(r#"zposition="{z}""#), 1);
+            a.z = z;
             cover_areas.push(a);
         }
     }
@@ -941,7 +1083,13 @@ pub fn build_mcf(doc: &PhotobookDocument, sizes: &HashMap<String, (u32, u32)>, f
         let _ = writeln!(x, r#"        <background alignment="{align}" designElementId="201" rotation="0" type="1"/>"#);
         if let Some(areas) = areas {
             areas.sort_by_key(|a| a.z);
-            for a in areas.iter() { let _ = writeln!(x, "        {}", a.xml); }
+            // The XML carries the z the area was built with; write the paint
+            // order instead (1, 2, … as CEWE saves it), so it agrees with the
+            // order after the cover's offset and across merged spreads.
+            for (i, a) in areas.iter().enumerate() {
+                let xml = a.xml.replacen(&format!(r#"zposition="{}""#, a.z), &format!(r#"zposition="{}""#, i + 1), 1);
+                let _ = writeln!(x, "        {xml}");
+            }
         }
         x.push_str("    </page>\n");
     };
@@ -959,7 +1107,7 @@ pub fn build_mcf(doc: &PhotobookDocument, sizes: &HashMap<String, (u32, u32)>, f
     let folder_id_xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mcfkey folderID=\"{}\" padding=\"{}\"/>\n",
         esc(&req.folder_id), "a".repeat(74));
 
-    CeweExport { mcf: x, folder_id_xml, files: ctx.files, warnings: ctx.warn.into_vec(), normal_pages: pages }
+    CeweExport { mcf: x, folder_id_xml, files: ctx.files, fills: ctx.fills, warnings: ctx.warn.into_vec(), normal_pages: pages }
 }
 
 #[wasm_bindgen]
@@ -1045,7 +1193,7 @@ mod tests {
     fn cutout_covers_the_frame_like_the_pdf() {
         let sizes: HashMap<String, (u32, u32)> = [("p.jpg".to_string(), (4000, 3000))].into();
         let fonts = FontRegistry::new();
-        let mut ctx = Ctx { sizes: &sizes, fonts: &fonts, dpi: 300.0, names: HashMap::new(), taken: HashSet::new(), files: vec![], warn: Warnings::default() };
+        let mut ctx = Ctx { sizes: &sizes, fonts: &fonts, dpi: 300.0, names: HashMap::new(), taken: HashSet::new(), files: vec![], fills: vec![], warn: Warnings::default() };
         let mut im = ImageContent { image_id: Some("p.jpg".into()), ..ImageContent::default() };
         // A square frame: the 4:3 photo covers it by height, centred.
         let (name, (l, t, s)) = ctx.photo(&im, 100.0, 100.0).unwrap();
@@ -1065,7 +1213,7 @@ mod tests {
     fn turned_mirrored_and_stretched_photos_are_baked() {
         let sizes: HashMap<String, (u32, u32)> = [("a/p.jpg".to_string(), (4000, 3000)), ("s.jpg".to_string(), (400, 300))].into();
         let fonts = FontRegistry::new();
-        let mut ctx = Ctx { sizes: &sizes, fonts: &fonts, dpi: 300.0, names: HashMap::new(), taken: HashSet::new(), files: vec![], warn: Warnings::default() };
+        let mut ctx = Ctx { sizes: &sizes, fonts: &fonts, dpi: 300.0, names: HashMap::new(), taken: HashSet::new(), files: vec![], fills: vec![], warn: Warnings::default() };
         let turned = ImageContent { image_id: Some("a/p.jpg".into()), rotation_deg: 11.0, pan_x: 0.0, ..ImageContent::default() };
         let (name, (l, t, s)) = ctx.photo(&turned, 100.0, 50.0).unwrap();
         assert_eq!(name, "p_edit.jpg");
@@ -1167,7 +1315,7 @@ mod tests {
 
     /// One `<area>` of an export, read back: type, position (left, top,
     /// width, height) and cutout (left, top, scale) in 0.1 mm, photo file,
-    /// colour (CEWE's ARGB integer).
+    /// colour (ARGB) of a solid-colour fill file.
     #[derive(Debug)]
     struct ReadArea { kind: String, pos: [f32; 4], cut: Option<[f32; 3]>, file: Option<String>, color: Option<u32> }
 
@@ -1190,9 +1338,73 @@ mod tests {
                 pos: [f(p, "left"), f(p, "top"), f(p, "width"), f(p, "height")],
                 cut: a.find("<cutout").map(|i| { let c = &a[i..]; [f(c, "left"), f(c, "top"), f(c, "scale")] }),
                 file: attr(&a, "filename").map(|s| s.trim_start_matches("safecontainer:/").to_string()),
-                color: attr(&a, "backgroundcolor").map(|s| s.parse().unwrap()),
+                color: attr(&a, "filename").and_then(|f| f.strip_prefix("safecontainer:/fill_")?.get(..6)
+                    .and_then(|h| u32::from_str_radix(h, 16).ok())).map(|c| 0xFF00_0000 | c),
             }
         }).collect()
+    }
+
+    /// The fill JPEG decodes to its colour at its size.
+    #[test]
+    fn solid_jpeg_decodes_to_its_colour() {
+        for (rgb, w, h) in [((255, 0, 0), 37, 21), ((12, 200, 99), 8, 8), ((255, 255, 255), 1, 1), ((0, 0, 0), 300, 17), ((128, 64, 250), 1000, 9)] {
+            let jpeg = solid_jpeg(rgb, w, h);
+            let img = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg).unwrap().to_rgb8();
+            assert_eq!((img.width(), img.height()), (w, h));
+            for p in [img.get_pixel(0, 0), img.get_pixel(w - 1, h - 1), img.get_pixel(w / 2, h / 2)] {
+                let d = p.0.iter().zip([rgb.0, rgb.1, rgb.2]).map(|(a, b)| (*a as i32 - b as i32).abs()).max().unwrap();
+                assert!(d <= 2, "{rgb:?} decoded as {p:?}");
+            }
+        }
+        // A3 at 300 dpi stays small.
+        assert!(solid_jpeg((10, 20, 30), 4961, 3508).len() < 400_000);
+    }
+
+    /// CEWE draws text boxes above photos, so no colour is a text box: page
+    /// colours are background areas and split borders' pieces image areas,
+    /// all showing one fill file per colour, big enough for its largest use.
+    #[test]
+    fn colours_are_photos_not_text_boxes() {
+        let (mut ed, si, left) = two_frames();
+        ed.doc.spreads[si].left_bg = "#00ff00".into();
+        border(&mut ed, si, left, [4.0, 2.0, 2.0, 4.0], BorderPosition::Outer, false);
+        let sizes: HashMap<String, (u32, u32)> = [("p.jpg".to_string(), (4000, 3000))].into();
+        let out = build_mcf(&ed.doc, &sizes, &FontRegistry::new(), &request());
+        assert!(!out.mcf.contains("backgroundcolor"), "no coloured text box");
+        let areas = page_areas(&out.mcf, 2);
+        let page = areas.iter().find(|a| a.color == Some(0xFF00_FF00)).expect("green page");
+        assert_eq!(page.kind, "imagebackgroundarea");
+        assert!(out.mcf.contains(r#"backgroundPosition="LEFT_OR_TOP" filename="safecontainer:/fill_00ff00.jpg""#));
+        let red = areas.iter().find(|a| a.color == Some(0xFFFF_0000)).expect("red underlay");
+        assert_eq!(red.kind, "imagearea");
+        let fill = out.fills.iter().find(|f| f.name == "fill_00ff00.jpg").unwrap();
+        let cut = page.cut.unwrap();
+        assert!(fill.px_w as f32 * cut[2] >= page.pos[2] && fill.px_h as f32 * cut[2] >= page.pos[3], "{fill:?} covers {page:?}");
+        assert!((cut[2] - 254.0 / 300.0).abs() < 1e-3, "print resolution");
+        assert_eq!(out.fills.len(), 2);
+    }
+
+    /// A colour under an opaque background photo is left out; under a
+    /// translucent one it is the page background, the photo an image area.
+    #[test]
+    fn background_photo_over_a_page_colour() {
+        use crate::page::BackgroundImage;
+        for (opacity, colour, photo_kind) in [(1.0, false, "imagebackgroundarea"), (0.5, true, "imagearea")] {
+            let (mut ed, si, _) = two_frames();
+            let sp = &mut ed.doc.spreads[si];
+            sp.left_bg = "#0000ff".into();
+            let mut im = ImageContent::default();
+            im.place("bg.jpg");
+            sp.set_bg_image(BackgroundImage { span: BgSpan::Left, image: im, opacity });
+            let sizes: HashMap<String, (u32, u32)> = [("p.jpg".to_string(), (4000, 3000)), ("bg.jpg".to_string(), (6000, 4000))].into();
+            let out = build_mcf(&ed.doc, &sizes, &FontRegistry::new(), &request());
+            let areas = page_areas(&out.mcf, 2);
+            let blue = areas.iter().position(|a| a.color == Some(0xFF00_00FF));
+            assert_eq!(blue.is_some(), colour, "opacity {opacity}");
+            let bg = areas.iter().position(|a| a.file.as_deref() == Some("bg.jpg")).unwrap();
+            assert_eq!(areas[bg].kind, photo_kind);
+            if let Some(blue) = blue { assert!(blue < bg && areas[blue].kind == "imagebackgroundarea"); }
+        }
     }
 
     fn close4(a: [f32; 4], b: [f32; 4]) -> bool { a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05) }
@@ -1413,6 +1625,9 @@ mod tests {
                 Some(r) => std::fs::write(dir.join(&f.name), render_photo(r, &std::fs::read(path(&f.image_id)).unwrap()).unwrap()).unwrap(),
                 None => { std::fs::copy(path(&f.image_id), dir.join(&f.name)).unwrap(); }
             }
+        }
+        for f in &res.fills {
+            std::fs::write(dir.join(&f.name), cewe_render_fill(&f.color, f.px_w, f.px_h)).unwrap();
         }
         println!("{} pages, {} photos, warnings: {:#?}", res.normal_pages, res.files.len(), res.warnings);
         // Our own PDF of the same document, to compare positions against.

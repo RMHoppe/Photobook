@@ -8,7 +8,7 @@
 // Imports only the generated bindings and types, so the workers (which own
 // their own WASM instance) can import these wrappers too.
 import {
-  PhotobookEditor, FaceDetector, cewe_render_photo, compute_image_cover, cut_tool_ratios, image_pan_after_drag, detect_subject_rgba, group_similar_photos,
+  PhotobookEditor, FaceDetector, cewe_render_fill, cewe_render_photo, compute_image_cover, cut_tool_ratios, image_pan_after_drag, detect_subject_rgba, group_similar_photos,
   image_fingerprint_rgba, image_quality_rgba, page_layout_preview, tiling_from_steps, tiling_to_steps,
 } from './pkg/photobook_core.js';
 import type {
@@ -574,4 +574,9 @@ export function exportCeweMcf(editor: PhotobookEditor, req: CeweExportRequest): 
  *  a JPEG); empty when the photo can't be decoded. */
 export function renderCewePhoto(render: CeweRender, bytes: Uint8Array): Uint8Array {
   return cewe_render_photo(JSON.stringify(render), bytes);
+}
+
+/** The JPEG of a CEWE colour fill (`CeweExportResult.fills`). */
+export function renderCeweFill(fill: CeweExportResult['fills'][number]): Uint8Array {
+  return cewe_render_fill(fill.color, fill.pxW, fill.pxH);
 }
